@@ -40,3 +40,18 @@ fn worker_rejects_unknown_action_without_output() {
 fn rejects_requests_above_timeout_budget() {
     assert_eq!(run_worker(executable(),&[Increment], MAX_TIMEOUT + Duration::from_secs(1)),Err(WorkerError::InvalidRequest));
 }
+
+#[test]
+fn maximum_batch_completes_within_resource_policy() {
+    use nimbo_core::worker::MAX_ACTIONS;
+    assert_eq!(run_worker(executable(), &[Increment; MAX_ACTIONS], DEADLINE), Ok(MAX_ACTIONS as u32));
+}
+
+#[test]
+fn worker_rejects_oversized_direct_request() {
+    use nimbo_core::worker::MAX_ACTIONS;
+    let output = Command::new(executable()).args(std::iter::repeat_n("increment", MAX_ACTIONS + 1))
+        .stdin(Stdio::null()).output().unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+}
