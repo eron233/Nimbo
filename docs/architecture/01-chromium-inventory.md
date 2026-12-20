@@ -1057,3 +1057,132 @@ O inventário não será declarado exaustivo ou validado apenas por volume de do
 ### 13.7. Registro desta rodada
 
 15 repositórios, 15 revisões rastreáveis, 22 manifestos Cargo, 1 fluxograma adicional, 11 provas priorizadas e 8 gates de fechamento. Uma chamada em lote excedeu o limite de execução; as consultas foram divididas em lotes menores e os 15 candidatos obtidos. Nenhuma compilação, teste de desempenho, leitura integral de licenças ou resolução transitiva foi executada. Nenhum arquivo ou branch adicional criado.
+
+## 14. Sétima rodada — lacunas, releases e provas executáveis
+
+**Estado:** triagem de 13 candidatos adicionais, com 13 revisões de pesquisa e 18 manifestos Cargo consultados (13 raízes e 5 crates internas). As informações abaixo são de manifestos fixados, exceto quando explicitamente indicadas como metadados. Não representam dependências instaladas ou benchmarks. A investigação continua no mesmo arquivo.
+
+### 14.1. Candidatos complementares
+
+| Candidato | Revisão/manifesto | Versão declarada | Licença declarada | Rust mínimo | Limite e prioridade |
+|---|---|---|---|---|---|
+| Taffy | [c74da34971](https://github.com/DioxusLabs/taffy/blob/c74da34971bf2dceb597dedb937e7dbbf83a96dc/Cargo.toml) | 0.17.0 | MIT | 1.85 | Flexbox/grid/bloco; não equivale ao layout completo da Web. |
+| Parley | [72c8185224](https://github.com/linebender/parley/blob/72c81852240145492b47a1e3e26d4717bc616920/Cargo.toml) | 0.14.0 | Apache-2.0 OR MIT | 1.96 | Texto e fontes; fontique e feature system; integrar com CSS/DOM. |
+| Vello | [237b71a3e0](https://github.com/linebender/vello/blob/237b71a3e096c648a704bae0c2608747e66e6f30/Cargo.toml) | 0.12.1 (workspace); vello_cpu 0.5.0 | Apache-2.0 OR MIT | 1.89 | Comparar CPU com tiny-skia; GPU não obrigatória. |
+| Hayro | [ffac9c9968](https://github.com/LaurenzV/hayro/blob/ffac9c9968c9312f0ef272482383e7080e396534/hayro/Cargo.toml) | 0.10.0 | Apache-2.0 OR MIT | 1.92 | Renderização PDF; auditar fontes/CMaps embutidos, precisão e limites. |
+| lopdf | [2f784093a6](https://github.com/J-F-Liu/lopdf/blob/2f784093a6e1dc4c5b569f9571b377b7feac2047/Cargo.toml) | 0.48.0 | MIT | 1.88 | Manipulação PDF; não é substituto para rasterização; rayon default. |
+| pdf-rs | [bfb1525e78](https://github.com/pdf-rs/pdf/blob/bfb1525e789e18123cf0adff961636e43ed529ed/Cargo.toml) | Não confirmada | MIT (metadado GitHub) | Não confirmada | Alternativa de interpretação/manipulação; manifesto de workspace sem metadados da crate extraídos. |
+| redb | [9203dbccaa](https://github.com/cberner/redb/blob/9203dbccaaf0021baab2898820f32888c4120197/Cargo.toml) | 5.0.1 | MIT OR Apache-2.0 | 1.90 | Banco chave-valor embarcado; provar integridade, quotas e desempenho. |
+| url | [8bb36990f9](https://github.com/servo/rust-url/blob/8bb36990f93d10646cd2326b47ba8a8e747a6775/url/Cargo.toml) | 2.5.9 | MIT OR Apache-2.0 | 1.63 | Parser URL com IDNA; não substitui políticas de origem. |
+| Quinn | [48ce7bba36](https://github.com/quinn-rs/quinn/blob/48ce7bba367f15082a99c066cf911a4cc115b35f/quinn/Cargo.toml) | 0.12.0 | MIT OR Apache-2.0 | 1.88.0 | QUIC; aws-lc-rs default e ring alternativo; auditoria nativa obrigatória. |
+| h3 | [059daa9706](https://github.com/hyperium/h3/blob/059daa9706a43fed7d2d940b5c64403d0a19eb03/h3/Cargo.toml) | 0.0.9 | MIT | 1.74 | HTTP/3 sobre transporte QUIC; verificar integração e maturidade. |
+| webrtc-rs | [cb0c6dcf39](https://github.com/webrtc-rs/webrtc/blob/cb0c6dcf395e577ba05911c4f8da5e15a1e3e3fb/Cargo.toml) | 0.21.4 | MIT/Apache-2.0 (grafia do manifesto) | Não confirmada | WebRTC; crypto-ring default; não fornece sozinho WebRTC do DOM nem codecs. |
+| rav1d | [1cdd040654](https://github.com/memorysafety/rav1d/blob/1cdd04065421c51acf1900a5fbb03dcd4da344ed/Cargo.toml) | 1.1.1 | BSD-2-Clause | 1.85 | Decodificador AV1; asm default, NASM no manifesto; comparar sem asm. |
+| rav1e | [31435de9d7](https://github.com/xiph/rav1e/blob/31435de9d76fddd38f6dcc31d4014574cebb2092/Cargo.toml) | 0.8.0 | BSD-2-Clause | 1.85.0 | Codificador AV1, não decodificador; asm/cc/nasm opcionais; prioridade posterior. |
+
+O caminho inicialmente tentado para lopdf não existia e foi corrigido para J-F-Liu/lopdf, branch main. A leitura do manifesto de pdf-rs não identificou licença/versionamento de crate; manter avaliação em aberto. Hayro é um candidato de renderização, não promessa de paridade PDFium. A documentação do projeto [Hayro](https://github.com/LaurenzV/hayro) descreve interpretação e rasterização em Rust; testar com documentos próprios de referência. A [documentação rav1d](https://github.com/memorysafety/rav1d/blob/1cdd04065421c51acf1900a5fbb03dcd4da344ed/README.md) distingue configuração com rotinas Assembly de fallback Rust.
+
+### 14.2. Releases publicadas verificadas
+
+A API GitHub releases/latest retornou os seguintes registros não marcados como prerelease. Isso não garante que sejam a versão mais recente no registro Cargo, que estejam livres de vulnerabilidades, que o manifesto da branch seja igual ao da tag ou que o pacote seja adequado ao Nimbo. As tags em projetos multi-crate podem corresponder a componentes diferentes. Antes de criar lockfiles, confirmar versão publicada no registro de pacotes, manifesto da tag, integridade e requisitos do compilador.
+
+| Projeto | Release GitHub observada | Publicação UTC | Decisão |
+|---|---|---|---|
+| Taffy | [v0.17.0](https://github.com/DioxusLabs/taffy/releases/tag/v0.17.0) | 2026-12-16 | Candidato a prova de layout |
+| Hayro | [hayro-v0.10.0](https://github.com/LaurenzV/hayro/releases/tag/hayro-v0.10.0) | 2026-12-07 | Candidato a prova PDF |
+| redb | [v5.0.1](https://github.com/cberner/redb/releases/tag/v5.0.1) | 2026-12-02 | Candidato a persistência |
+| url | [v2.5.7](https://github.com/servo/rust-url/releases/tag/v2.5.7) | 2025-08-27 | Snapshot declara 2.5.9; não confundir |
+| Quinn | [quinn-proto-0.11.19](https://github.com/quinn-rs/quinn/releases/tag/quinn-proto-0.11.19) | 2026-09-30 | Release de quinn-proto, não confirmação de quinn 0.12 |
+| webrtc-rs | [v0.21.4](https://github.com/webrtc-rs/webrtc/releases/tag/v0.21.4) | 2026-12-14 | Prova posterior com revisão criptográfica |
+| rav1d | [v1.1.0](https://github.com/memorysafety/rav1d/releases/tag/v1.1.0) | 2025-05-06 | Snapshot declara 1.1.1; testar versão publicada |
+| Iced | [0.14.0](https://github.com/iced-rs/iced/releases/tag/0.14.0) | 2025-12-07 | Não herdar features de 0.15-dev sem verificar tag |
+| Boa | [v0.22](https://github.com/boa-dev/boa/releases/tag/v0.22) | 2026-08-28 | Verificar manifesto/compilador da release |
+| html5ever | [html5ever-v0.35.0](https://github.com/servo/html5ever/releases/tag/html5ever-v0.35.0) | 2025-07-02 | Snapshot declara 0.40.1; confirmar versão Cargo |
+
+### 14.3. Arquitetura de escolhas: o que reutilizar e o que construir
+
+| Área | Reutilização em avaliação | Responsabilidade própria que permanece |
+|---|---|---|
+| HTML | html5ever | DOM vivo, mutações, eventos e bindings |
+| CSS | Stylo | Integração com DOM, ciclo de estilos, políticas e invalidação |
+| Layout | Taffy, Parley | Formatação inline/bloco avançada, fragmentação, tabelas, SVG, semântica e integração CSS |
+| Pintura | tiny-skia, vello_cpu | Display list, empilhamento, tiles, composição, integração com fontes |
+| JS | Boa | Web IDL, event loop, workers, DOM e APIs Web |
+| Wasm | Wasmtime | Semântica e integração WebAssembly com JS e navegador |
+| URL e rede | url, Tokio, hyper, rustls; Quinn/h3 posteriormente | Fetch, CORS, cookies, partições, cache e políticas |
+| Persistência | redb | Esquema, migração, quotas, histórico e separação de perfis |
+| PDF | Hayro, lopdf ou pdf-rs | Interface, acessibilidade, impressão, isolamento e precisão |
+| Áudio | Symphonia, cpal | Pipeline HTML media, sincronismo, controle e dispositivos |
+| Vídeo | rav1d; rav1e posteriormente | Outros codecs, reprodução, sincronismo, captura e capacidades |
+| Comunicação | webrtc-rs | Integração com navegador, dispositivos, permissões e sinalização |
+| Filtragem | adblock-rust | Política nativa, atualização, interface e regressões |
+| UI | Iced e alternativas nativas | Experiência Chrome-like, acessibilidade, componentes e integração de plataforma |
+
+A ausência de um componente adequado não autoriza afirmar que o motor está completo. Paridade total com Blink permanece aberta. Suporte DRM, H.264/HEVC e outros codecs, WebGL/WebGPU, edição de PDF, extensões e Chrome Sync exigem decisões próprias. AV1 não representa toda a cobertura de vídeo; codificar e decodificar são capacidades diferentes.
+
+### 14.4. Política de hardware e linguagem
+
+O requisito é código próprio Rust e motor independente de Chromium/Electron. Para distribuição final, o inventário deve distinguir Rust, código nativo de terceiros, Assembly, ferramentas de build e APIs do SO. Assembly de otimização não será silenciosamente contado como Rust puro. Na prova rav1d, comparar configuração sem asm com a configuração upstream padrão e registrar se a diferença afeta o objetivo. Se houver necessidade de exceção de distribuição, ela deve ser apresentada ao mantenedor, não aprovada automaticamente. Não desabilitar criptografia, isolamento ou validação para cumprir um indicador de linguagem.
+
+CPU de referência: i3-2120; não exigir extensões de instrução posteriores à CPU alvo. Validar binário genérico e detecção de recursos em runtime. GPU de referência: Intel HD 2000; o backend software precisa funcionar sem dependência de DX12/Vulkan ou de drivers modernos. Compatibilidade de compilador não é compatibilidade de CPU/GPU/SO. A base Windows exata e as versões de drivers precisam ser registradas na máquina de referência.
+
+### 14.5. Matriz de provas de conceito executáveis
+
+Provas pequenas, reproduzíveis, usando fixtures locais e sem navegação pública. Cada prova deve ter um pacote independente, lockfile verificável, comando de compilação e teste, saída esperada e registro de dependências. As provas são planejadas, não criadas nem executadas nesta rodada.
+
+| ID | Prova | Candidato inicial | Saída mínima observável | Aceite |
+|---|---|---|---|---|
+| POC01 | Janela nativa CPU | Iced / alternativa nativa | Janela, abas, omnibox e comandos | Sem WebView; foco, teclado e redimensionamento |
+| POC02 | Rasterização | tiny-skia / vello_cpu | Imagem PNG a partir de cena fixa | Comparar referência, tamanho e tempo |
+| POC03 | Parser HTML | html5ever | Árvore serializada de fixture | Ordem, atributos, texto, HTML malformado |
+| POC04 | Estilo computado | Stylo | Valores esperados em fixture CSS | Cascata, herança, especificidade |
+| POC05 | Layout | Taffy + Parley | Retângulos e linhas de texto | Flex/grid/bloco; medidas esperadas; lacunas explícitas |
+| POC06 | JS | Boa | Saída de scripts sintéticos | Expressões, exceções e microtarefas |
+| POC07 | DOM e JS integrados | html5ever + Boa | Mudança de DOM com evento | Identidade de objetos, atualização e ordem observável |
+| POC08 | URL | url | Normalização de conjunto de URLs sintéticas | UTF-8, IDNA, relativas e inválidas |
+| POC09 | HTTP local | Tokio + hyper | Resposta de servidor local | Streaming, timeout e cancelamento |
+| POC10 | TLS local | rustls com provedor em avaliação | Resultado de conexão de teste | Certificado válido aceito, inválido rejeitado |
+| POC11 | Persistência | redb | Dados mantidos após reiniciar | Transações e recuperação; perfis sintéticos isolados |
+| POC12 | Filtragem | adblock-rust | Resultado de lista de regras sintéticas | Bloquear anúncios de fixture, preservar recurso legítimo |
+| POC13 | PDF | Hayro | Imagem de página de referência | Geometria, fontes, escala, erro e orçamento |
+| POC14 | Áudio | Symphonia + cpal | Reprodução de fixture autorizada | Sem interrupção indevida; registrar formato e CPU |
+| POC15 | AV1 | rav1d | Quadros decodificados de fixture | Integridade visual, tempo, configuração asm auditada |
+| POC16 | Wasm | Wasmtime | Resultado de módulo local mínimo | Semântica e limites; sem pressupor integração JS |
+| POC17 | Pressão de memória | Core/Adaptive próprio | Decisão registrada por cenário | Preservar aba ativa e áudio; não misturar perfis |
+| POC18 | Acessibilidade | UI e adaptador nativo | Árvore semântica e ações de teclado | Leitor de tela/Windows; sem falsa alegação de suporte |
+| POC19 | HTTP/3 | Quinn + h3 | Requisição e resposta locais | Interoperabilidade e política TLS preservada |
+| POC20 | WebRTC | webrtc-rs | Comunicação local autorizada de teste | Estados, encerramento e permissões; sem dados reais |
+
+Ordem: POC01–03 e POC08/11 podem ser investigadas independentemente; POC04–05 dependem do modelo DOM/estilo; POC07 depende de POC03/06; POC10 depende do modelo de criptografia; POC19 depende de POC09/10; POC17 deve usar métricas válidas antes de escolher políticas. POC18 começa junto com POC01. POC20 é posterior à infraestrutura de permissões e mídia. O primeiro executável de laboratório deve ser identificado como protótipo local e não como navegador pronto para a Internet.
+
+```mermaid
+flowchart TD
+    F[Fixtures e critérios de aceite] --> U[UI nativa e acessibilidade]
+    F --> R[HTML CSS layout e pintura]
+    F --> J[JavaScript]
+    F --> N[Rede local e persistência]
+    R --> INT[Integração DOM e JS]
+    J --> INT
+    U --> LOCAL[Protótipo integrado local]
+    INT --> LOCAL
+    N --> LOCAL
+    LOCAL --> BENCH[Benchmarks e testes físicos]
+    BENCH --> GATE{Segurança e conformidade validadas}
+    GATE -->|Não| FIX[Correções e novas provas]
+    FIX --> BENCH
+    GATE -->|Sim| REVIEW[Revisão para próxima fase]
+```
+
+### 14.6. Critérios de passagem para implementação experimental
+
+1. Fixar versões publicadas e toolchain efetivamente disponíveis, não copiar versões da branch por conveniência.
+2. Criar workspace e provas em isolamento, com dependências mínimas e sem tráfego externo durante testes.
+3. Definir licença do código próprio com mantenedor e verificar textos/avisos das dependências antes de redistribuir.
+4. Gerar evidência de build e resolução transitiva; separar dependências nativas por alvo.
+5. Definir aceite por capacidade e registrar falhas com honestidade; preservar segurança e privacidade.
+6. Produzir um protótipo local compilável antes de divulgar qualquer executável de navegador. A versão de laboratório não recebe credenciais reais.
+7. Usar a branch dev somente quando começar implementação; não criar branch por prova.
+
+### 14.7. Registro e próximo passo
+
+Total acumulado de candidatos com revisões registradas: 28 (15 anteriores e 13 adicionais). Nesta rodada, 18 manifestos Cargo, 10 registros de releases, 20 provas propostas, 1 fluxograma. Nenhuma compilação ou teste foi executado. A escolha de versões estáveis, resolução efetiva Cargo e licenças integrais permanecem em aberto. A triagem arquitetural está suficientemente detalhada para organizar protótipos, sem declarar encerrada a auditoria de segurança ou o grafo completo. Próximo passo: consolidar matriz de rastreabilidade dos 50 subsistemas, corrigir lacunas de requisitos, verificar ambiente de compilação e transformar os primeiros POCs em código de laboratório conforme os gates. Não criar arquivos de documentação redundantes nem branches adicionais nesta rodada.
