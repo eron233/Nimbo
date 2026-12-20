@@ -29,4 +29,8 @@ jobs:
       - name: Run laboratory demo
         run: cargo +1.85.1 run --locked --offline --bin nimbo-lab
       - name: Build laboratory binary
-        run: cargo +1.85.1 build --release --locked --offline --bin nimbo-lab
+        run: cargo +1.85.1 build --release --locked --offline --bins
+
+      - name: Exercise native Windows controls
+        if: runner.os == 'Windows'
+        run: cargo +1.85.1 run --release --locked --offline --bin nimbo-desktop -- --smoke
