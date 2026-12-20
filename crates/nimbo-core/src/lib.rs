@@ -7,6 +7,7 @@ pub mod raster;
 pub mod style;
 pub mod layout;
 pub mod font;
+pub mod worker;
 
 use std::fmt;
 
