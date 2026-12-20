@@ -1186,3 +1186,42 @@ flowchart TD
 ### 14.7. Registro e próximo passo
 
 Total acumulado de candidatos com revisões registradas: 28 (15 anteriores e 13 adicionais). Nesta rodada, 18 manifestos Cargo, 10 registros de releases, 20 provas propostas, 1 fluxograma. Nenhuma compilação ou teste foi executado. A escolha de versões estáveis, resolução efetiva Cargo e licenças integrais permanecem em aberto. A triagem arquitetural está suficientemente detalhada para organizar protótipos, sem declarar encerrada a auditoria de segurança ou o grafo completo. Próximo passo: consolidar matriz de rastreabilidade dos 50 subsistemas, corrigir lacunas de requisitos, verificar ambiente de compilação e transformar os primeiros POCs em código de laboratório conforme os gates. Não criar arquivos de documentação redundantes nem branches adicionais nesta rodada.
+
+## 15. Oitava rodada — início da implementação experimental
+
+A investigação arquitetural da etapa 1 continua parcial; os gates G02–G08 não foram fechados. Para não prolongar indefinidamente o planejamento, foi iniciado um núcleo de laboratório independente, sem dependências externas e sem acesso à rede. A branch dev foi criada a partir de main após a contagem completa de branches. O limite máximo de três continua vigente; validation ainda não é necessária. A implementação não foi promovida a main.
+
+### 15.1. Artefatos
+
+| Arquivo | Responsabilidade |
+|---|---|
+| [Cargo.toml](../../Cargo.toml) | Workspace, Rust 1.85 mínimo proposto, edição 2021 |
+| [Cargo.lock](../../Cargo.lock) | Lockfile provisório escrito manualmente, ainda não verificado pelo Cargo |
+| [crates/nimbo-core/Cargo.toml](../../crates/nimbo-core/Cargo.toml) | Crate sem dependências externas, alvo nimbo-lab |
+| [crates/nimbo-core/src/lib.rs](../../crates/nimbo-core/src/lib.rs) | Modelo de abas, histórico, atividade e elegibilidade preliminar |
+| [crates/nimbo-core/src/main.rs](../../crates/nimbo-core/src/main.rs) | Demonstração por terminal, sem renderização |
+| [.gitignore](../../.gitignore) | Exclusão de artefatos de build e arquivos de ambiente |
+
+O primeiro código foi publicado no [commit b1a7bd7](https://github.com/eron233/Nimbo/commit/b1a7bd7c9ff34702d43b4909fa9259e9bc87a9d4). A implementação utiliza apenas a biblioteca padrão do Rust, proíbe unsafe no código próprio e não contém funções de rede, autenticação, acesso a perfis de outros navegadores ou persistência. Identificadores de aba são locais à instância de Session; não constituem uma fronteira de segurança entre perfis. Limites temporários do laboratório: 256 abas por instância, 128 entradas de histórico por aba e identificadores de fixture com até 128 bytes. Esses números são escolhas de projeto reversíveis, não limites definitivos do navegador.
+
+### 15.2. Rastreabilidade inicial e testes
+
+| Referência | Implementação experimental | Evidência de código, ainda não testada |
+|---|---|---|
+| C01/C02/C22, N01 | Session e TabId | Abrir, ativar, fechar, seleção adjacente e IDs não reutilizados dentro da instância |
+| C02, N03 | Histórico por aba | Voltar, avançar, truncar histórico futuro e limitar entradas |
+| C04, POC01 | Estado pinned | Metadado de fixação; sem ordenação visual ou UI |
+| C36, POC17 | Activity e eligible_for_discard | Regra conservadora protege aba ativa, fixada, áudio, chamadas, download e formulário |
+| C18, N06 | Instâncias independentes | Separação lógica em memória; não é isolamento de segurança nem armazenamento |
+
+Foram escritos 13 testes unitários: sessão vazia; criação/ativação; fechar aba inativa; seleção após fechar aba ativa; não reutilizar ID; voltar/avançar; descartar histórico futuro; limite de histórico; rejeitar fixture inválida sem mutação; limite de abas; proteção de aba ativa/fixada; proteção por atividade; independência de instâncias. Nenhum foi executado nesta rodada. A elegibilidade não realiza congelamento, descarte real, medição de memória nem recuperação. O histórico armazena identificadores sintéticos, não páginas web.
+
+### 15.3. Verificação do ambiente
+
+Consultas a PATH e diretórios de instalação não encontraram cargo, rustc ou rustup. O acesso a static.rust-lang.org falhou na resolução de DNS no ambiente de trabalho. Não foi possível compilar ou instalar a toolchain. Não foi configurado CI remoto, não foram executados benchmarks e não há binário Windows. Nenhum resultado de teste foi inventado. O README em dev contém os comandos planejados:
+
+- cargo test --workspace --locked --offline
+- cargo run --locked --offline --bin nimbo-lab
+- cargo build --release --locked --offline --bin nimbo-lab
+
+A saída esperada em Windows, se compilada, é nimbo-lab.exe: programa de terminal para validar o estado de abas. Não deve ser divulgado como Nimbo.exe. Antes de promoção, verificar o lockfile e o build em ambiente Rust disponível, executar todos os testes e registrar resultados. Após isso, iniciar POC01 (interface nativa), POC02 (rasterização) e POC03 (parser HTML), respeitando a política de dependências da seção 13 e as restrições de hardware. Nenhuma licença de terceiros foi incorporada. A licença do código próprio permanece proposta; não publicar release até resolução.
