@@ -1453,8 +1453,26 @@ flowchart LR
 
 Quatro casos novos no núcleo: ações e reset, limite de lote, formato/valor da resposta, caminho relativo rejeitado. Seis testes de integração no workspace JS: execução real do filho, estado novo por processo, prazo zero seguido de recuperação, executável ausente, ação inválida rejeitada pelo worker e orçamento de prazo. Total esperado: 85 testes do núcleo, 21 testes unitários JavaScript e seis integrações de processo. A validação anterior não inclui esses testes novos.
 
-[Commit do supervisor](https://github.com/eron233/Nimbo/commit/d089adc34f46bc56213458098a61eb22aa788bd7), [CI núcleo](https://github.com/eron233/Nimbo/actions/runs/50579549200). [Commit das integrações](https://github.com/eron233/Nimbo/commit/35640634c4500579c1427d6c8f08b53417ed51e3), [CI JavaScript](https://github.com/eron233/Nimbo/actions/runs/50579572788). Resultado desta versão ainda não confirmado neste registro.
+[Commit do supervisor](https://github.com/eron233/Nimbo/commit/d089adc34f46bc56213458098a61eb22aa788bd7), [CI núcleo](https://github.com/eron233/Nimbo/actions/runs/50579549200). [Commit das integrações](https://github.com/eron233/Nimbo/commit/35640634c4500579c1427d6c8f08b53417ed51e3), [CI JavaScript](https://github.com/eron233/Nimbo/actions/runs/50579572788). Resultado confirmado: 85 testes do núcleo aprovados em cada plataforma (jobs 156069416187 e 156069416374); 21 testes unitários JS e seis integrações de processo aprovados em cada plataforma (jobs 156069490380 e 156069490553), zero falhas/ignorados. Total de 112 casos distintos.
 
 ### Próxima prioridade
 
 Validar o novo código, revisar o modelo de ameaças de processo e estudar mecanismos de isolamento do Windows, limites de recursos e autenticação de IPC. Não conectar a execução a páginas externas até os gates mínimos de segurança. O processo por lote tem custo de inicialização não medido; nenhuma promessa de economia de memória. Nenhuma dependência nova ou promoção a main.
+
+## 26. Décima nona rodada — política de recursos Windows
+
+A validação da seção 25 terminou com 112 casos distintos aprovados em cada plataforma. Nesta rodada, o worker Boa recebeu controle de recursos do Windows anterior à execução de scripts locais.
+
+### Implementação
+
+[windows_limits.rs](../../experiments/js/src/windows_limits.rs) contém a FFI Win32 isolada do núcleo e da biblioteca JS, ambos ainda proibindo unsafe. O worker cria um Job Object anônimo, não herdável, configura JOB_OBJECT_LIMIT_ACTIVE_PROCESS (1) e JOB_OBJECT_LIMIT_PROCESS_MEMORY (256 MiB de memória virtual comprometida por processo), associa a si próprio e confirma associação e configuração via IsProcessInJob e QueryInformationJobObject. Só depois inicializa DOM/Boa. Se a API falhar ou os limites retornados divergirem, o worker termina sem resposta de sucesso. O handle é mantido pelo guard durante a execução e fechado ao sair. Não usa KILL_ON_JOB_CLOSE, pois o job é criado pelo próprio processo. O supervisor anterior continua responsável por prazo e encerramento do filho. A execução Linux não instala essa política Windows.
+
+Fontes primárias Microsoft: [limites básicos](https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-jobobject_basic_limit_information), [limites estendidos](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_extended_limit_information), [associação](https://learn.microsoft.com/windows/win32/api/jobapi2/nf-jobapi2-assignprocesstojobobject), [consulta](https://learn.microsoft.com/windows/win32/api/jobapi2/nf-jobapi2-queryinformationjobobject) e [jobs aninhados](https://learn.microsoft.com/windows/win32/procthread/nested-jobs).
+
+O teto de 256 MiB é escolha provisória de proteção, não consumo medido, reserva ou meta de RAM do navegador. Não limita memória residente diretamente. Não há teste de pressão artificial de memória ou benchmark físico; a CI verifica tamanho/layout x64 das estruturas FFI e a aplicação/consulta dos limites pelo próprio worker antes de cada resposta válida. Alocações anteriores à associação não são examinadas retroativamente. A política ainda não protege arquivos, rede, identidade, token, acesso a outros processos ou IPC contra código comprometido; o worker continua com permissões da conta. Job Objects não substituem AppContainer/token restrito e lançamento protegido pelo supervisor. A janela principal ainda não usa este processo. Se o ambiente não aceitar a associação (inclusive restrições de job preexistente), falhar fechado em vez de remover limites.
+
+### Validação
+
+Dois testes de integração novos em ambas as plataformas: lote máximo de 32 ações, rejeição de 33 ações diretamente no worker. Um teste Windows x64 adicional de ABI. Total esperado: 85 testes do núcleo (já aprovados), 21 testes JS, oito integrações de processo e um teste específico de ABI Windows. [Commit do worker](https://github.com/eron233/Nimbo/commit/6c3e3d57475ff23c210d7e3159f4931fd9521dfa), [commit dos testes](https://github.com/eron233/Nimbo/commit/f0c94b5d04b376f4574997ea0d6632533e8eee87), [CI](https://github.com/eron233/Nimbo/actions/runs/50640816422). Resultado desta rodada ainda não confirmado.
+
+Próximos gates: validar o resultado, revisar lançamento pelo supervisor com política anterior à execução, controle de árvore de processos e sandbox de privilégios (arquivos/rede), além de limite de memória no Linux. Nenhuma navegação externa, distribuição ou promoção para main. Sem novas dependências Cargo.
