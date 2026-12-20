@@ -340,11 +340,11 @@ mod win {
     }
 
     unsafe fn raster_smoke() -> Result<(), String> {
-        let surface = fixture_scene(&nimbo_core::Page::NewTab, 100, 100)
+        let surface = fixture_scene(&nimbo_core::Page::NewTab, 320, 200)
             .map_err(|e| format!("Raster fixture: {e:?}"))?;
         let dc = CreateCompatibleDC(0);
         if dc == 0 { return Err(last_error("CreateCompatibleDC")); }
-        let info = bitmap_info(100, 100);
+        let info = bitmap_info(320, 200);
         let mut bits = ptr::null_mut();
         let bitmap = CreateDIBSection(dc, &info, 0, &mut bits, 0, 0);
         if bitmap == 0 {
@@ -361,15 +361,17 @@ mod win {
         // COLORREF packs red in the low byte. Check accent and background.
         let accent = GetPixel(dc, 32, 32);
         let background = GetPixel(dc, 0, 0);
-        let paragraph = GetPixel(dc, 36, 46);
+        let paragraph = GetPixel(dc, 36, 56);
+        let glyph_gap = GetPixel(dc, 34, 32);
         SelectObject(dc, old);
         DeleteObject(bitmap);
         DeleteDC(dc);
-        if rows <= 0 || accent != 0x00eb6325 || background != 0x00f9f5f1 || paragraph != 0x00b8a394 {
-            return Err(format!("Raster transfer mismatch: rows={rows}, accent={accent:#x}, background={background:#x}, paragraph={paragraph:#x}"));
+        if rows <= 0 || accent != 0x00eb6325 || background != 0x00f9f5f1 || paragraph != 0x00554133 || glyph_gap != 0x00ffffff {
+            return Err(format!("Raster transfer mismatch: rows={rows}, accent={accent:#x}, background={background:#x}, paragraph={paragraph:#x}, gap={glyph_gap:#x}"));
         }
         println!("Nimbo CPU raster to Win32 DIB: passed");
         println!("Nimbo CSS layout to Win32 pixels: passed");
+        println!("Nimbo bitmap glyphs to Win32 pixels: passed");
         Ok(())
     }
 
