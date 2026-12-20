@@ -242,6 +242,7 @@ mod windows {
             Err(e) if e.kind()==io::ErrorKind::WouldBlock => {},
             Err(e) => return Err(format!("Listener observation failed: {e}")),
         }
+        listener.set_nonblocking(false).map_err(|e|e.to_string())?;
         let control=TcpStream::connect_timeout(&address,Duration::from_secs(2)).map_err(|e|e.to_string())?;
         let (accepted,_)=listener.accept().map_err(|e|e.to_string())?;
         drop((control,accepted));
