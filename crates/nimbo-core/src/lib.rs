@@ -1,6 +1,8 @@
 //! Offline laboratory model. No network, renderer, credentials or persistent storage.
 #![forbid(unsafe_code)]
 
+pub mod desktop;
+
 use std::fmt;
 
 pub const MAX_TABS: usize = 256;
