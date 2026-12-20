@@ -1364,3 +1364,36 @@ A janela Win32 mantém temporariamente a projeção de texto nativo como referê
 Validação: cinco novos testes de fonte e quebra, um de tamanho/herança, um de layout e três de rasterização, total esperado 76 casos distintos por plataforma. Commit de código [72421dd](https://github.com/eron233/Nimbo/commit/72421dd4e13e29c494ebf7e543bd20faf2ee3b55), [CI](https://github.com/eron233/Nimbo/actions/runs/50575642207). Resultado confirmado: 76 testes unitários aprovados em cada plataforma, zero falhas e zero ignorados (152 execuções), builds release aprovados. Linux job 156057292188; Windows job 156057292442. Windows registrou Nimbo bitmap glyphs to Win32 pixels: passed, juntamente com os smokes de rasterização, CSS, DOM e janela nativa. Sem inspeção visual, WPT ou benchmark físico.
 
 Próximo pacote: avaliar integração de um motor JavaScript real em Rust, com versão publicada e cadeia de dependências revisada; executar scripts locais isolados e estabelecer contrato com o DOM antes de ampliar capacidades. Permanecem pendentes conformidade HTML/CSS, fontes completas, interface visual refinada, segurança e benchmarks no hardware alvo. Sem navegação externa, distribuição ou promoção para main.
+
+## 22. Décima quinta rodada — laboratório ECMAScript e mutação DOM (POC06/07)
+
+### Seleção experimental e fronteiras
+
+O pacote publicado [boa_engine 0.22.0](https://docs.rs/crate/boa_engine/0.22.0/source/Cargo.toml) declara Rust 1.91.0 mínimo, edição 2024 e licença Unlicense OR MIT; não corresponde ao MSRV observado na branch de desenvolvimento upstream na seção 13. A prova fixa exatamente 0.22.0, desativa features padrão e usa uma toolchain experimental separada Rust 1.100.1. A versão do núcleo permanece 1.85.1. O [manifesto isolado](../../experiments/js/Cargo.toml) possui workspace próprio; a biblioteca Boa não foi acrescentada ao lockfile nem aos executáveis principais do Nimbo. A escolha é reversível e não constitui aprovação de distribuição.
+
+Consulta preliminar a [RustSec](https://rustsec.org/advisories/RUSTSEC-2024-0444.html) identificou um aviso histórico de disponibilidade do Boa. Uma consulta pontual não substitui cargo audit, inventário de licenças, código nativo e cadeia transitiva efetivamente resolvida. A CI de pesquisa registra o lockfile e a árvore de dependências, mas ainda não aprova as dependências nem prova pureza Rust. Não rodar scripts de origem externa.
+
+### Implementação
+
+- [dom.rs](../../crates/nimbo-core/src/dom.rs): replace_simple_text altera somente um filho textual já existente de um elemento com ID único. Rejeita alvo ausente, ambíguo, complexo, texto com NUL ou acima de 4096 bytes e orçamento textual total acima de 64 KiB. A mutação não interpreta HTML, não cria novos nós e preserva a árvore.
+- [experiments/js/src/lib.rs](../../experiments/js/src/lib.rs): Context novo por script local fixo; limites de iterações de loop, recursão e pilha, sem APIs de rede, arquivos ou DOM registradas pelo host. Estes limites não são limite global de tempo/memória nem sandbox de segurança.
+- O resultado primitivo string da expressão ECMAScript é validado pelo host e aplicado como texto literal ao nó status. A nova árvore passa por CSS, layout e rasterização, produzindo uma superfície diferente da original.
+- O laboratório não fornece document.getElementById, eventos, microtarefas ou bindings Web IDL. O DOM não é acessível diretamente ao JavaScript; a alteração é mediada pelo Rust. Nenhum código remoto, entrada arbitrária, integração com a janela ou navegação externa.
+
+```mermaid
+flowchart LR
+    A[Script incorporado] --> B[Boa experimental]
+    B --> C[Resultado textual]
+    C --> D[Validação pelo host Rust]
+    D --> E[Mutação limitada do DOM local]
+    E --> F[CSS e layout]
+    F --> G[Pixels CPU]
+```
+
+### Validação
+
+Núcleo: três casos novos de mutação, 79 testes aprovados por plataforma, zero falhas/ignorados e builds otimizados aprovados. [CI do núcleo](https://github.com/eron233/Nimbo/actions/runs/50576008670), commit c93674ef6c7483f72df1a00f38ca6fad2f17c737. Jobs Linux 156058447976 e Windows 156058448273; smoke nativo Windows aprovado. O commit validado antecede a criação do pacote JS.
+
+Experimento: sete casos escritos (aritmética/closures, exceções, limite de loop, contextos independentes, ausência de bindings de host, mutação e pixels). [CI JavaScript](https://github.com/eron233/Nimbo/actions/runs/50576064216), commit f72d85923af495242b519b918d71df20b266802e. A resolução/compilação ainda não foi confirmada neste registro. Não contar os sete testes como aprovados até consultar os logs. Lockfile experimental ainda não versionado; primeiro resultado não é build reproduzível entre runners.
+
+Próximo gate: fixar a resolução experimental, verificar licenças e dependências, avaliar conformidade Test262 e processo isolado com orçamento real de memória/tempo, então projetar bindings e eventos DOM. Manter o núcleo principal independente até aprovação. Sem release ou promoção.
