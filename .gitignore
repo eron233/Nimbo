@@ -4,3 +4,4 @@
 *.exe
 .env
 .env.*
+/experiments/js/target/
