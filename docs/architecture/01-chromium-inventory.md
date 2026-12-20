@@ -319,3 +319,201 @@ Não são APIs finais, resultados de teste nem funcionalidades implementadas. A 
 - Pendente: checkout integral e grafo GN efetivo por configuração; cobertura dos demais 50 subsistemas; leitura das implementações, inventário visual, auditoria de licenças, benchmarks e validação final.
 
 **Conclusão da rodada:** a etapa 1 avançou de um mapa conceitual para um inventário parcial rastreável a uma revisão real do código upstream. Nenhum código Chromium foi copiado para o Nimbo. Não há build ou executável ainda.
+
+## 10. Terceira rodada — renderização, JavaScript, recursos e interface
+
+**Escopo:** aprofundamento dos quatro pilares prioritários, na mesma revisão fixada na seção 9. Nesta rodada foram obtidas 12 novas listagens de diretório e lidos 12 arquivos upstream (8 READMEs, 1 manifesto GN e 3 headers). A leitura confirma responsabilidades e interfaces selecionadas, não equivalência funcional nem portabilidade automática.
+
+### 10.1. Renderização: decomposição do caminho crítico
+
+| ID | Evidência upstream | Responsabilidade | Destino proposto |
+|---|---|---|---|
+| R01 | [third_party/blink/renderer/core/dom/README.md](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/third_party/blink/renderer/core/dom/README.md) | Árvore DOM e relacionamentos entre nós | nimbo-dom |
+| R02 | third_party/blink/renderer/core/html/parser (99 entradas; html_document_parser.h, html_tokenizer.h) | Tokenização e construção do documento | nimbo-dom / parser |
+| R03 | [third_party/blink/renderer/core/css/README.md](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/third_party/blink/renderer/core/css/README.md) | Estilo computado e invalidação | nimbo-css |
+| R04 | [third_party/blink/renderer/core/layout/README.md](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/third_party/blink/renderer/core/layout/README.md) | Ciclo de layout, geometria e objetos de layout | nimbo-layout |
+| R05 | core/layout/{flex,grid,inline,table,svg,forms,mathml} (diretórios confirmados) | Algoritmos de layout especializados | nimbo-layout |
+| R06 | [third_party/blink/renderer/core/paint/README.md](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/third_party/blink/renderer/core/paint/README.md) | Transformação de objetos de layout em representação para o compositor | nimbo-graphics / paint |
+| R07 | [cc/README.md](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/cc/README.md) | Commit de estado, rasterização, composição e agendamento | nimbo-graphics / compositor |
+| R08 | cc/{layers,raster,tiles,trees,scheduler,paint} (diretórios confirmados) | Organização de recursos e quadros | nimbo-graphics |
+| R09 | core/dom/events; core/paint/compositing (diretórios confirmados) | Eventos e composição; detalhes pendentes | nimbo-dom / graphics |
+
+O DOM é a representação observável do documento; a árvore de layout representa geometria, e as estruturas de pintura representam instruções visuais. Não são estruturas intercambiáveis. O compositor upstream mantém um estado pendente e um estado ativo, permitindo exibir o quadro anterior durante a preparação do seguinte. Nimbo deverá preservar resultados visuais e responsividade, sem exigir uma cópia literal dessa implementação.
+
+```mermaid
+flowchart TD
+    HTML[Bytes HTML] --> TOK[Tokenização incremental]
+    TOK --> DOM[DOM]
+    CSS[Folhas de estilo] --> STYLE[Estilo computado]
+    DOM --> STYLE
+    JS[JavaScript e eventos] --> DOM
+    JS --> STYLE
+    STYLE --> L[Layout e fragmentos]
+    L --> P[Lista de pintura]
+    P --> C[Compositor]
+    C --> GPU[Backend GPU quando suportado]
+    C --> CPU[Backend software]
+    GPU --> F[Quadro visível]
+    CPU --> F
+    INPUT[Entrada e viewport] --> JS
+    INPUT --> L
+```
+
+Decisões de projeto, ainda não implementadas:
+
+| Contrato | Requisito | Teste de aceitação |
+|---|---|---|
+| DOM | Identidade estável de objetos, mutações, ordem dos filhos, eventos e Shadow DOM conforme padrões | WPT por categoria e testes de mutação |
+| Estilo | Cascata, especificidade, herança, variáveis e invalidação | Fixtures com valores computados esperados |
+| Layout | Blocos, inline, flex, grid, tabelas e escrita bidirecional | WPT e referências visuais com fontes e DPI controlados |
+| Pintura | Ordem de empilhamento, recorte, transparência e transformação | Imagens de referência e tolerâncias justificadas |
+| Composição | Quadros coerentes, rolagem e resposta a entrada sem bloquear desnecessariamente o controlador | Medição de latência e regressões visuais |
+| Software | Interface legível e operável sem GPU moderna | Execução real em máquina legada; sem anunciar WebGL/WebGPU não disponíveis |
+
+As primeiras provas de conceito devem medir invalidação incremental versus reconstrução total com o mesmo conteúdo. Estratégias como compactação de estruturas, reutilização de buffers e rasterização parcial só serão adotadas após medição e revisão de corretude.
+
+### 10.2. JavaScript: o motor não equivale às APIs da Web
+
+Referências:
+- [third_party/blink/renderer/bindings/core/v8/BUILD.gn](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/third_party/blink/renderer/bindings/core/v8/BUILD.gn) declara fontes geradas de interfaces, dicionários, callbacks, namespaces, uniões e outros tipos, além de dependência de V8.
+- [third_party/blink/renderer/bindings/core/v8/v8_script_runner.h](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/third_party/blink/renderer/bindings/core/v8/v8_script_runner.h) contém declarações de CompileScript, RunCompiledScript, CallFunction e EvaluateModule.
+- O diretório bindings/core/v8 (203 entradas) contém também script_controller.h e uma área de serialização. A análise de implementação desses arquivos permanece pendente.
+
+Separar cinco níveis que precisam cooperar:
+
+| Camada | Responsabilidade | Estratégia Nimbo | Validação |
+|---|---|---|---|
+| ECMAScript | Sintaxe, semântica, objetos e execução | Boa como hipótese inicial | Test262, com relatório de testes não suportados |
+| Integração DOM | Interfaces Web IDL e conversões JS/Rust | Gerar bindings a partir de definições revisadas; contratos próprios | WPT IDL, DOM e eventos |
+| Event loop | Tarefas, microtarefas, timers e coordenação com renderização | Integrar com agendador de documento | Ordenação, cancelamento e responsividade |
+| Memória | Ciclo de vida de objetos JS e DOM, coleta e referências cruzadas | Estudar runtime e estratégia de integração antes de escolher GC final | Testes de retenção, referências e recuperação |
+| APIs da Web | Fetch, storage, workers, mídia, canvas, etc. | Módulos conforme padrões; permissões por contexto | WPT por API e testes de integração |
+
+```mermaid
+flowchart LR
+  DOC[Contexto do documento] --> EVT[Event loop]
+  EVT --> JS[Motor JS candidato]
+  JS <--> B[Bindings Web IDL]
+  B <--> DOM[DOM]
+  B --> API[APIs web autorizadas]
+  API --> EVT
+  DOM --> INV[Invalidação de estilo e layout]
+  INV --> FRAME[Quadro]
+```
+
+Bloqueadores do motor Rust: interoperabilidade DOM/GC; desempenho de JavaScript real; workers; módulos; Intl; WebAssembly e seus objetos; bibliotecas nativas transitivas. Aprovar Boa exige comparar esses critérios com outros motores disponíveis, e não apenas a porcentagem Test262. Servo não é automaticamente compatível com Boa: a troca de motor requer adaptação substancial dos bindings e do ciclo de vida. Não usar V8 ocultamente para declarar o navegador final Rust puro.
+
+Plano de provas locais (sem páginas externas): P-JS01 expressão e exceção; P-JS02 ordem de Promise/microtarefas; P-JS03 manipulação DOM e eventos; P-JS04 módulos com fixtures locais; P-JS05 descarte de documento e recuperação de memória. Cada prova deve registrar versão do runtime, resultados e lacunas.
+
+### 10.3. Nimbo Adaptive: gerenciamento de recursos orientado ao computador inteiro
+
+Fontes lidas:
+- [components/performance_manager/README.md](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/components/performance_manager/README.md): registro de entidades, grafo, atributos, agregação, políticas e mecanismos de gerenciamento.
+- [components/performance_manager/public/graph/page_node.h](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/components/performance_manager/public/graph/page_node.h): IsVisible, IsAudible, GetLifecycleState, GetMainFrameNodes e contexto de recursos.
+- [components/performance_manager/public/graph/process_node.h](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/components/performance_manager/public/graph/process_node.h): GetProcessId, GetProcessType, GetFrameNodes, GetPrivateFootprint, GetResidentSet.
+- Diretórios confirmados: public/graph (16 entradas) e freezing (15 entradas; freezing_policy.h). O código da política de congelamento ainda não foi lido.
+
+O grafo local proposto contém entidades janela, aba, página, frame, processo e atividade protegida. A relação página-processo pode ser muitos-para-muitos: não somar a memória de um processo compartilhado uma vez para cada aba. Dados de consumo não devem identificar pessoas nem sair do computador.
+
+| Estado proposto | Ação permitida | Condições de proteção |
+|---|---|---|
+| Foreground | Prioridade de interação e renderização | Nunca suspender automaticamente |
+| Background | Limitar tarefas não essenciais conforme padrões | Áudio, chamadas, formulários e downloads preservados |
+| Eligible | Candidato a economia | Verificar atividade, dependências e preferências |
+| Frozen | Suspender tarefas elegíveis | Reativar rapidamente ao selecionar |
+| Discarded | Descartar documento elegível e manter metadados recuperáveis | Não descartar estado não recuperável detectado; permitir exclusões por site |
+| Restoring | Restaurar navegação e estado compatível | Indicar carregamento e não prometer recuperar toda a memória JS |
+
+```mermaid
+flowchart TD
+  A[Medir pressão local de recursos] --> B{Pressão persistente}
+  B -->|Não| N[Manter ou recuperar orçamento]
+  B -->|Sim| C[Selecionar páginas elegíveis]
+  C --> D{Atividade protegida ou estado não recuperável}
+  D -->|Sim| P[Preservar]
+  D -->|Não| F[Reduzir trabalho em segundo plano]
+  F --> G{Pressão persiste}
+  G -->|Não| N
+  G -->|Sim| H[Congelar elegíveis]
+  H --> I{Pressão persiste}
+  I -->|Não| N
+  I -->|Sim| J[Descartar elegíveis com estado recuperável]
+  J --> K[Restaurar sob demanda]
+```
+
+Requisitos de controle: amostragem de baixo custo, janelas de observação, histerese, orçamento por contexto, prevenção de alternância excessiva e registro local de decisões. Nenhum limiar numérico será fixado como definitivo sem testes. Um modo estação de trabalho poderá reagir à pressão do sistema sem precisar coletar lista de aplicativos ou enviar informações sobre eles.
+
+#### Protocolo de medição comparável
+
+- Hardware inicial: i3-2120, Intel HD 2000, 8 GB RAM e SSD; registrar SO, drivers, energia, versão do navegador e configuração.
+- Medir árvore inteira de processos por identidade/caminho, não apenas nome do executável. Distinguir memória privada comprometida, conjunto de trabalho e memória compartilhada; declarar a métrica.
+- Ensaios: repouso, abertura a frio, abertura a quente, 5/10/20 abas com fixture definida, vídeo/áudio, troca de abas, restauração de sessão e trabalho concorrente com CAD.
+- Repetir no mínimo cinco vezes por cenário quando houver implementação, informar mediana e dispersão; medir latência de interação, tempo de navegação, CPU e memória total. Controlar cache, extensões, filtros, sites e processos externos.
+- Separar comparação com anúncios bloqueados em ambos os navegadores de comparação com configurações padrão. Não usar diferença causada apenas por publicidade como prova de superioridade do motor.
+- As metas do README são objetivos, não medições. Menos RAM com recarregamentos frequentes ou perda de estado não configura sucesso.
+
+### 10.4. Interface nativa: fidelidade funcional sem dependência do motor
+
+Fontes lidas: [chrome/browser/ui/views/frame/README.md](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/chrome/browser/ui/views/frame/README.md) (hierarquia da janela) e [chrome/browser/ui/views/omnibox/README.md](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/chrome/browser/ui/views/omnibox/README.md) (campo e popup de sugestões). As listagens frame (231 entradas), tabs (80 entradas) e omnibox (122 entradas) confirmaram browser_view.h, tab_strip.h, tab.h e omnibox_view_views.h. A UI real do Chrome ainda não foi capturada nem medida.
+
+| Superfície | Estado e comportamento a reproduzir | Casos de teste propostos |
+|---|---|---|
+| Janela | Maximizar/restaurar, mover, redimensionar, DPI e monitores | DPI 100/125/150%, teclado e mouse, restauração de geometria |
+| Abas | Abrir, fechar, duplicar, fixar, mover, agrupar e selecionar | Ordem, overflow, estado ativo, atalhos e menus |
+| Omnibox | URL/pesquisa, edição, sugestões locais, foco e seleção | Ctrl+L, Enter, Esc, colar, IME; distinguir URL digitada e confirmada |
+| Navegação | Voltar, avançar, atualizar, cancelar | Estado correto dos botões e histórico |
+| Favoritos | Barra, pastas, organização e menu | Ctrl+D, mover item, persistir sem perda |
+| Downloads | Progresso, pausa/cancelamento quando suportados e histórico | Estado acessível, persistência e feedback |
+| Menus | Três pontos, contexto, teclado e submenus | Ordem de foco, Escape, abertura e fechamento previsíveis |
+| Configurações | Pesquisa, categorias, preferências e permissões | Alteração persistente, feedback, restauração |
+| Perfis | Separação local, troca e janela privada | Dados sintéticos isolados; sem conta obrigatória |
+| Temas | Claro, escuro e sistema | Contraste, cores consistentes e foco visível |
+| Acessibilidade | Semântica dos controles, navegação por teclado e escala | Leitor de tela no Windows, UI Automation e foco |
+| Segurança | Indicadores de origem e avisos inteligíveis | Sem conteúdo web imitar controles privilegiados |
+
+```mermaid
+flowchart TD
+  W[Janela nativa do SO] --> H[Frame Nimbo e controles]
+  H --> T[Faixa de abas]
+  H --> O[Omnibox e comandos]
+  H --> B[Barra de favoritos]
+  H --> P[Superfície de página isolada]
+  O --> S[Popup de sugestões]
+  T --> M[Modelo de abas]
+  O --> C[Controlador de comandos]
+  C --> M
+  M --> P
+  H --> AX[Árvore de acessibilidade nativa]
+```
+
+Proposta de organização: nimbo-ui possui modelo de comandos, estado de janela e widgets nativos; nimbo-core possui navegação, sessão e políticas; nimbo-platform encapsula APIs Windows; conteúdo web não ganha privilégio de UI. Não usar HTML em WebView/Electron para ocultar uma dependência Chromium na distribuição final. O kit gráfico será selecionado por comparação reproduzível de Iced, outras opções nativas em Rust e fallback de software; nenhuma escolha definitiva nesta rodada.
+
+Inventário visual futuro: registrar edição/versão do Chrome, idioma, DPI, estados de janela e capturas de referência com dados sintéticos; definir tokens de geometria, tipografia, cor, espaçamento, transições e estados; validar por comparação visual e testes de interação. Usar marca, ícones e ativos próprios. Não chamar esta matriz de design final ou clone pixel-perfect.
+
+### 10.5. Ordem de investigação e portões técnicos
+
+| Pacote | Dependência | Entrega verificável |
+|---|---|---|
+| P1 | Nenhuma | Matriz de candidatos e licenças, incluindo componentes C/C++ transitivos |
+| P2 | P1 | Prova de UI nativa, teclado/IME e software no hardware alvo |
+| P3 | P1 | Prova de DOM/estilo/layout/pintura com fixtures locais |
+| P4 | P1 e P3 | Prova de integração JS, DOM e event loop |
+| P5 | P2 a P4 | Prova de composição integrada, métricas e gerenciamento de abas |
+| P6 | Modelo de segurança revisado e controles verificados | Integração de rede e navegação externa controlada |
+| P7 | Evidências anteriores | Decisões arquiteturais e revisão das metas de paridade |
+
+Não iniciar distribuição pública antes dos requisitos de isolamento, atualização, integridade e revisão de segurança. Não criar branches adicionais para essas investigações: AGENTS.md continua vigente.
+
+### 10.6. Registro desta rodada
+
+- 12 listagens de diretórios adicionais; 12 arquivos upstream lidos.
+- 4 diagramas novos (renderização, bindings JS, política de recursos e UI).
+- 9 entradas de rastreabilidade do caminho de renderização.
+- 5 camadas de JavaScript e 5 provas de conceito propostas.
+- 6 estados de gerenciamento de recursos e protocolo comparável.
+- 12 superfícies de interface com casos de teste.
+- 7 pacotes de investigação com dependências.
+- Sem implementação, execução de testes, aprovação final de dependências ou binário.
+- Permanecem pendentes: grafo GN resolvido, auditoria de licenças, análise de demais subsistemas, captura visual, benchmarks físicos e integração do motor.
+
+A próxima rodada deve inventariar rede/armazenamento, extensão e serviços de privacidade/filtragem, distinguindo capacidades padronizadas de integrações proprietárias. A investigação continua no mesmo arquivo.
