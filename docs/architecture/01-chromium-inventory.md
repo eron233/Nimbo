@@ -1255,3 +1255,18 @@ Os logs confirmaram o texto Nimbo laboratory: offline tab model only e audio tab
 Dez casos adicionados: confirmação única, cadeia de redirects, cancelamento com histórico futuro, rejeição de eventos superados, distinção entre abas, limite de redirects, validação de fixture, histórico que invalida pendência, fechamento com conclusão tardia, proteção contra descarte durante navegação. Todos passaram nos dois runners.
 
 O núcleo permanece em dev; não promover a main automaticamente. O próximo pacote é o protótipo de interface nativa (POC01/18), seguido da rasterização por CPU e parser HTML, com auditoria de dependências e validação de hardware. O primeiro build de laboratório não fecha os gates da etapa 1 nem substitui o modelo de ameaças. Não existe navegador público funcional.
+
+## 17. Décima rodada — janela nativa experimental (POC01)
+
+A implementação inicial usa controles Win32 diretamente, sem WebView, Chromium, Electron, wgpu ou crates externas. Esta é uma decisão reversível de laboratório: comparar posteriormente com kits gráficos Rust auditados. Não é ainda a aparência definitiva do Chrome, nem a aprovação de uma arquitetura de UI final.
+
+- [Modelo de comandos desktop](../../crates/nimbo-core/src/desktop.rs): código Rust seguro, ligado a Session, com seis testes adicionais.
+- [Adaptador Win32](../../crates/nimbo-core/src/bin/nimbo-desktop.rs): criação de janela, controles nativos, mensagens e loop de eventos. FFI explicitamente confinada ao módulo Windows; o núcleo continua proibindo unsafe.
+- Faixa horizontal de abas, botões de criação/fechamento, voltar/avançar, páginas locais Documents/About, endereço somente leitura, indicador de laboratório offline e reorganização dos controles ao redimensionar.
+- O modelo preserva conteúdo local por aba, evita duplicação de histórico por seleção repetida do mesmo destino e abre uma nova aba ao fechar a última.
+- O executável Windows tem um modo --smoke que cria a janela e os controles sem exibi-los, exercita comandos do callback e verifica contagem de abas e texto do endereço. Isso não substitui inspeção visual, teste de cliques reais, acessibilidade, IME, DPI ou hardware antigo.
+- Fontes primárias: [criação de janela Win32](https://learn.microsoft.com/en-us/windows/win32/learnwin32/creating-a-window), [controle de abas](https://learn.microsoft.com/en-us/windows/win32/controls/create-a-tab-control-in-the-main-window), [TCITEMW](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/ns-commctrl-tcitemw), [TCN_SELCHANGE](https://learn.microsoft.com/en-us/windows/win32/Controls/tcn-selchange).
+- A dependência de APIs de sistema user32, gdi32, kernel32 e comctl32 é explícita. O uso de FFI exige revisão de ABI, validade de ponteiros e comportamento de reentrada. Não há código de terceiros vendorizado nem novos pacotes Cargo.
+- A UI Windows usa controles do sistema, não o pipeline web nem um rasterizador próprio. Em Linux, o alvo desktop apenas informa que Windows é a plataforma inicial.
+- O workflow agora compila ambos os binários e executa smoke nativo no runner Windows. [Execução vinculada](https://github.com/eron233/Nimbo/actions/runs/50569601636), commit f7f022ba7d531b406c3a11820773031bae5da41e.
+- Estado no momento do registro: 29 testes unitários escritos (23 previamente aprovados, seis novos); resultado dessa execução ainda não confirmado. Nenhum executável distribuído, nenhum site acessível. Não promover à main sem validação.
