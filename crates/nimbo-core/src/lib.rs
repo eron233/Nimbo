@@ -5,6 +5,7 @@ use std::fmt;
 
 pub const MAX_TABS: usize = 256;
 pub const MAX_HISTORY: usize = 128;
+pub const MAX_REDIRECTS: u8 = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TabId(u64);
@@ -12,6 +13,37 @@ pub struct TabId(u64);
 impl TabId {
     pub fn get(self) -> u64 {
         self.0
+    }
+}
+
+/// Identifier local to a Session. Never reused within that session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NavigationId(u64);
+
+impl NavigationId {
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingNavigation {
+    id: NavigationId,
+    target: Page,
+    redirects: u8,
+}
+
+impl PendingNavigation {
+    pub fn id(&self) -> NavigationId {
+        self.id
+    }
+
+    pub fn target(&self) -> &Page {
+        &self.target
+    }
+
+    pub fn redirects(&self) -> u8 {
+        self.redirects
     }
 }
 
@@ -58,6 +90,8 @@ pub enum CoreError {
     InvalidFixture,
     TabLimit,
     IdExhausted,
+    StaleNavigation,
+    RedirectLimit,
 }
 
 impl fmt::Display for CoreError {
@@ -75,6 +109,7 @@ pub struct Tab {
     cursor: usize,
     pinned: bool,
     activity: Activity,
+    pending: Option<PendingNavigation>,
 }
 
 impl Tab {
@@ -85,6 +120,7 @@ impl Tab {
             cursor: 0,
             pinned: false,
             activity: Activity::default(),
+            pending: None,
         }
     }
 
@@ -94,6 +130,10 @@ impl Tab {
 
     pub fn page(&self) -> &Page {
         &self.history[self.cursor]
+    }
+
+    pub fn pending_navigation(&self) -> Option<&PendingNavigation> {
+        self.pending.as_ref()
     }
 
     pub fn pinned(&self) -> bool {
@@ -117,6 +157,7 @@ impl Tab {
     }
 
     fn commit(&mut self, page: Page) {
+        self.pending = None;
         self.history.truncate(self.cursor + 1);
         self.history.push(page);
         if self.history.len() > MAX_HISTORY {
@@ -133,6 +174,7 @@ pub struct Session {
     tabs: Vec<Tab>,
     active: Option<TabId>,
     next_id: u64,
+    next_navigation_id: u64,
 }
 
 impl Default for Session {
@@ -147,6 +189,7 @@ impl Session {
             tabs: Vec::new(),
             active: None,
             next_id: 1,
+            next_navigation_id: 1,
         }
     }
 
@@ -195,7 +238,59 @@ impl Session {
         Ok(())
     }
 
-    /// Commit a local synthetic navigation; a future controller will handle pending events.
+    /// Start a local navigation; replaces any earlier pending request on the tab.
+    /// The committed page and history remain unchanged until finish_navigation.
+    pub fn start_navigation(&mut self, id: TabId, target: Page) -> Result<NavigationId, CoreError> {
+        target.validate()?;
+        self.tab(id)?;
+        let navigation = NavigationId(self.next_navigation_id);
+        self.next_navigation_id = self.next_navigation_id.checked_add(1).ok_or(CoreError::IdExhausted)?;
+        self.tab_mut(id)?.pending = Some(PendingNavigation {
+            id: navigation,
+            target,
+            redirects: 0,
+        });
+        Ok(navigation)
+    }
+
+    /// Update a pending target without adding history entries.
+    pub fn redirect_navigation(
+        &mut self,
+        id: TabId,
+        navigation: NavigationId,
+        target: Page,
+    ) -> Result<(), CoreError> {
+        target.validate()?;
+        let tab = self.tab_mut(id)?;
+        let pending = tab.pending.as_mut().filter(|p| p.id == navigation).ok_or(CoreError::StaleNavigation)?;
+        if pending.redirects >= MAX_REDIRECTS {
+            return Err(CoreError::RedirectLimit);
+        }
+        pending.redirects += 1;
+        pending.target = target;
+        Ok(())
+    }
+
+    /// Accept only the currently pending request for this tab.
+    pub fn finish_navigation(&mut self, id: TabId, navigation: NavigationId) -> Result<(), CoreError> {
+        let tab = self.tab_mut(id)?;
+        let target = tab.pending.as_ref().filter(|p| p.id == navigation).ok_or(CoreError::StaleNavigation)?.target.clone();
+        tab.commit(target);
+        Ok(())
+    }
+
+    /// Cancel without mutating the committed page or history.
+    pub fn cancel_navigation(&mut self, id: TabId, navigation: NavigationId) -> Result<(), CoreError> {
+        let tab = self.tab_mut(id)?;
+        if tab.pending.as_ref().map(|p| p.id) != Some(navigation) {
+            return Err(CoreError::StaleNavigation);
+        }
+        tab.pending = None;
+        Ok(())
+    }
+
+    /// Commit a local synthetic navigation immediately, superseding pending work.
+    /// This helper is for fixtures, not a network or security boundary.
     pub fn commit(&mut self, id: TabId, page: Page) -> Result<(), CoreError> {
         page.validate()?;
         self.tab_mut(id)?.commit(page);
@@ -207,6 +302,7 @@ impl Session {
         if !tab.can_go_back() {
             return Ok(false);
         }
+        tab.pending = None;
         tab.cursor -= 1;
         Ok(true)
     }
@@ -216,6 +312,7 @@ impl Session {
         if !tab.can_go_forward() {
             return Ok(false);
         }
+        tab.pending = None;
         tab.cursor += 1;
         Ok(true)
     }
@@ -234,7 +331,7 @@ impl Session {
     /// Preliminary conservative eligibility rule, not a real memory-discard operation.
     pub fn eligible_for_discard(&self, id: TabId) -> Result<bool, CoreError> {
         let tab = self.tab(id)?;
-        Ok(self.active != Some(id) && !tab.pinned && !tab.activity.protected())
+        Ok(self.active != Some(id) && !tab.pinned && !tab.activity.protected() && tab.pending.is_none())
     }
 }
 
@@ -401,5 +498,136 @@ mod tests {
         let y = b.open(fixture("two")).unwrap();
         a.commit(x, fixture("three")).unwrap();
         assert_eq!(b.tab(y).unwrap().page(), &fixture("two"));
+    }
+
+    #[test]
+    fn navigation_only_commits_on_finish() {
+        let mut s = Session::new();
+        let id = s.open(fixture("old")).unwrap();
+        let n = s.start_navigation(id, fixture("next")).unwrap();
+        let tab = s.tab(id).unwrap();
+        assert_eq!(tab.page(), &fixture("old"));
+        assert_eq!(tab.history_len(), 1);
+        assert_eq!(tab.pending_navigation().unwrap().target(), &fixture("next"));
+        s.finish_navigation(id, n).unwrap();
+        assert_eq!(s.tab(id).unwrap().page(), &fixture("next"));
+        assert_eq!(s.tab(id).unwrap().history_len(), 2);
+        assert!(s.tab(id).unwrap().pending_navigation().is_none());
+        assert_eq!(s.finish_navigation(id, n), Err(CoreError::StaleNavigation));
+    }
+
+    #[test]
+    fn redirect_records_only_final_target() {
+        let mut s = Session::new();
+        let id = s.open(Page::NewTab).unwrap();
+        let n = s.start_navigation(id, fixture("first")).unwrap();
+        s.redirect_navigation(id, n, fixture("second")).unwrap();
+        s.redirect_navigation(id, n, fixture("final")).unwrap();
+        assert_eq!(s.tab(id).unwrap().pending_navigation().unwrap().redirects(), 2);
+        s.finish_navigation(id, n).unwrap();
+        assert_eq!(s.tab(id).unwrap().history_len(), 2);
+        assert_eq!(s.tab(id).unwrap().page(), &fixture("final"));
+        s.back(id).unwrap();
+        assert_eq!(s.tab(id).unwrap().page(), &Page::NewTab);
+    }
+
+    #[test]
+    fn cancellation_preserves_forward_history() {
+        let mut s = Session::new();
+        let id = s.open(fixture("a")).unwrap();
+        s.commit(id, fixture("b")).unwrap();
+        s.back(id).unwrap();
+        let n = s.start_navigation(id, fixture("c")).unwrap();
+        s.cancel_navigation(id, n).unwrap();
+        assert!(s.forward(id).unwrap());
+        assert_eq!(s.tab(id).unwrap().page(), &fixture("b"));
+        assert_eq!(s.finish_navigation(id, n), Err(CoreError::StaleNavigation));
+    }
+
+    #[test]
+    fn superseded_navigation_cannot_mutate_new_request() {
+        let mut s = Session::new();
+        let id = s.open(Page::NewTab).unwrap();
+        let old = s.start_navigation(id, fixture("old")).unwrap();
+        let new = s.start_navigation(id, fixture("new")).unwrap();
+        assert_ne!(old, new);
+        assert_eq!(s.finish_navigation(id, old), Err(CoreError::StaleNavigation));
+        assert_eq!(s.cancel_navigation(id, old), Err(CoreError::StaleNavigation));
+        assert_eq!(s.redirect_navigation(id, old, fixture("wrong")), Err(CoreError::StaleNavigation));
+        s.finish_navigation(id, new).unwrap();
+        assert_eq!(s.tab(id).unwrap().page(), &fixture("new"));
+    }
+
+    #[test]
+    fn navigation_ids_do_not_apply_to_other_tabs() {
+        let mut s = Session::new();
+        let a = s.open(Page::NewTab).unwrap();
+        let b = s.open(Page::NewTab).unwrap();
+        let n = s.start_navigation(a, fixture("one")).unwrap();
+        let m = s.start_navigation(b, fixture("two")).unwrap();
+        assert_ne!(n, m);
+        assert_eq!(s.finish_navigation(b, n), Err(CoreError::StaleNavigation));
+        s.finish_navigation(b, m).unwrap();
+        assert_eq!(s.tab(a).unwrap().pending_navigation().unwrap().id(), n);
+    }
+
+    #[test]
+    fn redirect_limit_preserves_last_valid_target() {
+        let mut s = Session::new();
+        let id = s.open(Page::NewTab).unwrap();
+        let n = s.start_navigation(id, fixture("initial")).unwrap();
+        for i in 0..MAX_REDIRECTS {
+            s.redirect_navigation(id, n, fixture(&format!("r{i}"))).unwrap();
+        }
+        let last = fixture(&format!("r{}", MAX_REDIRECTS - 1));
+        assert_eq!(s.redirect_navigation(id, n, fixture("extra")), Err(CoreError::RedirectLimit));
+        assert_eq!(s.tab(id).unwrap().pending_navigation().unwrap().target(), &last);
+        s.cancel_navigation(id, n).unwrap();
+        assert_eq!(s.tab(id).unwrap().page(), &Page::NewTab);
+    }
+
+    #[test]
+    fn invalid_navigation_does_not_replace_valid_pending_target() {
+        let mut s = Session::new();
+        let id = s.open(Page::NewTab).unwrap();
+        let n = s.start_navigation(id, fixture("valid")).unwrap();
+        assert_eq!(s.start_navigation(id, fixture("https://example.invalid")), Err(CoreError::InvalidFixture));
+        assert_eq!(s.redirect_navigation(id, n, fixture("")), Err(CoreError::InvalidFixture));
+        s.finish_navigation(id, n).unwrap();
+        assert_eq!(s.tab(id).unwrap().page(), &fixture("valid"));
+    }
+
+    #[test]
+    fn history_movement_supersedes_pending_navigation() {
+        let mut s = Session::new();
+        let id = s.open(fixture("a")).unwrap();
+        s.commit(id, fixture("b")).unwrap();
+        let n = s.start_navigation(id, fixture("c")).unwrap();
+        assert!(s.back(id).unwrap());
+        assert_eq!(s.finish_navigation(id, n), Err(CoreError::StaleNavigation));
+        assert_eq!(s.tab(id).unwrap().page(), &fixture("a"));
+        let m = s.start_navigation(id, fixture("d")).unwrap();
+        assert!(s.forward(id).unwrap());
+        assert_eq!(s.finish_navigation(id, m), Err(CoreError::StaleNavigation));
+    }
+
+    #[test]
+    fn closing_tab_rejects_late_completion() {
+        let mut s = Session::new();
+        let id = s.open(Page::NewTab).unwrap();
+        let n = s.start_navigation(id, fixture("a")).unwrap();
+        s.close(id).unwrap();
+        assert_eq!(s.finish_navigation(id, n), Err(CoreError::UnknownTab));
+    }
+
+    #[test]
+    fn pending_navigation_prevents_discard_eligibility() {
+        let mut s = Session::new();
+        let id = s.open(Page::NewTab).unwrap();
+        s.open(Page::NewTab).unwrap();
+        let n = s.start_navigation(id, fixture("loading")).unwrap();
+        assert!(!s.eligible_for_discard(id).unwrap());
+        s.cancel_navigation(id, n).unwrap();
+        assert!(s.eligible_for_discard(id).unwrap());
     }
 }
