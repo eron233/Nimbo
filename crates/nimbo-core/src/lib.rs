@@ -4,6 +4,8 @@
 pub mod desktop;
 pub mod dom;
 pub mod raster;
+pub mod style;
+pub mod layout;
 
 use std::fmt;
 
