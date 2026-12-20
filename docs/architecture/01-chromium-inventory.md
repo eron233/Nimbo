@@ -1225,3 +1225,33 @@ Consultas a PATH e diretórios de instalação não encontraram cargo, rustc ou 
 - cargo build --release --locked --offline --bin nimbo-lab
 
 A saída esperada em Windows, se compilada, é nimbo-lab.exe: programa de terminal para validar o estado de abas. Não deve ser divulgado como Nimbo.exe. Antes de promoção, verificar o lockfile e o build em ambiente Rust disponível, executar todos os testes e registrar resultados. Após isso, iniciar POC01 (interface nativa), POC02 (rasterização) e POC03 (parser HTML), respeitando a política de dependências da seção 13 e as restrições de hardware. Nenhuma licença de terceiros foi incorporada. A licença do código próprio permanece proposta; não publicar release até resolução.
+
+## 16. Nona rodada — ciclo de navegação e primeira compilação validada
+
+### 16.1. Implementação
+
+O núcleo ganhou NavigationId e PendingNavigation, com identificadores monotônicos locais à sessão e destino sintético separado do documento confirmado. As operações start_navigation, redirect_navigation, finish_navigation e cancel_navigation permitem exercitar o contrato N02. Somente a conclusão da solicitação pendente atual adiciona o destino final ao histórico. Uma nova navegação substitui a anterior; eventos atrasados são rejeitados. Voltar/avançar quando efetivamente alteram o histórico e commit imediato invalidam a navegação pendente. Fechar a aba impede conclusão tardia. O limite provisório de redirecionamentos é 20; uma tentativa excedente retorna erro sem alterar o último destino aceito, cabendo ao chamador cancelar. Uma aba com solicitação pendente não é elegível para descarte.
+
+O identificador é local à Session, não uma credencial, autorização ou fronteira de isolamento. Não há eventos IPC, transporte HTTP, renderer, acesso externo ou controle real de memória. O programa nimbo-lab demonstra a sequência de navegação local e a proteção por atividade.
+
+### 16.2. Evidências de validação
+
+A máquina de trabalho ainda não oferece cargo/rustc/rustup nem resolução de DNS para distribuição do Rust. Para superar o bloqueio, foi criada a rotina [.github/workflows/rust-lab.yml](../../.github/workflows/rust-lab.yml), com Rust 1.85.1 fixado, runners Windows e Linux, permissão de leitura e checkout fixado por commit. Os comandos Cargo usam --locked --offline. A instalação da toolchain e checkout utilizam a rede do runner; o programa testado não realiza navegação externa.
+
+Commit de código validado: [ec2d792](https://github.com/eron233/Nimbo/commit/ec2d7925e74b2cca1aa75e8c8075ba47a63b332c).
+Execução: [50569010682](https://github.com/eron233/Nimbo/actions/runs/50569010682).
+Logs consultados: Linux job 156036320542; Windows job 156036320907.
+
+| Etapa | Linux | Windows |
+|---|---|---|
+| cargo test --workspace --locked --offline | 23 passaram, 0 falharam, 0 ignorados | 23 passaram, 0 falharam, 0 ignorados |
+| cargo run --locked --offline --bin nimbo-lab | Sucesso | Sucesso |
+| cargo build --release --locked --offline --bin nimbo-lab | Sucesso | Sucesso |
+
+Os logs confirmaram o texto Nimbo laboratory: offline tab model only e audio tab discard candidate=false em ambos os ambientes. O lockfile provisório foi aceito pelo Cargo 1.85.1 no modo locked/offline. São 23 casos distintos executados em duas plataformas, não 46 casos diferentes. Os runners não equivalem ao hardware físico i3-2120 e Intel HD 2000; tempos de compilação não são benchmarks de navegação. Nenhum artefato foi publicado para download. O binário Windows compilado é nimbo-lab.exe, demonstração de terminal, não Nimbo.exe.
+
+### 16.3. Testes novos e próximos gates
+
+Dez casos adicionados: confirmação única, cadeia de redirects, cancelamento com histórico futuro, rejeição de eventos superados, distinção entre abas, limite de redirects, validação de fixture, histórico que invalida pendência, fechamento com conclusão tardia, proteção contra descarte durante navegação. Todos passaram nos dois runners.
+
+O núcleo permanece em dev; não promover a main automaticamente. O próximo pacote é o protótipo de interface nativa (POC01/18), seguido da rasterização por CPU e parser HTML, com auditoria de dependências e validação de hardware. O primeiro build de laboratório não fecha os gates da etapa 1 nem substitui o modelo de ameaças. Não existe navegador público funcional.
