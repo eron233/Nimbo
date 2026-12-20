@@ -188,7 +188,7 @@ Os nomes são hipóteses de engenharia, não dependências aprovadas. Para cada 
 - [x] Definir fluxos conceituais de dependências e navegação.
 - [x] Separar capacidades úteis de mecanismos excluídos.
 - [x] Fixar commit Chromium e consultar árvore raiz e DEPS desse commit (seção 9).
-- [ ] Obter árvore recursiva integral e checkout completo da revisão. Árvore integral validada; checkout e DEPS ainda não comprovados (§31).
+- [x] Obter a árvore recursiva integral e o checkout dos arquivos versionados do repositório principal na revisão fixada (§31–32). DEPS/checkout de repositórios externos ainda não comprovados; fazem parte do grafo por alvo abaixo.
 - [x] Iniciar verificação de caminhos e referências em nove manifestos BUILD.gn (seção 9).
 - [ ] Verificar todos os caminhos, subdividir por alvo e resolver dependências efetivas.
 - [x] Registrar contratos observáveis de cinco interfaces públicas selecionadas (seção 9).
@@ -1621,3 +1621,12 @@ A matriz usa a [referência oficial de atalhos Chrome no Windows](https://suppor
 | Janela e redimensionamento | Outra janela independente; controles acomodados | Layout Win32, sem paridade multi-janela/DPI provada. |
 
 **Régua para reduzir consumo sem cortar funcionalidade.** No Windows x64 i3-2120/8 GB/Intel HD 2000, anotar versão do SO, driver, SSD, alimentação, revisão e configuração Release. Use o mesmo viewport (1280×720/100% DPI), fixtures offline sem extensões, e não use perfis reais. Meça: (a) 10 aberturas após reboot com fundo estável e 20 quentes até pintura visível e primeira ação aceita; (b) 120 s de repouso após 30 s de estabilização para 1, 10, 20 e 30 abas, cinco rodadas, memória privada e CPU da árvore de processos por CPU lógica detectada; (c) 60 trocas de abas por rodada e latência até a pintura, com título/fixture corretos e medição da memória após fechar; (d) pelo menos 300 pinturas visíveis por rodada, intervalo de pintura por GDI, sem chamar isso de FPS. Guarde contagens, mediana, dispersão e p95 apenas com amostra adequada; inclua travamentos e rodadas lentas em vez de descartá-los. Comparar navegadores só com funcionalidade equivalente. **Ainda não executado no hardware de referência; nenhum ganho alegado.**
+
+
+## 32. Checkout da revisão e conferência dos caminhos
+
+Foi concluído em Linux o checkout Git raso do **repositório principal** na revisão `2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8`. O HEAD e a raiz `5fc526ef1d8366e43bc9fbb01c685d43e8a1b2e6` conferiram. `git diff --quiet HEAD --` confirmou que os arquivos rastreados correspondem à revisão. `git ls-files -z` listou **526.443 entradas**: 526.180 arquivos rastreados e 263 gitlinks. O checkout mais os objetos Git ocupou 7,3 GiB naquele ambiente. A tentativa parcial da seção 31 permanece documentada como etapa anterior.
+
+Conferimos **75 de 75 caminhos** dos 50 componentes na árvore integral. Em C41, as entradas concretas são `content/browser/attribution_reporting` e `components/privacy_sandbox`; em C44, `third_party` e `DEPS` delimitam a entrada para a investigação. Em quatro casos, o caminho é um gitlink, não fonte materializada no checkout: `v8`, `third_party/skia`, `third_party/webrtc` e `third_party/pdfium`, cada qual na revisão da seção 9.1. Existência e tipo do caminho não demonstram dependências efetivas em Windows.
+
+**Próximo gate da Lista 1:** resolver dependências declaradas para alvos e configurações Windows de referência, incluindo DEPS externos antes de derivar build/runtime/teste. A captura visual física, a auditoria integral e os benchmarks também continuam abertos. Não foi iniciada outra lista.
