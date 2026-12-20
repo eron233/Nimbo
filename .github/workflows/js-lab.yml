@@ -1,0 +1,41 @@
+name: JavaScript laboratory
+on:
+  push:
+    branches: [dev, validation, main]
+    paths:
+      - 'experiments/js/**'
+      - 'crates/nimbo-core/**'
+      - '.github/workflows/js-lab.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  experiment:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: experiments/js
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install pinned experimental toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Resolve experimental dependencies
+        run: |
+          if [ ! -f Cargo.lock ]; then cargo +1.100.1 generate-lockfile; fi
+          cargo +1.100.1 fetch --locked
+      - name: Record resolved lockfile and inventory
+        run: |
+          echo NIMBO_LOCK_BEGIN
+          cat Cargo.lock
+          echo NIMBO_LOCK_END
+          cargo +1.100.1 tree --locked --offline -e normal,build --prefix none
+      - name: Test embedded JavaScript fixtures offline
+        run: cargo +1.100.1 test --locked --offline
