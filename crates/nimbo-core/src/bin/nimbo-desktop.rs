@@ -359,15 +359,17 @@ mod win {
         }
         let rows = present(dc, 0, 0, &surface);
         // COLORREF packs red in the low byte. Check accent and background.
-        let accent = GetPixel(dc, 16, 16);
+        let accent = GetPixel(dc, 32, 32);
         let background = GetPixel(dc, 0, 0);
+        let paragraph = GetPixel(dc, 36, 46);
         SelectObject(dc, old);
         DeleteObject(bitmap);
         DeleteDC(dc);
-        if rows <= 0 || accent != 0x00eb6325 || background != 0x00f9f5f1 {
-            return Err(format!("Raster transfer mismatch: rows={rows}, accent={accent:#x}, background={background:#x}"));
+        if rows <= 0 || accent != 0x00eb6325 || background != 0x00f9f5f1 || paragraph != 0x00b8a394 {
+            return Err(format!("Raster transfer mismatch: rows={rows}, accent={accent:#x}, background={background:#x}, paragraph={paragraph:#x}"));
         }
         println!("Nimbo CPU raster to Win32 DIB: passed");
+        println!("Nimbo CSS layout to Win32 pixels: passed");
         Ok(())
     }
 
