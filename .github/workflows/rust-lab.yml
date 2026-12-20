@@ -1,0 +1,32 @@
+name: Offline Rust laboratory
+on:
+  push:
+    branches: [dev, validation, main]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/**'
+      - '.github/workflows/rust-lab.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.85.1 --profile minimal
+      - name: Test without external crates
+        run: cargo +1.85.1 test --workspace --locked --offline
+      - name: Run laboratory demo
+        run: cargo +1.85.1 run --locked --offline --bin nimbo-lab
+      - name: Build laboratory binary
+        run: cargo +1.85.1 build --release --locked --offline --bin nimbo-lab
