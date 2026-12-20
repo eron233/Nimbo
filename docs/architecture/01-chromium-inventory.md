@@ -1473,6 +1473,24 @@ O teto de 256 MiB é escolha provisória de proteção, não consumo medido, res
 
 ### Validação
 
-Dois testes de integração novos em ambas as plataformas: lote máximo de 32 ações, rejeição de 33 ações diretamente no worker. Um teste Windows x64 adicional de ABI. Total esperado: 85 testes do núcleo (já aprovados), 21 testes JS, oito integrações de processo e um teste específico de ABI Windows. [Commit do worker](https://github.com/eron233/Nimbo/commit/6c3e3d57475ff23c210d7e3159f4931fd9521dfa), [commit dos testes](https://github.com/eron233/Nimbo/commit/f0c94b5d04b376f4574997ea0d6632533e8eee87), [CI](https://github.com/eron233/Nimbo/actions/runs/50640816422). Resultado desta rodada ainda não confirmado.
+Dois testes de integração novos em ambas as plataformas: lote máximo de 32 ações, rejeição de 33 ações diretamente no worker. Um teste Windows x64 adicional de ABI. Total esperado: 85 testes do núcleo (já aprovados), 21 testes JS, oito integrações de processo e um teste específico de ABI Windows. [Commit do worker](https://github.com/eron233/Nimbo/commit/6c3e3d57475ff23c210d7e3159f4931fd9521dfa), [commit dos testes](https://github.com/eron233/Nimbo/commit/f0c94b5d04b376f4574997ea0d6632533e8eee87), [CI](https://github.com/eron233/Nimbo/actions/runs/50640816422). Resultado confirmado nos logs da CI: 21 testes JS e oito integrações em cada plataforma; teste adicional de ABI Windows aprovado (jobs 156260400722 e 156260401055). Com os 85 casos anteriores do núcleo: 114 casos Linux e 115 Windows, zero falhas.
 
 Próximos gates: validar o resultado, revisar lançamento pelo supervisor com política anterior à execução, controle de árvore de processos e sandbox de privilégios (arquivos/rede), além de limite de memória no Linux. Nenhuma navegação externa, distribuição ou promoção para main. Sem novas dependências Cargo.
+
+## 27. Vigésima rodada — prova de restrição de privilégios AppContainer
+
+A rodada anterior confirmou os limites de Job Object no worker Windows: todos os oito testes de integração, 21 testes JS e um teste ABI Windows passaram. Núcleo: 85 casos previamente aprovados por plataforma.
+
+### Escolha e implementação
+
+AppContainer Win32 é o candidato inicial de isolamento de privilégios para Windows 10 x64, mantendo a arquitetura independente de APIs recentes exclusivas do Windows 11. A documentação Microsoft descreve criação de perfil, SECURITY_CAPABILITIES e lançamento por atributos de processo: https://learn.microsoft.com/windows/win32/secauthz/implementing-an-appcontainer e https://learn.microsoft.com/windows/win32/secauthz/appcontainer-isolation. A prova usa o AppContainer convencional, não LPAC.
+
+O binário [nimbo-sandbox-probe.rs](../../experiments/js/src/bin/nimbo-sandbox-probe.rs) é exclusivamente experimental e separado do worker Boa. Cria uma pasta descartável com cópia do próprio executável e um arquivo sintético, cria identidade AppContainer exclusiva sem capabilities solicitadas e concede leitura/execução apenas dessa identidade à pasta de lançamento. Não altera ACLs de arquivos existentes, configurações de firewall ou exceções de loopback. Usa CreateProcessW com STARTUPINFOEX e SECURITY_CAPABILITIES, sem herança de handles e com ambiente mínimo SystemRoot. O processo pai aguarda até dez segundos, solicita encerramento se necessário e tenta limpar perfil e pasta ao sair (limpeza best effort, ainda não auditada).
+
+O teste exige que o processo filho confirme TokenIsAppContainer, receba PermissionDenied ao ler e abrir para escrita o arquivo sentinela fora da pasta autorizada e receba PermissionDenied ao conectar ao listener TCP loopback criado pelo pai. O pai comprova antes que consegue ler o arquivo e conectar ao listener, para evitar falsos positivos por alvo inexistente. Sem servidor externo, documentos reais ou navegação. Nenhum segredo é transmitido. O processo filho tem acesso aos recursos que as ACLs do Windows ou seu próprio perfil permitirem; a prova não certifica bloqueio de todo o sistema de arquivos, todos os protocolos ou outros canais IPC.
+
+### Validação e limites
+
+[Commit](https://github.com/eron233/Nimbo/commit/720852e08953beb2994cd6565bf49835d3fd62ad) adiciona a etapa Windows obrigatória de execução da prova na CI JavaScript. [CI](https://github.com/eron233/Nimbo/actions/runs/50685103397). Resultado ainda não confirmado. O Linux apenas compila a variante sem implementação; não há política equivalente nessa plataforma. Nenhuma nova dependência Cargo; FFI confinada ao binário de prova.
+
+Próximo gate: confirmar a CI, revisar limpeza/ACLs e unir AppContainer e Job Object ao lançamento do worker real supervisionado, com IPC autenticado e handles mínimos. Até lá o worker Boa original continua com privilégios da conta e restrição de recursos apenas no Windows. Não liberar scripts externos, distribuição ou promoção à main. Não declarar sandbox completo nem compatibilidade comprovada no hardware Windows 10 alvo.
