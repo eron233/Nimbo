@@ -61,9 +61,9 @@ O Nimbo pretende otimizar a experiência completa do computador, não somente a 
 | DOM e HTML experimental | [Parser restrito a fixtures](crates/nimbo-core/src/dom.rs), árvore documental e projeção de texto; não conforme HTML5 |
 | CSS e layout experimental | [Estilo](crates/nimbo-core/src/style.rs) e [layout](crates/nimbo-core/src/layout.rs), oito propriedades e fluxo vertical; pixels validados no Windows |
 | Fonte bitmap experimental | [Glifos 5x7](crates/nimbo-core/src/font.rs), escala e quebra de linhas; sem tipografia Unicode completa |
-| JavaScript experimental | [Boa 0.22.0 em laboratório separado](experiments/js), 21 testes JS e seis integrações de processo aprovados em Windows/Linux; [novos limites e testes em validação](https://github.com/eron233/Nimbo/actions/runs/50640816422). Lockfile versionado. |
+| JavaScript experimental | [Boa 0.22.0 em laboratório separado](experiments/js), 21 testes JS e oito integrações de processo aprovados em Windows/Linux; [CI dos limites Windows aprovada](https://github.com/eron233/Nimbo/actions/runs/50640816422). Lockfile versionado. |
 | Motor web completo | Em avaliação arquitetural |
-| Sandbox e isolamento | Supervisor e worker JavaScript separados em laboratório; Job Object Windows com limite de memória e processos em validação. Sandbox de privilégios ainda pendente, pré-requisito para navegação pública |
+| Sandbox e isolamento | Supervisor e worker JavaScript separados em laboratório; Job Object Windows validado; [prova separada de AppContainer em validação](https://github.com/eron233/Nimbo/actions/runs/50685103397). Sandbox do worker real ainda pendente, pré-requisito para navegação pública |
 | Bloqueio de anúncios | Planejado |
 | Migração e sincronização | Planejadas |
 | Extensões e DevTools | Planejadas |
