@@ -8,7 +8,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let home = session.open(Page::NewTab)?;
     let docs = session.open(Page::Fixture("document".into()))?;
 
-    session.commit(docs, Page::Fixture("page2".into()))?;
+    let navigation = session.start_navigation(docs, Page::Fixture("pending".into()))?;
+    session.redirect_navigation(docs, navigation, Page::Fixture("page2".into()))?;
+    session.finish_navigation(docs, navigation)?;
     let moved_back = session.back(docs)?;
     session.set_activity(docs, Activity { audio: true, ..Activity::default() })?;
     session.activate(home)?;
