@@ -1,4 +1,4 @@
-//! Windows-only native laboratory. No WebView, renderer, network or external crates.
+//! Windows-only native laboratory. No WebView, web engine, network or external crates.
 //! Unsafe code is confined to the Win32 adapter, not the command model.
 #[cfg(not(windows))]
 fn main() {
@@ -13,6 +13,7 @@ fn main() -> Result<(), String> {
 #[cfg(windows)]
 mod win {
     use nimbo_core::desktop::{address, body, title, Command, DesktopModel};
+    use nimbo_core::raster::{fixture_scene, Surface};
     use std::{cell::RefCell, ffi::c_void, mem::size_of, ptr};
 
     type Handle = isize;
@@ -46,6 +47,18 @@ mod win {
         time: u32, point: Point, private: u32,
     }
     #[repr(C)]
+    struct PaintStruct {
+        dc: Handle, erase: i32, rect: Rect, restore: i32, inc_update: i32, reserved: [u8; 32],
+    }
+    #[repr(C)]
+    struct BitmapInfoHeader {
+        size: u32, width: i32, height: i32, planes: u16, bit_count: u16,
+        compression: u32, size_image: u32, x_ppm: i32, y_ppm: i32,
+        clr_used: u32, clr_important: u32,
+    }
+    #[repr(C)]
+    struct BitmapInfo { header: BitmapInfoHeader, colors: [u32; 1] }
+    #[repr(C)]
     struct InitControls { size: u32, classes: u32 }
     #[repr(C)]
     struct TabItem {
@@ -71,6 +84,16 @@ mod win {
     #[link(name = "gdi32")]
     extern "system" {
         fn GetStockObject(index: i32) -> Handle;
+        fn StretchDIBits(dc: Handle, x: i32, y: i32, dw: i32, dh: i32,
+            sx: i32, sy: i32, sw: i32, sh: i32, bits: *const c_void,
+            info: *const BitmapInfo, usage: u32, rop: u32) -> i32;
+        fn CreateCompatibleDC(dc: Handle) -> Handle;
+        fn CreateDIBSection(dc: Handle, info: *const BitmapInfo, usage: u32,
+            bits: *mut *mut c_void, section: Handle, offset: u32) -> Handle;
+        fn SelectObject(dc: Handle, object: Handle) -> Handle;
+        fn DeleteObject(object: Handle) -> i32;
+        fn DeleteDC(dc: Handle) -> i32;
+        fn GetPixel(dc: Handle, x: i32, y: i32) -> u32;
     }
     #[link(name = "user32")]
     extern "system" {
@@ -94,10 +117,14 @@ mod win {
         fn SetWindowTextW(hwnd: Handle, text: *const u16) -> i32;
         fn GetWindowTextW(hwnd: Handle, text: *mut u16, capacity: i32) -> i32;
         fn EnableWindow(hwnd: Handle, enabled: i32) -> i32;
+        fn BeginPaint(hwnd: Handle, paint: *mut PaintStruct) -> Handle;
+        fn EndPaint(hwnd: Handle, paint: *const PaintStruct) -> i32;
+        fn InvalidateRect(hwnd: Handle, rect: *const Rect, erase: i32) -> i32;
     }
 
     const WM_DESTROY: u32 = 0x0002;
     const WM_SIZE: u32 = 0x0005;
+    const WM_PAINT: u32 = 0x000f;
     const WM_GETMINMAXINFO: u32 = 0x0024;
     const WM_NOTIFY: u32 = 0x004e;
     const WM_COMMAND: u32 = 0x0111;
@@ -168,8 +195,50 @@ mod win {
             MoveWindow(*button, 8 + i as i32 * 88, 46, 82, 29, 1);
         }
         MoveWindow(state.address, 8, 83, (w - 16).max(0), 25, 1);
-        MoveWindow(state.page, 20, 126, (w - 40).max(0), (h - 164).max(0), 1);
+        MoveWindow(state.page, 20, 126, (w - 40).max(0), 100.min((h - 164).max(0)), 1);
         MoveWindow(state.status, 8, (h - 27).max(0), (w - 16).max(0), 20, 1);
+        InvalidateRect(parent, ptr::null(), 1);
+    }
+
+    fn bitmap_info(width: u32, height: u32) -> BitmapInfo {
+        BitmapInfo {
+            header: BitmapInfoHeader {
+                size: size_of::<BitmapInfoHeader>() as u32,
+                width: width as i32, height: -(height as i32),
+                planes: 1, bit_count: 32, compression: 0, size_image: 0,
+                x_ppm: 0, y_ppm: 0, clr_used: 0, clr_important: 0,
+            },
+            colors: [0],
+        }
+    }
+
+    // A synchronous GDI copy from the bounded Rust-owned pixel buffer.
+    unsafe fn present(dc: Handle, x: i32, y: i32, surface: &Surface) -> i32 {
+        let w = surface.width() as i32;
+        let h = surface.height() as i32;
+        let info = bitmap_info(surface.width(), surface.height());
+        StretchDIBits(dc, x, y, w, h, 0, 0, w, h,
+            surface.pixels().as_ptr().cast(), &info, 0, 0x00cc0020)
+    }
+
+    unsafe fn paint_window(hwnd: Handle) {
+        let mut paint: PaintStruct = std::mem::zeroed();
+        let dc = BeginPaint(hwnd, &mut paint);
+        if dc != 0 {
+            with_state(|state| {
+                let mut rect = Rect::default();
+                if GetClientRect(hwnd, &mut rect) != 0 {
+                    let width = (rect.right - 40).clamp(0, 1920) as u32;
+                    let height = (rect.bottom - 270).clamp(0, 1080) as u32;
+                    if let Some(page) = state.model.active_page() {
+                        if let Ok(surface) = fixture_scene(page, width, height) {
+                            present(dc, 20, 236, &surface);
+                        }
+                    }
+                }
+            });
+            EndPaint(hwnd, &paint);
+        }
     }
 
     unsafe fn refresh(state: &Window) -> Result<(), String> {
@@ -226,6 +295,7 @@ mod win {
                 0
             }
             WM_SIZE => { with_state(|state| layout(hwnd, state)); 0 }
+            WM_PAINT => { paint_window(hwnd); 0 }
             WM_COMMAND if (wp >> 16) & 0xffff == 0 => {
                 let cmd = match wp & 0xffff {
                     NEW => Command::NewTab, CLOSE => Command::CloseTab,
@@ -234,6 +304,7 @@ mod win {
                     _ => return DefWindowProcW(hwnd, msg, wp, lp),
                 };
                 with_state(|state| execute(state, cmd));
+                InvalidateRect(hwnd, ptr::null(), 1);
                 0
             }
             WM_NOTIFY if lp != 0 => {
@@ -245,6 +316,7 @@ mod win {
                         if index >= 0 { execute(state, Command::Select(index as usize)); }
                     }
                 });
+                InvalidateRect(hwnd, ptr::null(), 1);
                 0
             }
             WM_DESTROY => { PostQuitMessage(0); 0 }
@@ -267,7 +339,40 @@ mod win {
         Ok(Window { model, tab, buttons, address, page, status })
     }
 
+    unsafe fn raster_smoke() -> Result<(), String> {
+        let surface = fixture_scene(&nimbo_core::Page::NewTab, 100, 100)
+            .map_err(|e| format!("Raster fixture: {e:?}"))?;
+        let dc = CreateCompatibleDC(0);
+        if dc == 0 { return Err(last_error("CreateCompatibleDC")); }
+        let info = bitmap_info(100, 100);
+        let mut bits = ptr::null_mut();
+        let bitmap = CreateDIBSection(dc, &info, 0, &mut bits, 0, 0);
+        if bitmap == 0 {
+            DeleteDC(dc);
+            return Err(last_error("CreateDIBSection"));
+        }
+        let old = SelectObject(dc, bitmap);
+        if old == 0 || old == -1 {
+            DeleteObject(bitmap);
+            DeleteDC(dc);
+            return Err(last_error("SelectObject"));
+        }
+        let rows = present(dc, 0, 0, &surface);
+        // COLORREF packs red in the low byte. Check accent and background.
+        let accent = GetPixel(dc, 16, 16);
+        let background = GetPixel(dc, 0, 0);
+        SelectObject(dc, old);
+        DeleteObject(bitmap);
+        DeleteDC(dc);
+        if rows <= 0 || accent != 0x00eb6325 || background != 0x00f9f5f1 {
+            return Err(format!("Raster transfer mismatch: rows={rows}, accent={accent:#x}, background={background:#x}"));
+        }
+        println!("Nimbo CPU raster to Win32 DIB: passed");
+        Ok(())
+    }
+
     unsafe fn smoke(hwnd: Handle) -> Result<(), String> {
+        raster_smoke()?;
         // Exercise the real parent callback and actual native child controls.
         for id in [DOCS, NEW, ABOUT, BACK, FORWARD, CLOSE] {
             SendMessageW(hwnd, WM_COMMAND, id, 0);
