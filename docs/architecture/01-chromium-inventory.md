@@ -1349,6 +1349,6 @@ flowchart LR
   R --> W[Win32 DIB]
 ```
 
-Validação: sete testes de estilo, sete de layout e um de integração raster novos, total esperado de 66 casos distintos por plataforma. Commit de código [83a6538](https://github.com/eron233/Nimbo/commit/83a653802283217205796b6823e2f31f2842c044). [Execução CI](https://github.com/eron233/Nimbo/actions/runs/50574869955). Resultado ainda não confirmado no momento deste registro.
+Validação: sete testes de estilo, sete de layout e um de integração raster novos, total esperado de 66 casos distintos por plataforma. Commit de código [83a6538](https://github.com/eron233/Nimbo/commit/83a653802283217205796b6823e2f31f2842c044). [Execução CI](https://github.com/eron233/Nimbo/actions/runs/50574869955). Resultado confirmado: 66 testes unitários aprovados em cada plataforma (132 execuções, zero falhas e zero ignorados), builds release aprovados. Linux job 156054870145 e Windows job 156054870339. Windows registrou Nimbo CPU raster to Win32 DIB: passed, Nimbo CSS layout to Win32 pixels: passed, Nimbo DOM to native text: passed e Nimbo native Windows smoke: passed. Sem benchmark ou WPT.
 
 Próximo pacote: texto rasterizado (fontes e métricas) e integração do texto com estilos e layout, evitando a duplicação de conteúdo nativo e preview. Depois, avaliar parser HTML5, layout de conformidade e JavaScript conforme os gates. Sem navegação externa, release ou promoção para main.
