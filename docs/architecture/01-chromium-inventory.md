@@ -53,7 +53,7 @@ Legenda: **R** reimplementar comportamento; **A** avaliar dependência Rust; **O
 | C23 | components/download | fila, progresso e downloads | nimbo-downloads | R | P1 |
 | C24 | components/password_manager | cofre e preenchimento de senhas | nimbo-vault | R/O | P1 |
 | C25 | components/autofill | preenchimento de formulários | nimbo-vault | R | P1 |
-| C26 | chrome/browser/importer | migração de navegador | nimbo-migration | R/O | P1 |
+| C26 | chrome/browser/importer, components/user_data_importer | migração de navegador | nimbo-migration | R/O | P1 |
 | C27 | components/sync, chrome/browser/sync | sincronização optativa | nimbo-sync | R/O | P2 |
 | C28 | extensions, chrome/browser/extensions | extensões, permissões e lifecycle | nimbo-extensions | R | P2 |
 | C29 | chrome/browser/ui/webui | configurações e páginas internas | nimbo-ui | R | P1 |
@@ -187,12 +187,135 @@ Os nomes são hipóteses de engenharia, não dependências aprovadas. Para cada 
 - [x] Classificar 50 áreas de investigação e mapear destinos propostos.
 - [x] Definir fluxos conceituais de dependências e navegação.
 - [x] Separar capacidades úteis de mecanismos excluídos.
-- [ ] Fixar commit Chromium e obter árvore de código/DEPS desse commit.
-- [ ] Verificar cada caminho e subdividir por alvo BUILD.gn e serviço.
-- [ ] Mapear APIs públicas, eventos e responsabilidades em nível de arquivo.
+- [x] Fixar commit Chromium e consultar árvore raiz e DEPS desse commit (seção 9).
+- [ ] Obter árvore recursiva integral e checkout completo da revisão.
+- [x] Iniciar verificação de caminhos e referências em nove manifestos BUILD.gn (seção 9).
+- [ ] Verificar todos os caminhos, subdividir por alvo e resolver dependências efetivas.
+- [x] Registrar contratos observáveis de cinco interfaces públicas selecionadas (seção 9).
+- [ ] Expandir o mapa de APIs, eventos e responsabilidades em nível de arquivo.
 - [ ] Inventariar superfícies visuais e casos de uso em instalação de referência.
 - [ ] Auditar licenças e dependências transitivas; registrar evidências.
 - [ ] Identificar gargalos mediante benchmarks reproduzíveis, não por suposição.
 - [ ] Revisar lacunas e fechar matriz de rastreabilidade.
 
 **Conclusão parcial:** primeira decomposição entregue; etapa 1 continua aberta. Ainda não houve checkout integral, análise automatizada do código, build, teste nem implementação do navegador. As fases seguintes dependem dessas evidências.
+
+## 9. Evidência do código upstream: revisão fixada (segunda rodada)
+
+Referência de pesquisa: [Chromium 2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8](https://github.com/chromium/chromium/commit/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8), posição upstream #1778578. O commit foi registrado em 2026-12-20 01:22:55 UTC (19/12 às 22:22:55 no horário de Brasília). Esta é uma revisão de desenvolvimento para análise, não uma versão estável recomendada para distribuição. A árvore raiz possui SHA `5fc526ef1d8366e43bc9fbb01c685d43e8a1b2e6`, 95 entradas e não está truncada. Foi consultada a árvore imediata de chrome, content, components, services, ui, third_party, net, media, gpu e storage; também foram consultadas 11 listagens de diretórios mais específicos. Não houve checkout recursivo integral.
+
+### 9.1. Dependências externas confirmadas no DEPS
+
+Fonte: [DEPS fixado](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/DEPS), blob `6d0672d2c2aa5d6eff02d271168ac4e0bc7d74fa`, 4.958 linhas retornadas. A existência de um checkout externo não implica que todos os seus alvos sejam utilizados em um build Windows.
+
+| Dependência | Revisão encontrada | Capacidade que precisamos preservar | Avaliação Nimbo |
+|---|---|---|---|
+| V8 | 8834c1c4e0b15b18f98500535af3a4026023b206 | JavaScript, Wasm e integração com DOM | Boa + avaliação de runtime e integração |
+| Skia | 24511a380566c5f3825552f27a84723102814803 | Rasterização e gráficos | tiny-skia e pipeline de composição próprios |
+| ANGLE | b8bf89707a24473f414051bf05af884ea788d2dc | Compatibilidade de APIs gráficas | Backend adaptativo; não presumir suporte em Intel HD 2000 |
+| Dawn | 2e79a7bb33eec060d697b703d3cdf7b2d465efda | WebGPU | Avaliar wgpu e conformidade; desabilitar capacidade não suportada |
+| PDFium | 2be387ab2df44893ceeafda0a692c20c48bad941 | PDF | Avaliar parser/renderizador Rust com limites de recursos |
+| BoringSSL | f825229291043d674fffa6bad2086ebdc2a0b936 | TLS e criptografia | rustls e provedor criptográfico auditado |
+| WebRTC | b9d8abadc582c0e2980fff664ab24fd3f1781625 | Chamadas e mídia em tempo real | Avaliar stack Rust e integração com dispositivos |
+| ICU | d3c612f4414600bd06a68db89944df130b5bc248 | Unicode, idiomas e internacionalização | Avaliar ICU4X e lacunas de Intl |
+| FFmpeg | Referência ffmpeg_revision confirmada; valor não extraído nesta rodada | Mídia e codecs | Avaliar por codec, licença, CPU e APIs do SO |
+
+Cada revisão é uma referência upstream, não uma versão de crate aprovada. Licenças e dependências transitivas ainda não foram auditadas.
+
+### 9.2. Grafo parcial extraído de arquivos BUILD.gn
+
+Foram lidos nove manifestos GN na revisão fixada. As relações abaixo são referências textuais encontradas nos manifestos (podem estar em alvos distintos, condicionais ou de teste); **não constituem o grafo GN resolvido para Windows**. Para reproduzir: fazer checkout da revisão e DEPS; registrar argumentos GN, plataforma e toolchain; gerar saída de build; extrair alvos e arestas por configuração e separar build, runtime e testes. Não copiar automaticamente todas as dependências para o Nimbo.
+
+| Manifesto | Alvos / referências relevantes observados | Nimbo |
+|---|---|---|
+| [content/BUILD.gn](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/content/BUILD.gn) | content; referências public/browser, public/renderer, sandbox, mojo | core, IPC e supervisão |
+| [content/browser/BUILD.gn](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/content/browser/BUILD.gn) | browser; cc, V8, Blink public/common, URL; alvos Rust de fontes e IDs | core e tabs |
+| [content/renderer/BUILD.gn](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/content/renderer/BUILD.gn) | referências cc, viz, IPC, descarte de memória e métricas | render e graphics; excluir métricas comportamentais |
+| [services/network/BUILD.gn](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/services/network/BUILD.gn) | network_service; net, crypto, mojo, cookie_config, content_settings | network, adblock e políticas |
+| [ui/views/BUILD.gn](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/ui/views/BUILD.gn) | views; acessibilidade, clipboard, drag/drop, display, Skia, ICU, temas | UI, platform, accessibility |
+| [components/performance_manager/BUILD.gn](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/components/performance_manager/BUILD.gn) | performance_manager; scenario_api, memory_pressure, prefs, content public, métricas | adaptive local, sem transmissão comportamental |
+| [third_party/blink/renderer/core/BUILD.gn](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/third_party/blink/renderer/core/BUILD.gn) | core; platform, bindings V8, network, ICU, Skia, XML, acessibilidade | DOM, CSS, layout, script e gráficos |
+| [net/BUILD.gn](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/net/BUILD.gn) | net; DNS, QUIC, crypto, SQL; alvos Rust de decodificação | network e cache |
+| [chrome/browser/importer/BUILD.gn](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/chrome/browser/importer/BUILD.gn) | importer, impl; user_data_importer/common | migration consentida |
+
+```mermaid
+flowchart LR
+  C[content manifest] --> PB[public browser]
+  C --> PR[public renderer]
+  C --> S[sandbox]
+  B[content browser manifest] --> CC[cc]
+  B --> V[V8]
+  B --> BL[Blink public]
+  R[content renderer manifest] --> CC
+  R --> VI[viz]
+  R --> I[IPC]
+  N[network service manifest] --> NET[net]
+  N --> M[Mojo]
+  N --> CR[crypto]
+  UI[views manifest] --> SK[Skia]
+  UI --> AX[accessibility]
+  UI --> ICU[ICU]
+  CORE[Blink core manifest] --> V
+  CORE --> SK
+  CORE --> ICU
+  CORE --> NAPI[network public APIs]
+  P[performance manager manifest] --> PB
+  IMP[importer manifest] --> UD[user data importer common]
+```
+
+O diagrama expressa somente referências observadas nos manifestos selecionados; não pressupõe dependência direta entre todos os binários. O grafo anterior na seção 3 permanece a proposta de arquitetura independente do Nimbo.
+
+### 9.3. Arquivos e interfaces observáveis selecionados
+
+Os caminhos de headers, interfaces e implementação abaixo foram encontrados nas listagens fixadas; as declarações identificadas foram lidas nos respectivos headers/Mojom. Os arquivos de implementação .cc listados não foram analisados integralmente.
+
+| Referência upstream | Contrato observado / responsabilidade a investigar | Critério Nimbo |
+|---|---|---|
+| [content/public/browser/web_contents.h](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/content/public/browser/web_contents.h) | GetController, GetURL, GetVisibleURL, GetLastCommittedURL | Separar endereço apresentado e documento confirmado; histórico independente da edição da omnibox |
+| [content/public/browser/navigation_handle.h](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/content/public/browser/navigation_handle.h) | GetURL, HasCommitted, IsInPrimaryMainFrame | Rastrear navegação e escopo de frame; não registrar navegação cancelada como concluída |
+| [content/public/browser/web_contents_observer.h](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/content/public/browser/web_contents_observer.h) | DidStartNavigation, DidRedirectNavigation, DidFinishNavigation, PrimaryPageChanged, WebContentsDestroyed | Contratos de eventos e limpeza quando uma aba é encerrada |
+| content/browser/renderer_host/navigation_request.{cc,h} | Localização confirmada; implementação a estudar | Ciclo de vida, cancelamento e erro |
+| content/browser/renderer_host/navigation_controller_impl.{cc,h} | Localização confirmada; implementação a estudar | Voltar, avançar, atualizar e restaurar histórico |
+| content/browser/renderer_host/render_frame_host_impl.{cc,h} | Localização confirmada; implementação a estudar | Representação de frames e ciclo de vida |
+| content/browser/renderer_host/render_process_host_impl.{cc,h} | Localização confirmada; implementação a estudar | Supervisão e recuperação de processos |
+| [services/network/public/mojom/url_loader_factory.mojom](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/services/network/public/mojom/url_loader_factory.mojom) | CreateLoaderAndStart, Clone | Serviço de requisições com contexto autorizado |
+| [services/network/public/mojom/url_loader.mojom](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/services/network/public/mojom/url_loader.mojom) | FollowRedirect, SetPriority; OnReceiveResponse, OnReceiveRedirect, OnComplete | Eventos de rede, prioridade, redirecionamento e conclusão |
+| services/network/network_context.{cc,h} | Localização confirmada; implementação a estudar | Contexto de rede e separação de dados |
+| services/network/network_service.{cc,h} | Localização confirmada; implementação a estudar | Ciclo de vida de serviço de rede |
+| services/network/url_loader_factory.{cc,h} | Localização confirmada; implementação a estudar | Criação de requisições |
+| services/network/url_loader.{cc,h} | Localização confirmada; implementação a estudar | Fluxo de requisição e resposta |
+| [components/user_data_importer/README.md](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/components/user_data_importer/README.md) | Importação de dados externos, incluindo histórico e favoritos | Assistente de migração explícita, sem contornar proteções |
+
+A raiz components/user_data_importer não contém BUILD.gn nesta revisão; os subdiretórios common, content, ios, mojom e utility foram encontrados. Corrigimos a entrada C26 para refletir a divisão com chrome/browser/importer. A árvore de chrome/browser/ui/views também confirma diretórios de menus, bookmarks, location_bar, omnibox, download, passwords, permissions e performance_controls. O inventário de telas ainda requer captura e testes observáveis da interface real.
+
+### 9.4. Rust já encontrado no Chromium
+
+O manifesto content/browser declara alvos Rust para nomes de fontes e tipos de IDs, incluindo dependências font_types, read_fonts e skrifa; a existência desses alvos não demonstra independência de C++. O manifesto net declara bibliotecas Rust para decodificação HTTP chunked, Brotli e parsing de extensões WebSocket. Blink core declara um alvo xml_ffi em Rust. A árvore contém third_party/rust. Esses são candidatos de investigação, não instrução para copiar componentes nem prova de uso de todos eles no build Windows.
+
+### 9.5. Contratos funcionais propostos para a primeira implementação
+
+| ID | Contrato | Aceite preliminar |
+|---|---|---|
+| N01 | Estado de aba separado da janela | Abrir/fechar/alternar abas sem perder estado das demais |
+| N02 | Ciclo de navegação por eventos | Inicio, redirect, confirmação, conclusão ou cancelamento com identidade própria |
+| N03 | Histórico por sessão | Voltar/avançar e restaurar entradas confirmadas sem registrar cancelamentos |
+| N04 | Serviço de rede intermediado | Políticas de permissão e filtragem aplicadas antes de carregamentos autorizados |
+| N05 | Compositor independente | Interface utilizável mesmo com fallback por software |
+| N06 | Dados separados por perfil e contexto | Testes sintéticos verificam ausência de mistura de dados |
+| N07 | Adaptive local | Proteger áudio, formulários, downloads e aba ativa ao economizar recursos |
+| N08 | Migração consentida | Relatório por categoria de dados e indicação explícita das contas que requerem autenticação |
+
+Não são APIs finais, resultados de teste nem funcionalidades implementadas. A segurança de fronteiras, o modelo de processos e a semântica dos eventos serão revisados antes de implementação pública.
+
+### 9.6. Status de evidências após a segunda rodada
+
+- Revisão upstream fixada: concluído.
+- Árvore raiz e dez subárvores imediatas: consultadas sem truncamento.
+- Onze diretórios específicos: listados.
+- DEPS: lido; oito revisões externas registradas e referência ao FFmpeg confirmada.
+- Nove manifestos GN: lidos; grafo parcial de referências documentado.
+- Cinco arquivos de interfaces públicas (três headers e dois Mojom): lidos; contratos observáveis registrados.
+- README do importador: lido e caminho C26 corrigido.
+- Pendente: checkout integral e grafo GN efetivo por configuração; cobertura dos demais 50 subsistemas; leitura das implementações, inventário visual, auditoria de licenças, benchmarks e validação final.
+
+**Conclusão da rodada:** a etapa 1 avançou de um mapa conceitual para um inventário parcial rastreável a uma revisão real do código upstream. Nenhum código Chromium foi copiado para o Nimbo. Não há build ou executável ainda.
