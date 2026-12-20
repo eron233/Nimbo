@@ -261,7 +261,7 @@ mod win {
         }
         if let Some(page) = state.model.active_page() {
             set_text(state.address, address(page));
-            set_text(state.page, body(page));
+            set_text(state.page, &body(page));
         }
         EnableWindow(state.buttons[2], state.model.can_go_back() as i32);
         EnableWindow(state.buttons[3], state.model.can_go_forward() as i32);
@@ -388,6 +388,12 @@ mod win {
                 String::from_utf16_lossy(&text[..len.max(0) as usize]) != "nimbo://documents" {
                 return Err("Native command smoke check failed".into());
             }
+            let mut page_text = [0u16; 512];
+            let len = GetWindowTextW(s.page, page_text.as_mut_ptr(), page_text.len() as i32);
+            if !String::from_utf16_lossy(&page_text[..len.max(0) as usize]).contains("Synthetic local page.") {
+                return Err("Native document text projection failed".into());
+            }
+            println!("Nimbo DOM to native text: passed");
             Ok(())
         })
     }
