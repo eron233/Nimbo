@@ -38,3 +38,6 @@ jobs:
           cargo +1.100.1 tree --locked --offline -e normal,build --prefix none
       - name: Test embedded JavaScript fixtures offline
         run: cargo +1.100.1 test --locked --offline
+      - name: Verify Windows AppContainer restrictions
+        if: runner.os == 'Windows'
+        run: cargo +1.100.1 run --locked --offline --bin nimbo-sandbox-probe
