@@ -948,3 +948,112 @@ Critérios de aceite integrados propostos: migrar dois perfis sintéticos sem mi
 - Pendentes estruturais: grafo GN efetivo, levantamento visual de referência, testes físicos, builds e auditoria de segurança. O inventário não equivale a implementação.
 
 Nenhum novo arquivo ou branch é necessário. A política de AGENTS.md permanece vigente.
+
+## 13. Sexta rodada — pré-auditoria de bibliotecas Rust e licenças
+
+**Estado:** 15 repositórios candidatos investigados. Metadados GitHub, revisões de branches e 22 manifestos Cargo lidos (15 raízes e 7 manifestos de crates). A tabela fixa revisões exatas de pesquisa; versões encontradas em branches de desenvolvimento não são versões publicadas, estáveis ou aprovadas. Nenhuma biblioteca foi incorporada ao Nimbo nesta rodada. Não houve resolução Cargo, compilação, medição nem auditoria de segurança transitiva.
+
+### 13.1. Matriz rastreável de candidatos
+
+As licenças e versões abaixo vêm das declarações Cargo nos snapshots, com herança de workspace quando aplicável. Não substituir a verificação dos textos LICENSE, avisos, arquivos individuais e componentes vendorizados por metadados GitHub. MSRV é a versão mínima declarada da ferramenta Rust, não garantia de compatibilidade do executável com uma CPU, GPU ou edição do Windows.
+
+| Candidato | Revisão e manifesto | Versão declarada | Licença declarada | Rust mínimo declarado | Triagem e lacunas |
+|---|---|---|---|---|---|
+| Servo | [cff4b61ccd](https://github.com/servo/servo/blob/cff4b61ccd9355e7eef3464f1f971601e519ab79/Cargo.toml) | 0.9.0 | MPL-2.0 | 1.89.0 | Referência de arquitetura; mozjs, aws-lc-sys e libz-sys declarados. Não atende ao requisito Rust puro como conjunto. |
+| Boa | [a16783b107](https://github.com/boa-dev/boa/blob/a16783b107ffe5836a7900260995a01d53601271/core/engine/Cargo.toml) | 0.22.0 | Unlicense OR MIT | 1.100.0 | Priorizar prova JS/DOM. Intl opcional; validar toolchain, GC e dependências. |
+| html5ever | [a9c73a6fbb](https://github.com/servo/html5ever/blob/a9c73a6fbb0769748a6b5782c024f13ff19018a0/Cargo.toml) | 0.40.1 | MIT OR Apache-2.0 | 1.85 | Priorizar parser HTML; não fornece DOM completo nem layout. |
+| Stylo | [c8875e6aa6](https://github.com/servo/stylo/blob/c8875e6aa6cd8b83afc1677fa6834c932b96d886/style/Cargo.toml) | 0.26.0 | MPL-2.0 | Não confirmada | Prova CSS com configuração Servo; links declarado, bindgen opcional; investigar geração e dependências. |
+| wgpu | [cf742e1dc3](https://github.com/gfx-rs/wgpu/blob/cf742e1dc3c66830644fee5e7ce2b97712ecc64a/wgpu/Cargo.toml) | 31.0.0 | MIT OR Apache-2.0 | 1.87.0 (crate); 1.95 (workspace) | Backend GPU opcional; DX12, Vulkan, GLES e Metal declarados. Não assumir suporte à HD 2000. |
+| tiny-skia | [3f723f61b2](https://github.com/linebender/tiny-skia/blob/3f723f61b2553fef01a515086a013369c5e2661b/Cargo.toml) | 0.12.0 | BSD-3-Clause | Não confirmada | Priorizar rasterização CPU; SIMD/PNG configuráveis; não é substituto integral do Skia. |
+| rustls | [8745f77247](https://github.com/rustls/rustls/blob/8745f772473f5959cb97b003a5150e799fc1ec71/rustls/Cargo.toml) | 0.24.0-dev.4 | Apache-2.0 OR ISC OR MIT | 1.85 | Provedor criptográfico precisa de decisão separada; workspace menciona aws-lc-rs, ring e OpenSSL, sem provar ativação no binário. |
+| Tokio | [664b1d8667](https://github.com/tokio-rs/tokio/blob/664b1d866772c69aa8358a0fe9059919c70bbf22/tokio/Cargo.toml) | 1.54.2 | MIT | 1.85 | Priorizar prova de runtime; features mínimas, Windows APIs e libc condicionais. |
+| hyper | [2a6eef70df](https://github.com/hyperium/hyper/blob/2a6eef70dfab92c47225e7ed66a22800de2b9ee0/Cargo.toml) | 1.13.1 | MIT | 1.63 | Priorizar HTTP; features selecionadas e integração Fetch/cache/cookies. |
+| adblock-rust | [55cca426c9](https://github.com/brave/adblock-rust/blob/55cca426c9f4ae39a7122e089dc2d51a38ad2408/Cargo.toml) | 0.13.9 | MPL-2.0 | Não confirmada | Priorizar bloqueio; default single-thread e regex; medir listas, memória, licenças e falsos positivos. |
+| Iced | [1778a675d3](https://github.com/iced-rs/iced/blob/1778a675d3183f40c2e7cc2ab3234fe03cdba734/Cargo.toml) | 0.15.0-dev | MIT | 1.93 | Prova comparativa de UI; defaults wgpu e vello-cpu; testar configuração CPU sem GPU moderna. |
+| Wasmtime | [150776ea0b](https://github.com/bytecodealliance/wasmtime/blob/150776ea0b44aca413f97aa259968c9c7da83649/crates/wasmtime/Cargo.toml) | 53.0.0-dev | Apache-2.0 WITH LLVM-exception | 1.98.0 (workspace) | Prova Wasm posterior; Cranelift/Winch opcionais e cc opcional; não implementa WebAssembly JS API por si só. |
+| ICU4X | [0b53a2a1cb](https://github.com/unicode-org/icu4x/blob/0b53a2a1cbe7214c9b170e24e5157e0966c67bb0/Cargo.toml) | 2.4.0 | Unicode-3.0 | 1.88 | Investigar Intl, Unicode, segmentação e dados; não presumir cobertura integral ICU. |
+| Symphonia | [a0fded45fa](https://github.com/pdeljanov/Symphonia/blob/a0fded45fa47152393f544ce1a65fa56c9b3a46a/symphonia/Cargo.toml) | 0.6.1 | MPL-2.0 | 1.85 | Prova de áudio; AAC/MP3 opcionais, não confundir suporte de áudio com vídeo; revisar patentes. |
+| cpal | [371bcadeaa](https://github.com/RustAudio/cpal/blob/371bcadeaae13d0f8f05a78da10f324c745fa83c/Cargo.toml) | 0.19.0 | Apache-2.0 | 1.85 | Prova de I/O de áudio Windows; dependências de SO por plataforma, medir estabilidade. |
+
+### 13.2. Evidência adicional e divergências de licença
+
+- Servo: [workspace fixado](https://github.com/servo/servo/blob/cff4b61ccd9355e7eef3464f1f971601e519ab79/Cargo.toml) declara mozjs = 0.28.0 com features intl e libz-sys, aws-lc-rs com aws-lc-sys e cc. São dependências declaradas; confirmar quais estão efetivamente ativas por alvo. Não aprovar o Servo completo como solução Rust puro.
+- Boa: [workspace](https://github.com/boa-dev/boa/blob/a16783b107ffe5836a7900260995a01d53601271/Cargo.toml) declara Unlicense OR MIT, enquanto o GitHub classificava MIT. O manifesto engine herda licença e MSRV. Não interpretar a versão de desenvolvimento como compilável no ambiente local sem confirmar disponibilidade do compilador exigido.
+- Stylo: manifesto da crate declara MPL-2.0, mas os metadados gerais do repositório não forneceram licença. A presença de bindgen opcional e links exige investigação da configuração escolhida.
+- wgpu: [workspace](https://github.com/gfx-rs/wgpu/blob/cf742e1dc3c66830644fee5e7ce2b97712ecc64a/Cargo.toml) declara MIT OR Apache-2.0, enquanto o GitHub classificava Apache-2.0. O MSRV do workspace difere do manifesto individual.
+- rustls: [workspace](https://github.com/rustls/rustls/blob/8745f772473f5959cb97b003a5150e799fc1ec71/Cargo.toml) menciona provedores nativos e componentes de teste; o manifesto rustls declara licença tripla. Não concluir que OpenSSL é obrigatório, nem que o binário final seja 100% Rust.
+- Iced: os defaults do snapshot incluem wgpu, vello-cpu e outros recursos. Comparar configurações mínimas e backend CPU; não assumir que uma feature declarada garante funcionamento em hardware legado.
+- Wasmtime: licença Cargo contém exceção LLVM; não reduzir a Apache-2.0 simples. [Workspace](https://github.com/bytecodealliance/wasmtime/blob/150776ea0b44aca413f97aa259968c9c7da83649/Cargo.toml) registra componentes Cranelift e MSRV 1.98.0.
+- Symphonia: [workspace](https://github.com/pdeljanov/Symphonia/blob/a0fded45fa47152393f544ce1a65fa56c9b3a46a/Cargo.toml) declara MPL-2.0. Features de AAC/MP3 não integram os defaults observados; cobertura e patentes precisam de verificação separada.
+- Metadados GitHub dos 15 candidatos indicaram repositórios não arquivados. Isso não constitui avaliação de manutenção, tempo de resposta a falhas ou maturidade.
+
+### 13.3. Classificação de licenças (triagem, não parecer jurídico)
+
+| Grupo | Candidatos | Ação antes de distribuição |
+|---|---|---|
+| MIT e alternativas permissivas | Boa, html5ever, wgpu, Tokio, hyper, Iced, rustls | Identificar opção escolhida, preservar textos e avisos e verificar dependências |
+| BSD-3-Clause | tiny-skia | Preservar condições e avisos; não usar nomes para endosso |
+| Apache-2.0 | cpal | Preservar licença, avisos aplicáveis e obrigações de redistribuição |
+| Apache-2.0 WITH LLVM-exception | Wasmtime | Examinar texto e escopo da exceção, dependências e artefatos |
+| Unicode-3.0 | ICU4X | Preservar termos dos componentes e verificar dados distribuídos |
+| MPL-2.0 | Servo, Stylo, adblock-rust, Symphonia | Verificar obrigações de disponibilização do código coberto, incluindo modificações, e separação de arquivos |
+
+MPL-2.0 não torna automaticamente todo o Nimbo MPL nem pode ser ignorada por o código próprio ser MIT/Apache. Manter rastreabilidade por componente e arquivo quando necessário. Licença do código próprio continua proposta, sem decisão unilateral. Listas de filtros, fontes, modelos, dados Unicode, codecs e ativos possuem condições próprias. Nenhuma licença foi aprovada definitivamente.
+
+### 13.4. Gate Rust puro e cadeia de suprimentos
+
+Definir três classificações distintas: código próprio Rust; dependência de build/teste (não necessariamente distribuída); código nativo ou assembly efetivamente incorporado/carregado no runtime. Chamadas a APIs nativas do sistema são fronteiras documentadas, não justificativa para embarcar um motor C++ inteiro. Não confundir crate escrita em Rust com cadeia transitiva integralmente Rust.
+
+```mermaid
+flowchart TD
+    A[Candidato e revisão fixada] --> B[Licenças e avisos]
+    B --> C[Versão publicada e toolchain suportada]
+    C --> D[Resolver dependências por target e features]
+    D --> E[Inventariar código nativo e artefatos]
+    E --> F{Atende aos requisitos de licença e arquitetura}
+    F -->|Não| G[Substituir ou rejeitar]
+    F -->|Sim| H[Prova local e revisão de segurança]
+    H --> I[Benchmark no hardware alvo]
+    I --> J{Critérios demonstrados}
+    J -->|Não| G
+    J -->|Sim| K[ADR e aprovação explícita]
+```
+
+Procedimento futuro reproduzível: selecionar versão publicada ou justificar revisão; fixar lockfile; resolver a árvore de features para x86_64-pc-windows-msvc com cargo metadata e cargo tree; separar dependências normais, build, dev e condicionais; revisar build.rs, links, bibliotecas estáticas/dinâmicas, código vendorizado e binários distribuídos; gerar SBOM com licenças; revisar advisories com cargo audit e políticas com cargo deny; inspecionar artefato Windows e importar bibliotecas de sistema autorizadas; arquivar resultado, toolchain, hashes e exceções. Não executar scripts de dependências desconhecidas fora de ambiente de build isolado. Os comandos e ferramentas acima são plano de validação, não evidências produzidas.
+
+### 13.5. Ordem proposta de provas (não aprovações)
+
+| Prioridade | Prova | Candidatos iniciais | Aceite |
+|---|---|---|---|
+| P0 | UI independente em CPU | Iced em configuração mínima; comparar alternativa nativa | Janela, abas, foco, teclado, DPI; sem WebView |
+| P0 | Rasterização software | tiny-skia | Renderizar fixtures 2D; qualidade e tempo de quadro |
+| P0 | HTML | html5ever | Parser incremental, testes de conformidade |
+| P0 | CSS | Stylo | Cascata e invalidação; inventário de bindings/dependências |
+| P0 | JS | Boa | ECMAScript, microtarefas, GC e integração DOM local |
+| P0 | Rede local | Tokio, hyper, rustls | Streaming, cancelamento, TLS válido e rejeição de certificados inválidos |
+| P1 | Filtragem | adblock-rust | Cobertura, falsos positivos, memória e atualização de listas |
+| P1 | Internacionalização | ICU4X | Idiomas, segmentação e integração Intl |
+| P1 | GPU opcional | wgpu | Detectar capacidade e preservar fallback CPU |
+| P1 | Áudio | Symphonia, cpal | Reprodução contínua, latência e uso de CPU |
+| P2 | Wasm | Wasmtime | Semântica, integração JS, memória, overhead e segurança |
+
+Servo é referência prioritária de arquitetura, não dependência de distribuição aprovada. A ausência de uma biblioteca adequada para uma capacidade exige desenvolver componente próprio ou manter a lacuna documentada, e não substituir por Chromium/WebView sem transparência.
+
+### 13.6. Critérios de fechamento da etapa 1
+
+| Gate | Evidência atual | Estado |
+|---|---|---|
+| G01 Inventário de alto nível | 50 áreas e módulos correspondentes | Parcialmente atendido: cobertura arquitetural inicial |
+| G02 Revisão e rastreabilidade Chromium | SHA fixado, árvore/DEPS e manifestos selecionados | Parcial: grafo GN efetivo não resolvido |
+| G03 Experiência e funcionalidades | Matrizes de requisitos das seções 10–12 | Parcial: captura visual e comportamento ainda não verificados |
+| G04 Dependências Rust | 15 candidatos, 22 manifestos e licenças declaradas | Parcial: versões de release, lockfile e auditoria transitiva ausentes |
+| G05 Licenças e ativos | Classificação preliminar por expressão Cargo | Pendente: textos e cadeia efetiva de distribuição |
+| G06 Segurança e privacidade | Requisitos e fronteiras propostos | Pendente: modelo revisado e testes |
+| G07 Hardware e desempenho | Protocolo de medição e fallback proposto | Pendente: ensaios físicos |
+| G08 Plano de implementação | Provas priorizadas e critérios iniciais | Parcial: ADRs e testes executados ausentes |
+
+O inventário não será declarado exaustivo ou validado apenas por volume de documentação. Próxima rodada: comparar lacunas não cobertas (layout, PDF, banco embarcado, URL, QUIC, áudio/vídeo e WebRTC), verificar versões publicadas e definir uma matriz de provas executáveis pequenas. O build completo do Chromium é investigação adicional, não requisito para copiar seu motor para o Nimbo.
+
+### 13.7. Registro desta rodada
+
+15 repositórios, 15 revisões rastreáveis, 22 manifestos Cargo, 1 fluxograma adicional, 11 provas priorizadas e 8 gates de fechamento. Uma chamada em lote excedeu o limite de execução; as consultas foram divididas em lotes menores e os 15 candidatos obtidos. Nenhuma compilação, teste de desempenho, leitura integral de licenças ou resolução transitiva foi executada. Nenhum arquivo ou branch adicional criado.
