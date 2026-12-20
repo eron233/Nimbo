@@ -1394,6 +1394,24 @@ flowchart LR
 
 Núcleo: três casos novos de mutação, 79 testes aprovados por plataforma, zero falhas/ignorados e builds otimizados aprovados. [CI do núcleo](https://github.com/eron233/Nimbo/actions/runs/50576008670), commit c93674ef6c7483f72df1a00f38ca6fad2f17c737. Jobs Linux 156058447976 e Windows 156058448273; smoke nativo Windows aprovado. O commit validado antecede a criação do pacote JS.
 
-Experimento: sete casos escritos (aritmética/closures, exceções, limite de loop, contextos independentes, ausência de bindings de host, mutação e pixels). [CI JavaScript](https://github.com/eron233/Nimbo/actions/runs/50576064216), commit f72d85923af495242b519b918d71df20b266802e. A resolução/compilação ainda não foi confirmada neste registro. Não contar os sete testes como aprovados até consultar os logs. Lockfile experimental ainda não versionado; primeiro resultado não é build reproduzível entre runners.
+Experimento: sete casos escritos (aritmética/closures, exceções, limite de loop, contextos independentes, ausência de bindings de host, mutação e pixels). [CI JavaScript](https://github.com/eron233/Nimbo/actions/runs/50576064216), commit f72d85923af495242b519b918d71df20b266802e. Resultado confirmado na rodada seguinte: sete testes aprovados em cada plataforma, zero falhas e zero ignorados. Linux job 156058613796 e Windows job 156058614043. Os lockfiles gerados separadamente foram comparados e eram idênticos; a resolução foi versionada na seção 23.
 
 Próximo gate: fixar a resolução experimental, verificar licenças e dependências, avaliar conformidade Test262 e processo isolado com orçamento real de memória/tempo, então projetar bindings e eventos DOM. Manter o núcleo principal independente até aprovação. Sem release ou promoção.
+
+## 23. Décima sexta rodada — lockfile e eventos JavaScript persistentes
+
+### Dependências e validação anterior
+
+A execução [50576064216](https://github.com/eron233/Nimbo/actions/runs/50576064216) aprovou os sete testes ECMAScript em Windows e Linux. Os logs completos dos jobs 156058613796 e 156058614043 continham o Cargo.lock gerado pelo Cargo; após remover apenas timestamps e normalizar finais de linha, os dois arquivos eram idênticos. O [lockfile experimental](../../experiments/js/Cargo.lock) foi publicado no commit [febe71f](https://github.com/eron233/Nimbo/commit/febe71f31f824a112f9845438c58324f3a943a64). Contém 137 entradas de pacote (135 do registro, duas locais). Isso inclui dependências de plataformas distintas e não equivale a 135 bibliotecas efetivamente embarcadas em cada binário. Na triagem nominal foram encontrados libc e windows-link; a ausência de outros nomes comuns de FFI não prova inexistência de código nativo.
+
+O workflow [js-lab.yml](../../.github/workflows/js-lab.yml) exige agora o lockfile versionado, faz fetch --locked e executa metadata, tree e testes com --locked --offline. A CI registra nome, versão, expressão de licença, links e presença de custom-build por pacote. A inspeção automática de metadados é triagem, não aprovação de licenças, auditoria de advisories ou prova de ausência de código nativo. Toolchain experimental 1.100.1 continua separada do núcleo 1.85.1.
+
+### Eventos locais
+
+[EventLab](../../experiments/js/src/lib.rs) mantém contexto Boa e documento por instância. Uma função JS incorporada mantém contador em closure; o host despacha somente dois eventos sintéticos tipados Increment e Reset, sem interpolação de código. A resposta string precisa coincidir com o estado esperado pelo Rust antes de substituir texto literal no único nó status. O estado de um documento não é compartilhado entre instâncias. Limite de 1000 eventos por instância, adicional aos limites da VM. Falha, exceção ou resposta inesperada preserva o estado DOM/contador do host e retira o contexto de uso; efeitos internos JS não são revertidos. O método surface recalcula a imagem de 240x100 com CSS e layout a partir da árvore atual. Reset restaura os pixels iniciais.
+
+Ainda não há document.getElementById, EventTarget, propagação, captura, bubbling, microtarefas, entrada real de mouse/teclado, código remoto, integração com a janela ou sandbox de processo. A API é restrita a fixtures; não expor a scripts não confiáveis. A renderização é recalculada integralmente, sem invalidação incremental.
+
+Foram adicionados seis casos: persistência e reset, independência de contextos, alteração e restauração de pixels, resposta inválida, exceção de handler e orçamento de eventos. Total esperado: 13 testes JS, além dos 79 do núcleo já aprovados. Código no commit [a4f4d4b](https://github.com/eron233/Nimbo/commit/a4f4d4b4425bdf98ba53e32c2a8a97acff4174d6). [CI de eventos](https://github.com/eron233/Nimbo/actions/runs/50576353344) e [CI com inventário](https://github.com/eron233/Nimbo/actions/runs/50576369445) ainda não confirmadas neste registro.
+
+Próximos gates: verificar a resolução congelada e inventário gerado pela CI, examinar licenças e advisories, planejar isolamento real e bindings limitados de DOM. O núcleo e os binários principais continuam sem dependências externas Cargo. Sem novas branches, release, navegação externa ou promoção a main.
