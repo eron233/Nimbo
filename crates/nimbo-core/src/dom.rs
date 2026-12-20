@@ -44,6 +44,9 @@ pub enum ParseError {
     UnclosedTag,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MutationError { Missing, Ambiguous, NotSimpleText, Limit }
+
 impl Document {
     fn new() -> Self {
         Self { nodes: vec![Node { kind: Kind::Document, parent: None, children: Vec::new() }] }
@@ -60,6 +63,23 @@ impl Document {
         self.nodes.push(Node { kind, parent: Some(parent), children: Vec::new() });
         self.nodes[parent.0].children.push(id);
         Ok(id)
+    }
+
+    /// Replace the single existing text child of a uniquely identified element.
+    /// Literal text only; never reparse the result as markup.
+    pub fn replace_simple_text(&mut self, id: &str, value: &str) -> Result<(), MutationError> {
+        if value.len() > 4096 || value.contains('\0') { return Err(MutationError::Limit); }
+        let mut matches = self.nodes.iter().filter(|n| matches!(&n.kind,
+            Kind::Element { attributes, .. } if attributes.iter().any(|(k,v)| k == "id" && v == id)));
+        let node = matches.next().ok_or(MutationError::Missing)?;
+        if matches.next().is_some() { return Err(MutationError::Ambiguous); }
+        if node.children.len() != 1 { return Err(MutationError::NotSimpleText); }
+        let child = node.children[0];
+        let Kind::Text(old) = &self.nodes[child.0].kind else { return Err(MutationError::NotSimpleText); };
+        let total: usize = self.nodes.iter().map(|n| match &n.kind { Kind::Text(t) => t.len(), _ => 0 }).sum();
+        if total - old.len() + value.len() > MAX_SOURCE { return Err(MutationError::Limit); }
+        self.nodes[child.0].kind = Kind::Text(value.into());
+        Ok(())
     }
 
     /// A plain-text projection for the native lab, not HTML innerText.
@@ -299,5 +319,31 @@ mod tests {
         assert!(d.is_empty());
         assert_eq!(d.len(), 1);
         assert_eq!(d.display_text(), "");
+    }
+
+    #[test]
+    fn mutation_preserves_tree_and_treats_markup_as_literal() {
+        let mut d = parse("<p id='status'>old</p>").unwrap();
+        let len = d.len();
+        d.replace_simple_text("status", "<b>new</b>").unwrap();
+        assert_eq!(d.len(), len);
+        assert_eq!(d.display_text(), "<b>new</b>");
+    }
+
+    #[test]
+    fn mutation_rejects_missing_ambiguous_and_complex_targets() {
+        let mut d = parse("<p id='x'>one</p><p id='x'>two</p><p id='y'><strong>three</strong></p>").unwrap();
+        let original = d.clone();
+        assert_eq!(d.replace_simple_text("z","new"), Err(MutationError::Missing));
+        assert_eq!(d.replace_simple_text("x","new"), Err(MutationError::Ambiguous));
+        assert_eq!(d.replace_simple_text("y","new"), Err(MutationError::NotSimpleText));
+        assert_eq!(d, original);
+    }
+
+    #[test]
+    fn mutation_enforces_size_without_changing_document() {
+        let mut d = parse("<p id='x'>old</p>").unwrap();
+        assert_eq!(d.replace_simple_text("x", &"x".repeat(4097)), Err(MutationError::Limit));
+        assert_eq!(d.display_text(), "old");
     }
 }
