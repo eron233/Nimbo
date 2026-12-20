@@ -4,7 +4,7 @@
 
 [![Status](https://img.shields.io/badge/status-design%20%2F%20pre--alpha-orange)](#estado-do-projeto) [![Language](https://img.shields.io/badge/language-Rust-dea584)](https://www.rust-lang.org/) [![Platform](https://img.shields.io/badge/initial%20platform-Windows%20x64-blue)](#plataformas)
 
-> **Estado atual (dev):** primeiro núcleo experimental Rust, com modelo de abas, histórico e navegação pendente em memória e 23 testes unitários escritos, com validação remota iniciada. Não há navegador funcional, executável distribuído, instalação ou benchmark. O restante das funcionalidades permanece planejado.
+> **Estado atual (dev):** primeiro núcleo experimental Rust, com modelo de abas, histórico e navegação pendente em memória e 23 testes unitários aprovados em Windows e Linux. Não há navegador funcional, executável distribuído, instalação ou benchmark. O restante das funcionalidades permanece planejado.
 
 **English summary:** Nimbo is a proposed free, open-source, Rust-first web browser designed to reproduce the familiar Chrome workflow without advertising, commercial profiling or behavioral telemetry. Its long-term goal is an independent Rust web engine, with strong sandboxing, broad web compatibility, native ad blocking and adaptive resource management. Windows x64 is the initial target. No binary is currently available.
 
@@ -54,8 +54,8 @@ O Nimbo pretende otimizar a experiência completa do computador, não somente a 
 | --- | --- |
 | Especificação e princípios | Documentados neste README |
 | Inventário Chromium (etapa 1 operacional) | Iniciado: [mapa de 50 áreas](docs/architecture/01-chromium-inventory.md); auditoria detalhada pendente |
-| Núcleo experimental | Código em [nimbo-core](crates/nimbo-core/src/lib.rs); compilação pendente |
-| Testes unitários | 23 definidos; [CI Windows/Linux](https://github.com/eron233/Nimbo/actions/workflows/rust-lab.yml), resultados a verificar |
+| Núcleo experimental | Código em [nimbo-core](crates/nimbo-core/src/lib.rs); compilação de laboratório aprovada em Windows/Linux |
+| Testes unitários | 23 aprovados em cada plataforma; [execução CI](https://github.com/eron233/Nimbo/actions/runs/50569010682) |
 | Interface nativa | Planejada |
 | Motor web e JavaScript | Em avaliação arquitetural |
 | Sandbox e isolamento | Planejados; pré-requisito para navegação pública |
@@ -312,7 +312,7 @@ cargo run --locked --offline --bin nimbo-lab
 cargo build --release --locked --offline --bin nimbo-lab
 ```
 
-Os comandos são instruções de validação. O ambiente local continua sem Cargo/rustc e acesso à distribuição Rust; uma rotina GitHub Actions foi criada para tentar executar testes, demonstração e build em Windows e Linux. Verifique o resultado da execução vinculada ao commit antes de considerar o código validado. O Cargo.lock provisório deve ser verificado pelo Cargo antes da promoção. Se o build Windows for bem-sucedido, o programa será `target/release/nimbo-lab.exe`, não Nimbo.exe. Nenhum binário foi publicado. Futuras releases deverão incluir instruções verificadas, requisitos, checksums, assinatura quando disponível e notas de limitações. Não baixe executáveis de terceiros que se apresentem como versões oficiais.
+Os comandos são instruções de validação. O ambiente local continua sem Cargo/rustc e acesso à distribuição Rust; uma rotina GitHub Actions foi criada para tentar executar testes, demonstração e build em Windows e Linux. Verifique o resultado da execução vinculada ao commit antes de considerar o código validado. O Cargo.lock foi aceito por Cargo 1.85.1 em modo locked/offline. O build Windows foi bem-sucedido na CI; o programa gerado no runner foi `target/release/nimbo-lab.exe`, não Nimbo.exe. Nenhum binário foi publicado. Futuras releases deverão incluir instruções verificadas, requisitos, checksums, assinatura quando disponível e notas de limitações. Não baixe executáveis de terceiros que se apresentem como versões oficiais.
 
 ## Contribuições
 
