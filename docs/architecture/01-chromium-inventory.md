@@ -1270,3 +1270,25 @@ A implementação inicial usa controles Win32 diretamente, sem WebView, Chromium
 - A UI Windows usa controles do sistema, não o pipeline web nem um rasterizador próprio. Em Linux, o alvo desktop apenas informa que Windows é a plataforma inicial.
 - O workflow agora compila ambos os binários e executa smoke nativo no runner Windows. [Execução vinculada](https://github.com/eron233/Nimbo/actions/runs/50569601636), commit f7f022ba7d531b406c3a11820773031bae5da41e.
 - Resultado confirmado nos logs: 29 testes unitários aprovados em Windows e Linux (58 execuções, nenhum erro); ambos os builds release aprovados. Smoke Windows aprovado (job 156038201623, mensagem Nimbo native Windows smoke: passed); Linux job 156038201865 com smoke Windows corretamente ignorado. O smoke verifica a janela oculta, comandos e controles, não a aparência nem o uso manual. Nenhum executável distribuído, nenhum site acessível. Não promover à main sem validação.
+
+## 18. Décima primeira rodada — rasterização por CPU (POC02)
+
+### 18.1. Implementação
+
+O módulo [raster.rs](../../crates/nimbo-core/src/raster.rs) implementa uma superfície de pixels opaca 32-bit BGRX (valor numérico 0x00RRGGBB), comandos de limpeza e preenchimento de retângulos, composição alfa sobre a superfície, recorte antes de acesso ao buffer e ordenação de pintura. A aritmética de coordenadas usa i64 para acomodar entradas extremas sem overflow. O núcleo permanece sem unsafe e sem dependências Cargo externas.
+
+A alocação é limitada a 4.194.304 pixels (16 MiB de dados de pixels por superfície, excluindo overhead), com dimensão máxima de 4096 por lado e tratamento de falha de reserva. Estes limites de laboratório não são metas de consumo total do navegador. A cena sintética utiliza cores distintas por página local e não interpreta HTML, CSS, imagens ou fontes.
+
+O [adaptador Win32](../../crates/nimbo-core/src/bin/nimbo-desktop.rs) utiliza WM_PAINT e StretchDIBits para transferir a superfície Rust para a janela, com preview limitado a 1920 por 1080. A rasterização acontece quando a janela precisa ser repintada, sem loop contínuo. A interface conserva a descrição textual nativa. Ainda não há cache de superfícies ou regiões sujas específicas: a repintura pode recriar o buffer. Avaliar reutilização e invalidação incremental após medição.
+
+### 18.2. Testes
+
+Dez casos novos: dimensões inválidas, limpeza e limites de pixels, preenchimento semiaberto, recorte negativo/direita/inferior, coordenadas extremas, transparência nula e área vazia, mistura alfa, ordem de pintura, determinismo e distinção das cenas, superfície mínima.
+
+O smoke Windows adicional cria um DIB em memória, transfere a cena com StretchDIBits e verifica via GetPixel duas cores esperadas. Isso valida a transferência de pixels real no adaptador GDI, não equivale à inspeção visual de uma janela visível ou a um benchmark.
+
+Commit de código: [ef64e6b](https://github.com/eron233/Nimbo/commit/ef64e6be086b5be979b87961fa6135f968778c3f). [CI](https://github.com/eron233/Nimbo/actions/runs/50569871881). Estado no momento do registro: 39 casos unitários escritos, resultado desta execução ainda pendente.
+
+### 18.3. Lacunas e próximo passo
+
+A prova implementa apenas retângulos opacos/translúcidos, sem curvas, texto rasterizado, transformações, antialiasing, cor avançada ou composição multiprocesso. Não é um motor gráfico completo. O candidato tiny-skia e alternativas permanecem sujeitos à comparação. Próximo pacote: parser HTML de laboratório e representação documental, preferencialmente avaliar a integração de html5ever com dependências auditadas; integrar layout simples sem prometer conformidade web. A branch dev permanece experimental. Não há navegação externa ou artefato distribuído.
