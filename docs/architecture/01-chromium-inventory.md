@@ -1329,3 +1329,26 @@ Foram escritos 12 testes novos: árvore e ordem, atributos, entidades/Unicode, c
 Commit de código: [b684495](https://github.com/eron233/Nimbo/commit/b6844958d1e911730698915c9345266d9cdfcac2). [Execução CI](https://github.com/eron233/Nimbo/actions/runs/50570933454). Resultado confirmado nos logs: 51 testes unitários aprovados em cada plataforma (102 execuções, zero falhas e zero ignorados), builds otimizados aprovados. Windows job 156042461177 registrou Nimbo CPU raster to Win32 DIB: passed, Nimbo DOM to native text: passed e Nimbo native Windows smoke: passed. Linux job 156042461378 aprovado; smoke Win32 corretamente ignorado. Não houve WPT, inspeção visual ou teste no hardware antigo.
 
 Próxima implementação: estilos e layout de blocos local, com distinção entre contratos experimentais e conformidade CSS. A seleção de html5ever, a auditoria transitiva, o modelo de segurança, a compatibilidade real com hardware antigo e as provas WPT continuam em aberto. Sem publicação de binário ou promoção para main.
+
+## 20. Décima terceira rodada — estilos computados e layout de blocos (POC04/05 parciais)
+
+O módulo [style.rs](../../crates/nimbo-core/src/style.rs) interpreta um subconjunto CSS deliberadamente restrito. Seletores simples por tag, classe ou ID; precedência por propriedade, especificidade ID > classe > tag e ordem de origem para empates. A cor é herdada, enquanto dimensões, margem, preenchimento, visibilidade e fundo são reinicializados em cada elemento. Sete propriedades: color, background-color, width, min-height, margin, padding e display (block/none). Cores hexadecimais RGB de seis dígitos, fundo transparent, largura auto e comprimentos inteiros não negativos em px. Sem seletores compostos, combinadores, comentários CSS, porcentagens, !important, variáveis, recursos externos ou recuperação de erros. Limites: 16 KiB de folha, 128 regras, 32 declarações por regra e 4096 px por comprimento.
+
+O módulo [layout.rs](../../crates/nimbo-core/src/layout.rs) percorre a arena DOM e calcula fluxo vertical, caixas aninhadas, largura limitada pelo pai, margem uniforme sem colapso, padding e altura mínima. A largura experimental representa a caixa externa sem margem (não a semântica CSS padrão). Subárvores display:none não geram geometria. A cor herdada define barras de texto de largura aproximada por número de caracteres; a ordem de pintura preserva fundos atrás de descendentes. Não há composição de texto inline, quebra de linha automática, fontes, flexbox, grid, scroll, box-sizing CSS completo ou posicionamento avançado. O texto nativo exibido separadamente no laboratório ainda não é afetado por CSS; a visibilidade e o estilo aplicam-se somente ao preview rasterizado.
+
+O [renderizador](../../crates/nimbo-core/src/raster.rs) substitui as posições fixas anteriores por comandos derivados do DOM e do estilo. O adaptador Windows valida três cores de pixels reais no DIB (fundo, título e parágrafo). A CPU continua executando o pipeline sem GPU moderna obrigatória; não houve teste físico nem medição de memória. Nenhuma dependência Cargo acrescentada. Stylo e Taffy continuam candidatos para capacidades completas; o código experimental não substitui conformidade web.
+
+```mermaid
+flowchart LR
+  H[Markup local] --> D[DOM]
+  C[Folha CSS local] --> S[Estilo computado]
+  D --> S
+  S --> L[Fluxo vertical de caixas]
+  L --> P[Lista de pintura]
+  P --> R[Raster CPU]
+  R --> W[Win32 DIB]
+```
+
+Validação: sete testes de estilo, sete de layout e um de integração raster novos, total esperado de 66 casos distintos por plataforma. Commit de código [83a6538](https://github.com/eron233/Nimbo/commit/83a653802283217205796b6823e2f31f2842c044). [Execução CI](https://github.com/eron233/Nimbo/actions/runs/50574869955). Resultado ainda não confirmado no momento deste registro.
+
+Próximo pacote: texto rasterizado (fontes e métricas) e integração do texto com estilos e layout, evitando a duplicação de conteúdo nativo e preview. Depois, avaliar parser HTML5, layout de conformidade e JavaScript conforme os gates. Sem navegação externa, release ou promoção para main.
