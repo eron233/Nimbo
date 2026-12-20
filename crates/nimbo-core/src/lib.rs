@@ -1,0 +1,405 @@
+//! Offline laboratory model. No network, renderer, credentials or persistent storage.
+#![forbid(unsafe_code)]
+
+use std::fmt;
+
+pub const MAX_TABS: usize = 256;
+pub const MAX_HISTORY: usize = 128;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TabId(u64);
+
+impl TabId {
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
+/// Only synthetic local documents are accepted in this prototype.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Page {
+    NewTab,
+    Fixture(String),
+}
+
+impl Page {
+    fn validate(&self) -> Result<(), CoreError> {
+        match self {
+            Self::NewTab => Ok(()),
+            Self::Fixture(name)
+                if !name.is_empty()
+                    && name.len() <= 128
+                    && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') =>
+            {
+                Ok(())
+            }
+            Self::Fixture(_) => Err(CoreError::InvalidFixture),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Activity {
+    pub audio: bool,
+    pub call: bool,
+    pub download: bool,
+    pub unsaved_form: bool,
+}
+
+impl Activity {
+    pub fn protected(self) -> bool {
+        self.audio || self.call || self.download || self.unsaved_form
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CoreError {
+    UnknownTab,
+    InvalidFixture,
+    TabLimit,
+    IdExhausted,
+}
+
+impl fmt::Display for CoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for CoreError {}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tab {
+    id: TabId,
+    history: Vec<Page>,
+    cursor: usize,
+    pinned: bool,
+    activity: Activity,
+}
+
+impl Tab {
+    fn new(id: TabId, page: Page) -> Self {
+        Self {
+            id,
+            history: vec![page],
+            cursor: 0,
+            pinned: false,
+            activity: Activity::default(),
+        }
+    }
+
+    pub fn id(&self) -> TabId {
+        self.id
+    }
+
+    pub fn page(&self) -> &Page {
+        &self.history[self.cursor]
+    }
+
+    pub fn pinned(&self) -> bool {
+        self.pinned
+    }
+
+    pub fn activity(&self) -> Activity {
+        self.activity
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        self.cursor > 0
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        self.cursor + 1 < self.history.len()
+    }
+
+    pub fn history_len(&self) -> usize {
+        self.history.len()
+    }
+
+    fn commit(&mut self, page: Page) {
+        self.history.truncate(self.cursor + 1);
+        self.history.push(page);
+        if self.history.len() > MAX_HISTORY {
+            self.history.remove(0);
+        }
+        self.cursor = self.history.len() - 1;
+    }
+}
+
+/// In-memory window model for a single logical context.
+/// The caller must provide real profile/origin isolation in later phases.
+#[derive(Debug)]
+pub struct Session {
+    tabs: Vec<Tab>,
+    active: Option<TabId>,
+    next_id: u64,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Session {
+    pub fn new() -> Self {
+        Self {
+            tabs: Vec::new(),
+            active: None,
+            next_id: 1,
+        }
+    }
+
+    pub fn tabs(&self) -> &[Tab] {
+        &self.tabs
+    }
+
+    pub fn active(&self) -> Option<TabId> {
+        self.active
+    }
+
+    pub fn tab(&self, id: TabId) -> Result<&Tab, CoreError> {
+        self.tabs.iter().find(|tab| tab.id == id).ok_or(CoreError::UnknownTab)
+    }
+
+    fn tab_mut(&mut self, id: TabId) -> Result<&mut Tab, CoreError> {
+        self.tabs.iter_mut().find(|tab| tab.id == id).ok_or(CoreError::UnknownTab)
+    }
+
+    pub fn open(&mut self, page: Page) -> Result<TabId, CoreError> {
+        page.validate()?;
+        if self.tabs.len() >= MAX_TABS {
+            return Err(CoreError::TabLimit);
+        }
+        let id = TabId(self.next_id);
+        self.next_id = self.next_id.checked_add(1).ok_or(CoreError::IdExhausted)?;
+        self.tabs.push(Tab::new(id, page));
+        self.active = Some(id);
+        Ok(id)
+    }
+
+    pub fn activate(&mut self, id: TabId) -> Result<(), CoreError> {
+        self.tab(id)?;
+        self.active = Some(id);
+        Ok(())
+    }
+
+    /// Closing the active tab selects its right neighbor or the last remaining tab.
+    /// Returns an error without modifying the session if the id is unknown.
+    pub fn close(&mut self, id: TabId) -> Result<(), CoreError> {
+        let index = self.tabs.iter().position(|tab| tab.id == id).ok_or(CoreError::UnknownTab)?;
+        self.tabs.remove(index);
+        if self.active == Some(id) {
+            self.active = self.tabs.get(index).or_else(|| self.tabs.last()).map(Tab::id);
+        }
+        Ok(())
+    }
+
+    /// Commit a local synthetic navigation; a future controller will handle pending events.
+    pub fn commit(&mut self, id: TabId, page: Page) -> Result<(), CoreError> {
+        page.validate()?;
+        self.tab_mut(id)?.commit(page);
+        Ok(())
+    }
+
+    pub fn back(&mut self, id: TabId) -> Result<bool, CoreError> {
+        let tab = self.tab_mut(id)?;
+        if !tab.can_go_back() {
+            return Ok(false);
+        }
+        tab.cursor -= 1;
+        Ok(true)
+    }
+
+    pub fn forward(&mut self, id: TabId) -> Result<bool, CoreError> {
+        let tab = self.tab_mut(id)?;
+        if !tab.can_go_forward() {
+            return Ok(false);
+        }
+        tab.cursor += 1;
+        Ok(true)
+    }
+
+    /// Pin state only; visual ordering is deliberately not implemented yet.
+    pub fn set_pinned(&mut self, id: TabId, pinned: bool) -> Result<(), CoreError> {
+        self.tab_mut(id)?.pinned = pinned;
+        Ok(())
+    }
+
+    pub fn set_activity(&mut self, id: TabId, activity: Activity) -> Result<(), CoreError> {
+        self.tab_mut(id)?.activity = activity;
+        Ok(())
+    }
+
+    /// Preliminary conservative eligibility rule, not a real memory-discard operation.
+    pub fn eligible_for_discard(&self, id: TabId) -> Result<bool, CoreError> {
+        let tab = self.tab(id)?;
+        Ok(self.active != Some(id) && !tab.pinned && !tab.activity.protected())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(name: &str) -> Page {
+        Page::Fixture(name.into())
+    }
+
+    #[test]
+    fn new_session_is_empty() {
+        let s = Session::new();
+        assert!(s.tabs().is_empty());
+        assert_eq!(s.active(), None);
+    }
+
+    #[test]
+    fn opens_and_activates_distinct_tabs() {
+        let mut s = Session::new();
+        let a = s.open(Page::NewTab).unwrap();
+        let b = s.open(fixture("docs")).unwrap();
+        assert_ne!(a, b);
+        assert_eq!(s.active(), Some(b));
+        s.activate(a).unwrap();
+        assert_eq!(s.active(), Some(a));
+        assert_eq!(s.tab(b).unwrap().page(), &fixture("docs"));
+    }
+
+    #[test]
+    fn closing_inactive_tab_keeps_selection() {
+        let mut s = Session::new();
+        let a = s.open(Page::NewTab).unwrap();
+        let b = s.open(Page::NewTab).unwrap();
+        s.close(a).unwrap();
+        assert_eq!(s.active(), Some(b));
+    }
+
+    #[test]
+    fn closing_active_selects_neighbor_then_last() {
+        let mut s = Session::new();
+        let a = s.open(Page::NewTab).unwrap();
+        let b = s.open(Page::NewTab).unwrap();
+        let c = s.open(Page::NewTab).unwrap();
+        s.activate(b).unwrap();
+        s.close(b).unwrap();
+        assert_eq!(s.active(), Some(c));
+        s.close(c).unwrap();
+        assert_eq!(s.active(), Some(a));
+        s.close(a).unwrap();
+        assert_eq!(s.active(), None);
+    }
+
+    #[test]
+    fn closed_ids_are_not_reused() {
+        let mut s = Session::new();
+        let old = s.open(Page::NewTab).unwrap();
+        s.close(old).unwrap();
+        let new = s.open(Page::NewTab).unwrap();
+        assert_ne!(old, new);
+        assert_eq!(s.activate(old), Err(CoreError::UnknownTab));
+        assert_eq!(s.active(), Some(new));
+    }
+
+    #[test]
+    fn back_and_forward_follow_committed_history() {
+        let mut s = Session::new();
+        let id = s.open(fixture("a")).unwrap();
+        assert!(!s.back(id).unwrap());
+        s.commit(id, fixture("b")).unwrap();
+        assert!(s.back(id).unwrap());
+        assert_eq!(s.tab(id).unwrap().page(), &fixture("a"));
+        assert!(s.forward(id).unwrap());
+        assert_eq!(s.tab(id).unwrap().page(), &fixture("b"));
+        assert!(!s.forward(id).unwrap());
+    }
+
+    #[test]
+    fn new_commit_after_back_truncates_forward_history() {
+        let mut s = Session::new();
+        let id = s.open(fixture("a")).unwrap();
+        s.commit(id, fixture("b")).unwrap();
+        s.back(id).unwrap();
+        s.commit(id, fixture("c")).unwrap();
+        assert!(!s.forward(id).unwrap());
+        assert_eq!(s.tab(id).unwrap().history_len(), 2);
+        assert_eq!(s.tab(id).unwrap().page(), &fixture("c"));
+    }
+
+    #[test]
+    fn history_is_bounded() {
+        let mut s = Session::new();
+        let id = s.open(Page::NewTab).unwrap();
+        for i in 0..MAX_HISTORY + 5 {
+            s.commit(id, fixture(&format!("p{i}"))).unwrap();
+        }
+        assert_eq!(s.tab(id).unwrap().history_len(), MAX_HISTORY);
+        for _ in 1..MAX_HISTORY {
+            assert!(s.back(id).unwrap());
+        }
+        assert!(!s.back(id).unwrap());
+    }
+
+    #[test]
+    fn invalid_fixture_does_not_mutate_history_or_selection() {
+        let mut s = Session::new();
+        let id = s.open(Page::NewTab).unwrap();
+        assert_eq!(s.open(fixture("https://example.invalid")), Err(CoreError::InvalidFixture));
+        assert_eq!(s.commit(id, fixture("")), Err(CoreError::InvalidFixture));
+        assert_eq!(s.commit(id, fixture(&"a".repeat(129))), Err(CoreError::InvalidFixture));
+        assert_eq!(s.active(), Some(id));
+        assert_eq!(s.tab(id).unwrap().page(), &Page::NewTab);
+        assert_eq!(s.tab(id).unwrap().history_len(), 1);
+    }
+
+    #[test]
+    fn tab_limit_is_enforced() {
+        let mut s = Session::new();
+        for _ in 0..MAX_TABS {
+            s.open(Page::NewTab).unwrap();
+        }
+        let active = s.active();
+        assert_eq!(s.open(Page::NewTab), Err(CoreError::TabLimit));
+        assert_eq!(s.tabs().len(), MAX_TABS);
+        assert_eq!(s.active(), active);
+    }
+
+    #[test]
+    fn active_and_pinned_tabs_are_not_discard_candidates() {
+        let mut s = Session::new();
+        let a = s.open(Page::NewTab).unwrap();
+        let b = s.open(Page::NewTab).unwrap();
+        assert!(s.eligible_for_discard(a).unwrap());
+        assert!(!s.eligible_for_discard(b).unwrap());
+        s.set_pinned(a, true).unwrap();
+        assert!(!s.eligible_for_discard(a).unwrap());
+    }
+
+    #[test]
+    fn each_protected_activity_prevents_eligibility() {
+        let mut s = Session::new();
+        let a = s.open(Page::NewTab).unwrap();
+        s.open(Page::NewTab).unwrap();
+        let activities = [
+            Activity { audio: true, ..Activity::default() },
+            Activity { call: true, ..Activity::default() },
+            Activity { download: true, ..Activity::default() },
+            Activity { unsaved_form: true, ..Activity::default() },
+        ];
+        for activity in activities {
+            s.set_activity(a, activity).unwrap();
+            assert!(!s.eligible_for_discard(a).unwrap());
+        }
+        s.set_activity(a, Activity::default()).unwrap();
+        assert!(s.eligible_for_discard(a).unwrap());
+    }
+
+    #[test]
+    fn separate_session_instances_do_not_share_state() {
+        let mut a = Session::new();
+        let mut b = Session::new();
+        let x = a.open(fixture("one")).unwrap();
+        let y = b.open(fixture("two")).unwrap();
+        a.commit(x, fixture("three")).unwrap();
+        assert_eq!(b.tab(y).unwrap().page(), &fixture("two"));
+    }
+}
