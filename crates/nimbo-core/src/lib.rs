@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod desktop;
+pub mod raster;
 
 use std::fmt;
 
