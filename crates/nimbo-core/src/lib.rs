@@ -6,6 +6,7 @@ pub mod dom;
 pub mod raster;
 pub mod style;
 pub mod layout;
+pub mod font;
 
 use std::fmt;
 
