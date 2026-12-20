@@ -17,11 +17,12 @@ pub struct Style {
     pub margin: u32,
     pub padding: u32,
     pub hidden: bool,
+    pub font_scale: u8,
 }
 impl Default for Style {
     fn default() -> Self {
         Self { color: Color::rgb(51, 65, 85), background: None, width: None,
-            min_height: 0, margin: 0, padding: 0, hidden: false }
+            min_height: 0, margin: 0, padding: 0, hidden: false, font_scale: 1 }
     }
 }
 #[derive(Debug, Clone)]
@@ -51,17 +52,17 @@ impl Selector {
 #[derive(Debug, Clone, Copy)]
 enum Declaration {
     Color(Color), Background(Option<Color>), Width(Option<u32>),
-    MinHeight(u32), Margin(u32), Padding(u32), Hidden(bool),
+    MinHeight(u32), Margin(u32), Padding(u32), Hidden(bool), FontScale(u8),
 }
 impl Declaration {
     fn property(self) -> usize {
         match self { Self::Color(_) => 0, Self::Background(_) => 1, Self::Width(_) => 2,
-            Self::MinHeight(_) => 3, Self::Margin(_) => 4, Self::Padding(_) => 5, Self::Hidden(_) => 6 }
+            Self::MinHeight(_) => 3, Self::Margin(_) => 4, Self::Padding(_) => 5, Self::Hidden(_) => 6, Self::FontScale(_) => 7 }
     }
     fn apply(self, s: &mut Style) {
         match self { Self::Color(v) => s.color = v, Self::Background(v) => s.background = v,
             Self::Width(v) => s.width = v, Self::MinHeight(v) => s.min_height = v,
-            Self::Margin(v) => s.margin = v, Self::Padding(v) => s.padding = v, Self::Hidden(v) => s.hidden = v }
+            Self::Margin(v) => s.margin = v, Self::Padding(v) => s.padding = v, Self::Hidden(v) => s.hidden = v, Self::FontScale(v) => s.font_scale = v }
     }
 }
 fn color(s: &str) -> Result<Color, CssError> {
@@ -88,6 +89,7 @@ fn declaration(s: &str) -> Result<Declaration, CssError> {
         "min-height" => Declaration::MinHeight(length(value)?),
         "margin" => Declaration::Margin(length(value)?),
         "padding" => Declaration::Padding(length(value)?),
+        "font-size" => Declaration::FontScale(match length(value)? { 7 => 1, 14 => 2, 21 => 3, 28 => 4, _ => return Err(CssError::InvalidValue) }),
         "display" => Declaration::Hidden(match value { "none" => true, "block" => false, _ => return Err(CssError::InvalidValue) }),
         _ => return Err(CssError::UnsupportedProperty),
     })
@@ -117,10 +119,14 @@ impl Sheet {
         }
         Ok(Self { rules })
     }
-    /// Author rules only. Color inherits; other fields reset. Equal specificity: last wins.
+    /// Author rules only. Color and bitmap font scale inherit.
     pub fn compute(&self, kind: &Kind, inherited: Color) -> Style {
-        let mut style = Style { color: inherited, ..Style::default() };
-        let mut ranks = [0; 7];
+        self.compute_inherited(kind, inherited, 1)
+    }
+
+    pub fn compute_inherited(&self, kind: &Kind, inherited: Color, font_scale: u8) -> Style {
+        let mut style = Style { color: inherited, font_scale: font_scale.clamp(1,4), ..Style::default() };
+        let mut ranks = [0; 8];
         for rule in &self.rules {
             if !rule.selector.matches(kind) { continue; }
             let rank = rule.selector.specificity();
@@ -166,5 +172,12 @@ mod tests {
     #[test] fn bounds_stylesheets() {
         assert_eq!(Sheet::parse(&" ".repeat(MAX_CSS+1)).unwrap_err(),CssError::Limit);
         assert_eq!(Sheet::parse(&"p{}".repeat(MAX_RULES+1)).unwrap_err(),CssError::Limit);
+    }
+
+    #[test] fn font_size_inheritance_and_override() {
+        let sheet = Sheet::parse("p{font-size:14px}").unwrap();
+        assert_eq!(sheet.compute_inherited(&el(),Color::rgb(0,0,0),3).font_scale,2);
+        assert_eq!(Sheet::parse("").unwrap().compute_inherited(&el(),Color::rgb(0,0,0),3).font_scale,3);
+        assert!(Sheet::parse("p{font-size:13px}").is_err());
     }
 }
