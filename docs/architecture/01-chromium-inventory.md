@@ -1,0 +1,198 @@
+# Etapa 1 — Inventário técnico do Chromium
+
+**Estado:** iniciada em 2026-12-19; levantamento de alto nível, ainda não exaustivo.  
+**Objetivo:** decompor a experiência Chrome em responsabilidades, dependências, interfaces observáveis e critérios de paridade para uma reimplementação Rust. O mapa não significa que código tenha sido portado, nem que todas as pastas tenham sido inspecionadas.  
+**Escopo inicial:** Windows x64; hardware de referência com Intel HD 2000, i3-2120 e 8 GB de RAM.
+
+## 1. Método e fontes
+
+O Chrome distribuído pelo Google e o Chromium de código aberto não são equivalentes: recursos proprietários, serviços remotos, marca e distribuição exigem tratamento separado. Estudar comportamento e padrões abertos, inventariar licenças antes de reutilizar código e criar ativos originais.
+
+Fontes primárias consultadas em 2026-12-19:
+- [S1: árvore de código Chromium](https://chromium.googlesource.com/chromium/src/+/main/docs/source_tree_overview.md)
+- [S2: arquitetura multiprocessos](https://www.chromium.org/developers/design-documents/multi-process-architecture/)
+- [S3: API Content](https://chromium.googlesource.com/chromium/src/+/main/content/public/README.md)
+- [S4: modelo de processos e isolamento](https://chromium.googlesource.com/chromium/src/+/main/docs/process_model_and_site_isolation.md)
+- [S5: ciclo de navegação](https://chromium.googlesource.com/chromium/src/+/main/docs/navigation.md)
+- [S6: serviço de rede](https://chromium.googlesource.com/chromium/src/+/main/services/network/README.md)
+- [S7: benchmark de memória](https://chromium.googlesource.com/chromium/src/+/main/docs/memory-infra/memory_benchmarks.md)
+- [S8: gerenciador de senhas](https://chromium.googlesource.com/chromium/src/+/main/components/password_manager/)
+- [S9: Servo/SpiderMonkey](https://github.com/servo/servo/wiki/Servo-and-SpiderMonkey-Report)
+- [S10: segurança Chromium](https://chromium.googlesource.com/chromium/src/+/main/docs/security/security_md_guidelines.md)
+
+As referências acima são pontos de entrada; a árvore main é mutável. Antes do inventário em nível de arquivo, fixar commit upstream, obter DEPS e árvore de build, registrar plataforma e flags de compilação. Não confundir dependência de compilação, runtime, ferramenta de teste e serviço externo.
+
+## 2. Mapa inicial de componentes
+
+Legenda: **R** reimplementar comportamento; **A** avaliar dependência Rust; **O** preservar capacidade através de API oficial/serviço opcional; **X** excluir mecanismo do produto. Prioridade P0: fundação ou segurança; P1: paridade cotidiana; P2: paridade avançada. Todos os módulos ainda são planejados. Caminhos são entradas de investigação, não uma lista de todos os arquivos que implementam o recurso.
+
+| ID | Área Chromium a investigar | Responsabilidade | Nimbo proposto | Estratégia | Prioridade |
+|---|---|---|---|---|---|
+| C01 | chrome/browser, chrome/app | ciclo de vida, janelas e integração | nimbo-core | R | P0 |
+| C02 | content/browser, content/public | navegação, frames, coordenação do motor | nimbo-core, nimbo-tabs | R | P0 |
+| C03 | content/renderer | processo de renderização | nimbo-render | R/A | P0 |
+| C04 | ui/views, ui/base, chrome/browser/ui | widgets, omnibox, menus, abas | nimbo-ui | R/A | P0 |
+| C05 | third_party/blink/renderer/core | HTML, DOM, eventos, layout | nimbo-dom, nimbo-layout | A/R | P0 |
+| C06 | third_party/blink/renderer/platform | fontes, temporização e abstrações | nimbo-platform | A/R | P0 |
+| C07 | v8 | ECMAScript, GC, integração DOM | nimbo-script | A/R | P0 |
+| C08 | v8 (Wasm) | WebAssembly e integração JS | nimbo-wasm | A/R | P1 |
+| C09 | cc, components/viz, gpu | composição e superfícies | nimbo-graphics | A/R | P0 |
+| C10 | skia, third_party/skia | rasterização, geometria e imagens | nimbo-graphics | A/R | P0 |
+| C11 | net, services/network | HTTP, DNS, TLS, cookies, proxy | nimbo-network | A/R | P0 |
+| C12 | url | parsing e normalização WHATWG URL | nimbo-network | A | P0 |
+| C13 | mojo, ipc | mensagens interprocessos | nimbo-ipc | R/A | P0 |
+| C14 | sandbox | restrições de processos | nimbo-sandbox | R/O | P0 |
+| C15 | content/browser, storage | fronteiras de origem e armazenamento | nimbo-storage | R/A | P0 |
+| C16 | components/permissions | permissões de dispositivos e sites | nimbo-privacy | R | P0 |
+| C17 | components/content_settings | políticas de conteúdo por site | nimbo-privacy | R | P0 |
+| C18 | chrome/browser/profiles | perfis locais e isolamento | nimbo-storage | R | P1 |
+| C19 | components/prefs, chrome/browser/prefs | preferências e migração de esquema | nimbo-storage | R | P1 |
+| C20 | components/history | histórico local | nimbo-storage | R | P1 |
+| C21 | components/bookmarks | favoritos e organização | nimbo-storage | R | P1 |
+| C22 | components/sessions | recuperação de abas e janelas | nimbo-tabs | R | P1 |
+| C23 | components/download | fila, progresso e downloads | nimbo-downloads | R | P1 |
+| C24 | components/password_manager | cofre e preenchimento de senhas | nimbo-vault | R/O | P1 |
+| C25 | components/autofill | preenchimento de formulários | nimbo-vault | R | P1 |
+| C26 | chrome/browser/importer | migração de navegador | nimbo-migration | R/O | P1 |
+| C27 | components/sync, chrome/browser/sync | sincronização optativa | nimbo-sync | R/O | P2 |
+| C28 | extensions, chrome/browser/extensions | extensões, permissões e lifecycle | nimbo-extensions | R | P2 |
+| C29 | chrome/browser/ui/webui | configurações e páginas internas | nimbo-ui | R | P1 |
+| C30 | media, services/audio | reprodução e dispositivos | nimbo-media | A/O | P1 |
+| C31 | third_party/webrtc | chamadas, transmissão e mídia | nimbo-media | A/O | P2 |
+| C32 | pdf, third_party/pdfium | visualização PDF | nimbo-pdf | A | P1 |
+| C33 | printing | impressão e visualização | nimbo-platform | R/O | P1 |
+| C34 | ui/accessibility | árvore de acessibilidade | nimbo-accessibility | R/O | P0 |
+| C35 | third_party/devtools-frontend, content/browser/devtools | inspetor, console, depuração | nimbo-devtools | R | P2 |
+| C36 | components/performance_manager | estados e orçamento de recursos | nimbo-adaptive | R | P1 |
+| C37 | components/safe_browsing | proteção contra sites e downloads perigosos | nimbo-shield | R/O | P0 |
+| C38 | chrome/updater, components/update_client | atualização e integridade | nimbo-updater | R/O | P0 para distribuição |
+| C39 | components/metrics, chrome/browser/metrics | métricas e telemetria | diagnóstico local | X para envio comportamental | P0 |
+| C40 | components/ukm | métricas vinculadas à navegação | nenhum | X | P0 |
+| C41 | componentes e serviços de publicidade e mensuração | personalização e atribuição publicitária | nimbo-adblock / nimbo-privacy | X para publicidade e perfil; R para proteção | P0 |
+| C42 | chrome/browser/signin, components/signin | identidade e integrações de conta | perfis locais + login web normal | O; sem conta obrigatória | P1 |
+| C43 | base, build, tools | utilitários, build e automação | Cargo workspace / ferramentas Rust | A/R | P0 |
+| C44 | third_party, DEPS, BUILD.gn | dependências e cadeia de suprimentos | inventário e SBOM | R | P0 |
+| C45 | third_party/blink/web_tests, testing | conformidade e regressão | standards, tests | A/R | P0 |
+| C46 | device, services/device | dispositivos, sensores, WebUSB etc. | nimbo-platform | R/O | P2 |
+| C47 | components/omnibox | pesquisa e sugestões | nimbo-ui | R | P1 |
+| C48 | components/policy | políticas administrativas | nimbo-core | R | P2 |
+| C49 | components/translate | tradução solicitada pelo usuário | integração opcional | O | P2 |
+| C50 | components/crash, third_party/crashpad | recuperação e diagnóstico | nimbo-core | R/A; local por padrão | P1 |
+
+## 3. Dependências conceituais e fronteiras
+
+O diagrama é uma proposta Nimbo, não a árvore real de dependências de build do Chromium.
+
+```mermaid
+flowchart TD
+    UI[Interface nativa] --> B[Controlador do navegador]
+    B --> T[Abas e navegação]
+    B --> P[Políticas e permissões]
+    B --> A[Adaptive]
+    B --> V[Cofre e perfis]
+    T --> S[Supervisor de processos]
+    S --> R[Renderizador isolado]
+    R --> D[DOM e HTML]
+    R --> L[CSS e layout]
+    R --> J[JavaScript e Wasm]
+    D --> L
+    J --> D
+    L --> G[Compositor]
+    G --> H[GPU ou software]
+    R --> I[IPC autorizado]
+    I --> N[Serviço de rede]
+    N --> F[Política de filtragem]
+    F --> W[Web]
+    I --> K[Armazenamento particionado]
+    P --> I
+    P --> F
+    A --> S
+    A --> N
+```
+
+O processo controlador é responsável pela decisão de navegação, seleção do contexto de segurança e privilégios. Renderizadores não recebem acesso irrestrito ao cofre, arquivos, dispositivos ou rede. A composição de uma página pode envolver frames de vários contextos; aba não é sinônimo de processo. O isolamento deve preservar fronteiras de sites/origens conforme modelo de segurança revisado. Não reduzir isolamento para economizar memória.
+
+## 4. Fluxo observável de navegação
+
+```mermaid
+flowchart TD
+    A[Entrada na omnibox] --> B[Interpretar URL ou pesquisa]
+    B --> C{Esquema e política permitem?}
+    C -->|Não| X[Exibir aviso]
+    C -->|Sim| D[Solicitar navegação ao controlador]
+    D --> E{Documento anterior pode ser encerrado?}
+    E -->|Não| Y[Cancelar ou pedir confirmação]
+    E -->|Sim| F[Selecionar contexto de rede]
+    F --> G[Aplicar filtragem e permissões]
+    G --> H[Resolver e obter resposta]
+    H --> I{Resposta válida para navegação?}
+    I -->|Não| X
+    I -->|Sim| J[Selecionar contexto de renderização]
+    J --> K[Confirmar documento e origem]
+    K --> L[Processar HTML CSS JS]
+    L --> M[Layout pintura composição]
+    M --> N[Exibir e atualizar histórico]
+```
+
+Cada navegação deve considerar redirecionamentos, cancelamento, navegação sem troca de documento, histórico, restauração, falhas TLS e permissões. O diagrama simplifica caminhos assíncronos; detalhes de protocolo serão especificados na fase de contratos, sem reutilização automática de credenciais ou sessões.
+
+## 5. Mapeamento inicial de candidatos Rust
+
+| Subsistema | Candidato a investigar | Lacuna que impede aprovação |
+|---|---|---|
+| UI | iced, winit | fidelidade visual, IME, UI Automation, DPI, software |
+| Motor HTML/CSS | Servo, html5ever, Stylo | integrar DOM/layout/event loop; Servo não é automaticamente Rust puro |
+| JavaScript | Boa | Test262, integração DOM, GC, desempenho, segurança e APIs web |
+| Wasm | Wasmtime | semântica JS/Wasm, sandbox e tamanho |
+| Gráficos | tiny-skia, wgpu | suporte real a hardware legado; fallback CPU e composição |
+| Rede | rustls, Tokio, hyper | HTTP/2/3, DNS, proxy, certificados, políticas web |
+| URL | rust-url | conformidade WHATWG e tratamento de casos especiais |
+| Filtragem | adblock-rust | cobertura, falso positivo e consumo de memória |
+| Armazenamento | alternativas Rust a avaliar | durabilidade, migração, quotas, atomicidade e criptografia |
+| Cofre | APIs de proteção do Windows, bibliotecas auditadas | consentimento, modelo de ameaças e recuperação |
+| Multimídia | candidatos Rust e APIs do SO | codecs, licenças, DRM, latência, compatibilidade |
+
+Os nomes são hipóteses de engenharia, não dependências aprovadas. Para cada candidato: fixar versão/commit, licença, dependências transitivas nativas, plataformas, manutenção, testes, benchmarks, CVEs e plano de substituição. Servo depende de SpiderMonkey (C++) conforme S9; trocar o motor JS exige resolver integração profunda, não apenas trocar uma crate. O objetivo de Rust puro é de longo prazo e não autoriza remover segurança.
+
+## 6. Separação de funcionalidades e dados
+
+**Preservar:** navegação, perfis locais, favoritos, senhas autorizadas, downloads, histórico, sessões próprias, acessibilidade, permissões, segurança de transporte, atualização, ferramentas de desenvolvimento.
+
+**Redesenhar:** sincronização opcional criptografada, diagnósticos locais, proteção contra sites maliciosos, mecanismos de atualização, pesquisa e sugestões sob controle do usuário.
+
+**Não implementar:** inserção de anúncios, perfil comercial de usuários, telemetria comportamental enviada ao mantenedor, identificador publicitário, venda de dados, patrocínios disfarçados na interface.
+
+**Limites de paridade:** serviços privados Google, Chrome Sync, DRM, codecs proprietários e loja de extensões não podem ser presumidos disponíveis. Autenticação web normal não equivale a integração com o perfil Chrome. Migração usa métodos suportados e autorização explícita; não contorna proteções de credenciais. Bloquear anúncios por padrão, sem quebrar propositalmente login, pagamento, pop-ups solicitados ou conteúdo acessível; documentar limitações.
+
+## 7. Plano de verificação
+
+| ID | Evidência futura exigida |
+|---|---|
+| V01 | SHA upstream fixo, lista de diretórios e módulos confirmada |
+| V02 | Grafo de dependências diretas e transitivas, build vs runtime, licenças |
+| V03 | Inventário de telas, ações, atalhos, estados e acessibilidade |
+| V04 | Inventário de APIs web e resultados de WPT e Test262 |
+| V05 | Modelo de ameaças, isolamento e testes negativos de fronteiras |
+| V06 | Prova de compatibilidade gráfica por software no hardware alvo |
+| V07 | Benchmarks de todos os processos, CPU, latência e concorrência com CAD |
+| V08 | Matriz de bloqueio e regressões de sites |
+| V09 | Migração com perfis sintéticos, integridade e relatório de lacunas |
+| V10 | Inventário de egressos de rede, comprovação de ausência de telemetria comportamental |
+| V11 | Rastreabilidade entre componentes e módulos Rust com testes |
+| V12 | Revisão de marca, licenças e distribuição |
+
+## 8. Backlog da etapa 1
+
+- [x] Registrar fontes primárias e fronteiras gerais.
+- [x] Classificar 50 áreas de investigação e mapear destinos propostos.
+- [x] Definir fluxos conceituais de dependências e navegação.
+- [x] Separar capacidades úteis de mecanismos excluídos.
+- [ ] Fixar commit Chromium e obter árvore de código/DEPS desse commit.
+- [ ] Verificar cada caminho e subdividir por alvo BUILD.gn e serviço.
+- [ ] Mapear APIs públicas, eventos e responsabilidades em nível de arquivo.
+- [ ] Inventariar superfícies visuais e casos de uso em instalação de referência.
+- [ ] Auditar licenças e dependências transitivas; registrar evidências.
+- [ ] Identificar gargalos mediante benchmarks reproduzíveis, não por suposição.
+- [ ] Revisar lacunas e fechar matriz de rastreabilidade.
+
+**Conclusão parcial:** primeira decomposição entregue; etapa 1 continua aberta. Ainda não houve checkout integral, análise automatizada do código, build, teste nem implementação do navegador. As fases seguintes dependem dessas evidências.
