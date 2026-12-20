@@ -29,13 +29,12 @@ jobs:
         run: rustup toolchain install 1.100.1 --profile minimal
       - name: Resolve experimental dependencies
         run: |
-          if [ ! -f Cargo.lock ]; then cargo +1.100.1 generate-lockfile; fi
+          test -f Cargo.lock
           cargo +1.100.1 fetch --locked
       - name: Record resolved lockfile and inventory
         run: |
-          echo NIMBO_LOCK_BEGIN
-          cat Cargo.lock
-          echo NIMBO_LOCK_END
+          cargo +1.100.1 metadata --locked --offline --format-version 1 > "$RUNNER_TEMP/nimbo-js-metadata.json"
+          python -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); print("PACKAGE INVENTORY"); [print(p["name"],p["version"],p.get("license"),"links="+str(p.get("links")),"build="+str(any("custom-build" in t["kind"] for t in p["targets"]))) for p in sorted(d["packages"],key=lambda p:(p["name"],p["version"]))]' "$RUNNER_TEMP/nimbo-js-metadata.json"
           cargo +1.100.1 tree --locked --offline -e normal,build --prefix none
       - name: Test embedded JavaScript fixtures offline
         run: cargo +1.100.1 test --locked --offline
