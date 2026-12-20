@@ -1,5 +1,6 @@
 //! Trusted embedded scripts only. This is not a sandbox or a browser JS runtime.
 #![forbid(unsafe_code)]
+pub mod bridge;
 use boa_engine::{Context, Source};
 use nimbo_core::{dom::{self, Document}, raster::{self, Surface}, style::Sheet};
 
