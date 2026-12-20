@@ -97,13 +97,10 @@ pub fn address(page: &Page) -> &str {
     }
 }
 
-pub fn body(page: &Page) -> &str {
-    match page {
-        Page::NewTab => "Welcome to Nimbo.\r\n\r\nThis offline laboratory demonstrates native tabs and local navigation.\r\nChoose Documents or About to explore a synthetic page.",
-        Page::Fixture(name) if name == "documents" => "Documents\r\n\r\nSynthetic local page. No files or websites are opened.\r\nTry Back, Forward, or opening another tab.",
-        Page::Fixture(name) if name == "about" => "About Nimbo\r\n\r\nIndependent Rust browser project.\r\nPre-alpha laboratory: no web engine, network, ads or accounts.",
-        Page::Fixture(_) => "Local fixture.",
-    }
+pub fn body(page: &Page) -> String {
+    crate::dom::fixture_document(page)
+        .map(|document| document.display_text())
+        .unwrap_or_else(|_| "Local document could not be parsed.".into())
 }
 
 #[cfg(test)]
@@ -165,5 +162,12 @@ mod tests {
         model.execute(Command::Documents).unwrap();
         model.execute(Command::Documents).unwrap();
         assert_eq!(model.session().tabs()[0].history_len(), 2);
+    }
+
+    #[test]
+    fn body_is_projected_from_the_document_tree() {
+        let page = Page::Fixture("documents".into());
+        assert_eq!(body(&page), "Documents\r\nSynthetic local page. No files or websites are opened.\r\nTry Back, Forward, or opening another tab.");
+        assert_eq!(body(&page), crate::dom::fixture_document(&page).unwrap().display_text());
     }
 }
