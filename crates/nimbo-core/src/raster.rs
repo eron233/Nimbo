@@ -49,6 +49,7 @@ pub enum Paint {
 pub enum RasterError {
     InvalidSize,
     AllocationFailed,
+    InvalidDocument,
 }
 
 #[derive(Debug)]
@@ -124,39 +125,27 @@ fn blend(dst: u32, src: Color) -> u32 {
         | channel(src.b, dst & 255)
 }
 
-/// Draw geometric placeholders from the embedded document tree. No glyphs or CSS.
-pub fn fixture_scene(page: &Page, width: u32, height: u32) -> Result<Surface, RasterError> {
+/// Rasterize a restricted DOM and stylesheet. Text is represented by bars.
+pub fn document_scene(doc: &crate::dom::Document, sheet: &crate::style::Sheet,
+    width: u32, height: u32) -> Result<Surface, RasterError> {
     let mut surface = Surface::new(width, height)?;
-    let accent = match page {
-        Page::NewTab => Color::rgb(37, 99, 235),
-        Page::Fixture(name) if name == "documents" => Color::rgb(14, 116, 110),
-        _ => Color::rgb(109, 40, 217),
-    };
-    let card_width = width.saturating_sub(32);
-    let card_height = height.saturating_sub(32);
-    surface.paint(&[
-        Paint::Clear(Color::rgb(241, 245, 249)),
-        Paint::Fill(Rect::new(16, 16, card_width, card_height), Color::rgb(255, 255, 255)),
-        Paint::Fill(Rect::new(16, 16, card_width, 8.min(card_height)), accent),
-    ]);
-    // The number of lines comes from DOM blocks, not a hard-coded page drawing.
-    let blocks = crate::dom::fixture_document(page)
-        .map(|doc| doc.block_count())
-        .unwrap_or(0);
-    for i in 0..blocks.min(32) {
-        let (y, max_width, thickness, color) = if i == 0 {
-            (38, 180, 12, accent)
-        } else {
-            (60 + ((i - 1) as i32) * 16, if i % 2 == 1 { 240 } else { 160 }, 6,
-                if i % 2 == 1 { Color::rgb(148, 163, 184) } else { Color::rgb(203, 213, 225) })
-        };
-        // Keep every line within the card and viewport.
-        if (y as u32) < height.saturating_sub(16) {
-            surface.fill_rect(Rect::new(32, y, card_width.saturating_sub(32).min(max_width),
-                thickness.min(height.saturating_sub(16 + y as u32))), color);
-        }
-    }
+    surface.clear(Color::rgb(241, 245, 249));
+    let layout = crate::layout::layout(doc, sheet, width);
+    surface.paint(&layout.paint);
     Ok(surface)
+}
+
+/// Render an embedded, trusted laboratory fixture with its own stylesheet.
+pub fn fixture_scene(page: &Page, width: u32, height: u32) -> Result<Surface, RasterError> {
+    let accent = match page {
+        Page::NewTab => "#2563eb",
+        Page::Fixture(name) if name == "documents" => "#0e746e",
+        _ => "#6d28d9",
+    };
+    let css = format!("main{{margin:16px;padding:16px;background-color:#ffffff}} h1{{color:{accent}}} p{{margin:4px;color:#94a3b8}}");
+    let sheet = crate::style::Sheet::parse(&css).map_err(|_| RasterError::InvalidDocument)?;
+    let doc = crate::dom::fixture_document(page).map_err(|_| RasterError::InvalidDocument)?;
+    document_scene(&doc, &sheet, width, height)
 }
 
 #[cfg(test)]
@@ -231,8 +220,8 @@ mod tests {
     fn fixture_colors_are_deterministic_and_distinct() {
         let a = fixture_scene(&Page::NewTab, 100, 100).unwrap();
         let b = fixture_scene(&Page::Fixture("documents".into()), 100, 100).unwrap();
-        assert_eq!(a.pixel(16, 16), Some(0x2563eb));
-        assert_eq!(b.pixel(16, 16), Some(0x0e746e));
+        assert_eq!(a.pixel(32, 32), Some(0x2563eb));
+        assert_eq!(b.pixel(32, 32), Some(0x0e746e));
         assert_eq!(a.pixel(0, 0), Some(0xf1f5f9));
         assert_eq!(a.pixels(), fixture_scene(&Page::NewTab, 100, 100).unwrap().pixels());
     }
@@ -246,7 +235,18 @@ mod tests {
     fn document_block_count_changes_raster_output() {
         let full = fixture_scene(&Page::NewTab, 320, 140).unwrap();
         let short = fixture_scene(&Page::Fixture("unknown".into()), 320, 140).unwrap();
-        assert_eq!(full.pixel(32, 60), Some(0x94a3b8));
-        assert_eq!(short.pixel(32, 60), Some(0xffffff));
+        assert_eq!(full.pixel(36, 46), Some(0x94a3b8));
+        assert_eq!(short.pixel(36, 46), Some(0xffffff));
+    }
+
+    #[test]
+    fn stylesheet_changes_pixels_and_geometry() {
+        let doc = crate::dom::parse("<div class='card'><p>x</p></div>").unwrap();
+        let sheet = crate::style::Sheet::parse(".card{margin:4px;padding:2px;background-color:#ffffff}p{color:#ff0000}").unwrap();
+        let surface = document_scene(&doc,&sheet,32,32).unwrap();
+        assert_eq!(surface.pixel(0,0),Some(0xf1f5f9));
+        assert_eq!(surface.pixel(4,4),Some(0xffffff));
+        assert_eq!(surface.pixel(6,6),Some(0xff0000));
+        assert_eq!(surface.pixel(12,6),Some(0xffffff));
     }
 }
