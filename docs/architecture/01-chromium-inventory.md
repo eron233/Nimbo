@@ -1424,6 +1424,37 @@ O núcleo ganhou simple_text e um resolvedor compartilhado para leitura/escrita 
 
 O laboratório [bridge.rs](../../experiments/js/src/bridge.rs) registra duas funções nativas Rust via API Boa 0.22 Context::register_global_builtin_callable: nimboGetText(id) e nimboSetText(id,value). Usa Context::insert_data/get_data com estado Rust por contexto, sem unsafe e sem ponteiros brutos. Referência da API: https://docs.rs/boa_engine/0.22.0/boa_engine/context/struct.Context.html. Valida tipos primitivos, quantidade de argumentos, UTF-16 convertível, NUL, tamanho de IDs/valores e orçamento de 32 chamadas válidas à ponte por avaliação. Não há coerção de objetos JS no host. Cada execução de script incorporado utiliza contexto novo e cópia de trabalho do documento. Sucesso confirma a cópia; exceção não capturada descarta a cópia, preservando o documento original. Não é uma transação sobre efeitos externos ou APIs web completas. Erros capturados pelo próprio script não necessariamente abortam uma avaliação. O laboratório expõe somente ações tipadas Increment/Reset, sem API pública para scripts arbitrários. Renderiza o DOM atualizado via pipeline existente.
 
-Oito casos novos verificam leitura/escrita, pixels e reset, independência, rollback por exceção, tipos e alvos inválidos, orçamento, literal em vez de HTML e tamanho máximo. Total esperado JS: 21. [Commit](https://github.com/eron233/Nimbo/commit/f71f825436438d815b701d0810b741a352f26e72), [CI](https://github.com/eron233/Nimbo/actions/runs/50579160579); resultado ainda não confirmado neste registro.
+Oito casos novos verificam leitura/escrita, pixels e reset, independência, rollback por exceção, tipos e alvos inválidos, orçamento, literal em vez de HTML e tamanho máximo. Total esperado JS: 21. [Commit](https://github.com/eron233/Nimbo/commit/f71f825436438d815b701d0810b741a352f26e72), [CI](https://github.com/eron233/Nimbo/actions/runs/50579160579); resultado confirmado: 21 testes JavaScript aprovados em cada plataforma, zero falhas e zero ignorados (jobs 156068204748 e 156068205838).
 
 Não implementa document.getElementById, objetos Element, EventTarget, ciclo de microtarefas, isolamento de processos, sandbox, limites globais de recursos ou acesso a páginas externas. As cópias de documento são deliberadamente simples e exigem medição antes de otimização. Próxima prioridade: verificar a CI e introduzir um processo de laboratório separado com protocolo estritamente limitado e testes de encerramento; isso não equivale a sandbox de segurança. Preservar o núcleo sem Boa e não distribuir executáveis como navegador.
+
+## 25. Décima oitava rodada — supervisor e processo JavaScript separado
+
+A rodada anterior terminou com 21 testes JavaScript aprovados em Windows e Linux, confirmados pelos logs da CI 50579160579. O núcleo tinha 81 casos aprovados em cada plataforma. A primeira separação de processos desta rodada é uma prova de laboratório para execução de ações fixas, não um sandbox.
+
+### Contrato e implementação
+
+- [worker.rs](../../crates/nimbo-core/src/worker.rs): supervisor Rust sem dependências externas; aceita caminho absoluto confiável do executável e lote tipado de 1–32 ações Increment/Reset. Não usa shell, entrada de scripts ou nomes de programas provenientes de documentos.
+- [nimbo-js-worker.rs](../../experiments/js/src/bin/nimbo-js-worker.rs): executável independente no workspace Boa. Cria documento local novo, executa ações incorporadas via ponte DOM e retorna somente o contador validado.
+- Protocolo de resposta NJS1: quatro bytes de identificação seguidos de contador u32 little-endian. Comprimento exatamente oito bytes; o supervisor valida o resultado esperado do lote. Não transporta HTML arbitrário, ponteiros, arquivos, credenciais, URLs ou dados de perfis.
+- stdin/stderr descartados e stdout limitado a nove bytes lidos (um excedente detecta resposta inválida). O supervisor verifica saída, prazo e formato; solicita encerramento e aguarda o filho em caso de timeout. Prazo máximo de 10 segundos, incluindo tentativa de spawn; spawn e operações de encerramento do SO podem bloquear além do prazo. A thread de leitura pressupõe worker confiável sem descendentes que mantenham o pipe aberto.
+- Cada lote usa um processo novo; não há estado compartilhado, fila concorrente, cache ou renderer persistente. A UI ainda não chama este supervisor. O worker herda as permissões/ambiente da conta e não possui AppContainer, token restrito, Job Object, limites de memória, política de rede/arquivos ou isolamento de árvore de processos. Não executar código remoto ou não confiável.
+
+```mermaid
+flowchart LR
+  H[Supervisor Rust] -->|Ações locais tipadas| W[Processo Boa separado]
+  W --> D[DOM de laboratório]
+  D -->|Resposta NJS1| H
+  H --> V[Validar prazo formato e contador]
+  V -->|Falha ou timeout| E[Rejeitar e encerrar filho]
+```
+
+### Validação
+
+Quatro casos novos no núcleo: ações e reset, limite de lote, formato/valor da resposta, caminho relativo rejeitado. Seis testes de integração no workspace JS: execução real do filho, estado novo por processo, prazo zero seguido de recuperação, executável ausente, ação inválida rejeitada pelo worker e orçamento de prazo. Total esperado: 85 testes do núcleo, 21 testes unitários JavaScript e seis integrações de processo. A validação anterior não inclui esses testes novos.
+
+[Commit do supervisor](https://github.com/eron233/Nimbo/commit/d089adc34f46bc56213458098a61eb22aa788bd7), [CI núcleo](https://github.com/eron233/Nimbo/actions/runs/50579549200). [Commit das integrações](https://github.com/eron233/Nimbo/commit/35640634c4500579c1427d6c8f08b53417ed51e3), [CI JavaScript](https://github.com/eron233/Nimbo/actions/runs/50579572788). Resultado desta versão ainda não confirmado neste registro.
+
+### Próxima prioridade
+
+Validar o novo código, revisar o modelo de ameaças de processo e estudar mecanismos de isolamento do Windows, limites de recursos e autenticação de IPC. Não conectar a execução a páginas externas até os gates mínimos de segurança. O processo por lote tem custo de inicialização não medido; nenhuma promessa de economia de memória. Nenhuma dependência nova ou promoção a main.
