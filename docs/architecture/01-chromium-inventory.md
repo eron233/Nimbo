@@ -1292,3 +1292,40 @@ Commit de código: [ef64e6b](https://github.com/eron233/Nimbo/commit/ef64e6be086
 ### 18.3. Lacunas e próximo passo
 
 A prova implementa apenas retângulos opacos/translúcidos, sem curvas, texto rasterizado, transformações, antialiasing, cor avançada ou composição multiprocesso. Não é um motor gráfico completo. O candidato tiny-skia e alternativas permanecem sujeitos à comparação. Próximo pacote: parser HTML de laboratório e representação documental, preferencialmente avaliar a integração de html5ever com dependências auditadas; integrar layout simples sem prometer conformidade web. A branch dev permanece experimental. Não há navegação externa ou artefato distribuído.
+
+## 19. Décima segunda rodada — documento DOM e parser de laboratório (POC03 parcial)
+
+### 19.1. Implementação e decisões
+
+O módulo [dom.rs](../../crates/nimbo-core/src/dom.rs) introduz uma arena de nós com identificadores locais ao documento, raiz, elementos, texto, atributos, pais e filhos em ordem. O parser aceita um subconjunto de marcação balanceada usado exclusivamente em páginas sintéticas incorporadas ao programa. Suporta 15 nomes de elementos (html, body, main, section, div, h1, h2, p, span, strong, em, ul, ol, li, br), atributos id/class/title com valores entre aspas, comentários, Unicode e cinco entidades nomeadas. Rejeita elementos e atributos fora desse subconjunto e erros de sintaxe sem tentar recuperação HTML5. Espaços isolados são omitidos nesta prova; a projeção textual não equivale a innerText.
+
+Limites provisórios: 64 KiB de entrada, 4096 nós incluindo a raiz, 64 elementos contêineres aninhados; teto defensivo de 16 atributos por elemento (na gramática atual somente três nomes distintos são permitidos). Não recebe documentos de sites nem arquivos externos. Não executa JavaScript, não interpreta CSS e não resolve URLs. **Não é sanitizador, parser HTML5 conforme WHATWG nem fronteira de segurança.** Identificadores não possuem validade entre documentos.
+
+Escolhi um parser restrito escrito em Rust sem novas dependências para demonstrar o pipeline no ambiente já validado. html5ever permanece candidato para a implementação HTML5 completa; não expandir esta gramática de laboratório como substituto automático de um parser conforme padrões.
+
+### 19.2. Integração
+
+- desktop.rs obtém o texto exibido na janela a partir da árvore do documento, não de strings de apresentação independentes.
+- raster.rs usa a quantidade de blocos h1/h2/p/li para definir linhas geométricas do preview, mantendo as cores das fixtures.
+- O adaptador Win32 verifica também o texto real do controle nativo após navegar entre documentos.
+- A cena por CPU continua sendo uma representação geométrica, não pintura de glifos, layout CSS ou renderização fiel de HTML. O texto continua desenhado pelo controle nativo do Windows.
+- Nenhum recurso remoto, segredo ou dado real é utilizado.
+
+```mermaid
+flowchart LR
+  F[HTML sintético incorporado] --> P[Parser restrito]
+  P --> D[Arena DOM]
+  D --> T[Projeção de texto]
+  D --> B[Contagem de blocos]
+  T --> W[Controle nativo]
+  B --> R[Rasterização CPU]
+  R --> G[GDI Win32]
+```
+
+### 19.3. Validação
+
+Foram escritos 12 testes novos: árvore e ordem, atributos, entidades/Unicode, comentários/quebras, sintaxe e nesting inválidos, marcação não suportada, limites de entrada/profundidade/nós, fixtures incorporadas, documento vazio, projeção de texto e efeito do número de blocos sobre o raster. O smoke nativo foi expandido para verificar o texto do documento. Total esperado: 51 testes unitários por plataforma.
+
+Commit de código: [b684495](https://github.com/eron233/Nimbo/commit/b6844958d1e911730698915c9345266d9cdfcac2). [Execução CI](https://github.com/eron233/Nimbo/actions/runs/50570933454). Resultado desta versão ainda não confirmado no momento do registro.
+
+Próxima implementação: estilos e layout de blocos local, com distinção entre contratos experimentais e conformidade CSS. A seleção de html5ever, a auditoria transitiva, o modelo de segurança, a compatibilidade real com hardware antigo e as provas WPT continuam em aberto. Sem publicação de binário ou promoção para main.
