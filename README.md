@@ -53,6 +53,7 @@ O Nimbo pretende otimizar a experiência completa do computador, não somente a 
 | Área | Situação |
 | --- | --- |
 | Especificação e princípios | Documentados neste README |
+| Inventário Chromium (etapa 1 operacional) | Iniciado: [mapa de 50 áreas](docs/architecture/01-chromium-inventory.md); auditoria detalhada pendente |
 | Interface nativa | Planejada |
 | Motor web e JavaScript | Em avaliação arquitetural |
 | Sandbox e isolamento | Planejados; pré-requisito para navegação pública |
@@ -275,6 +276,8 @@ Esta árvore descreve a organização pretendida; os diretórios não foram impl
 
 ## Roadmap
 
+**Etapa 1 operacional em andamento:** [inventário e mapeamento dos componentes Chromium](docs/architecture/01-chromium-inventory.md). Esta é a primeira tarefa técnica após a criação do repositório e corresponde à parte de inventário da etapa 0 da tabela abaixo. Os protótipos da etapa 1 da tabela ainda não começaram.
+
 | Etapa | Entrega verificável |
 | --- | --- |
 | 0 | Documentação, inventário funcional do Chrome e auditoria de licenças |
@@ -301,7 +304,7 @@ Cada etapa deverá ter critérios de aceite, testes automatizados, registro de d
 
 ## Contribuições
 
-As contribuições deverão ser organizadas por issues com escopo, dependências, critérios de aceite e testes. Pull requests devem explicar mudanças, riscos de privacidade, impacto de desempenho e compatibilidade. Decisões importantes devem ser documentadas por ADRs; mudanças de segurança e dependências nativas exigem revisão adicional. Não inclua credenciais, perfis reais, logs privados ou dados pessoais em issues, testes e commits. O fluxo definitivo de branches, CI e divulgação de vulnerabilidades será definido antes da distribuição pública.
+As contribuições deverão ser organizadas por issues com escopo, dependências, critérios de aceite e testes. Pull requests devem explicar mudanças, riscos de privacidade, impacto de desempenho e compatibilidade. Decisões importantes devem ser documentadas por ADRs; mudanças de segurança e dependências nativas exigem revisão adicional. Não inclua credenciais, perfis reais, logs privados ou dados pessoais em issues, testes e commits. A política de branches está definida em [AGENTS.md](AGENTS.md): máximo absoluto de três branches remotas, incluindo temporárias; nomes reservados main, dev e validation. A configuração de CI, proteções técnicas e divulgação de vulnerabilidades ainda está pendente.
 
 ## Licença e independência
 
