@@ -61,9 +61,9 @@ O Nimbo pretende otimizar a experiência completa do computador, não somente a 
 | DOM e HTML experimental | [Parser restrito a fixtures](crates/nimbo-core/src/dom.rs), árvore documental e projeção de texto; não conforme HTML5 |
 | CSS e layout experimental | [Estilo](crates/nimbo-core/src/style.rs) e [layout](crates/nimbo-core/src/layout.rs), oito propriedades e fluxo vertical; pixels validados no Windows |
 | Fonte bitmap experimental | [Glifos 5x7](crates/nimbo-core/src/font.rs), escala e quebra de linhas; sem tipografia Unicode completa |
-| JavaScript experimental | [Boa 0.22.0 em laboratório separado](experiments/js), 13 testes aprovados por plataforma; [ponte nativa DOM e 8 testes novos em validação](https://github.com/eron233/Nimbo/actions/runs/50579160579). Lockfile versionado. |
+| JavaScript experimental | [Boa 0.22.0 em laboratório separado](experiments/js), 21 testes aprovados em Windows/Linux; [novas integrações de processo em validação](https://github.com/eron233/Nimbo/actions/runs/50579572788). Lockfile versionado. |
 | Motor web completo | Em avaliação arquitetural |
-| Sandbox e isolamento | Planejados; pré-requisito para navegação pública |
+| Sandbox e isolamento | Supervisor e worker JavaScript separados em laboratório; sandbox de SO ainda pendente, pré-requisito para navegação pública |
 | Bloqueio de anúncios | Planejado |
 | Migração e sincronização | Planejadas |
 | Extensões e DevTools | Planejadas |
