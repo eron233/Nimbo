@@ -1287,7 +1287,7 @@ Dez casos novos: dimensões inválidas, limpeza e limites de pixels, preenchimen
 
 O smoke Windows adicional cria um DIB em memória, transfere a cena com StretchDIBits e verifica via GetPixel duas cores esperadas. Isso valida a transferência de pixels real no adaptador GDI, não equivale à inspeção visual de uma janela visível ou a um benchmark.
 
-Commit de código: [ef64e6b](https://github.com/eron233/Nimbo/commit/ef64e6be086b5be979b87961fa6135f968778c3f). [CI](https://github.com/eron233/Nimbo/actions/runs/50569871881). Estado no momento do registro: 39 casos unitários escritos, resultado desta execução ainda pendente.
+Commit de código: [ef64e6b](https://github.com/eron233/Nimbo/commit/ef64e6be086b5be979b87961fa6135f968778c3f). [CI](https://github.com/eron233/Nimbo/actions/runs/50569871881). Resultado confirmado nos logs: 39 testes unitários aprovados em cada plataforma, zero falhas e zero ignorados; builds release aprovados. Linux job 156039059746; Windows job 156039059953. O Windows registrou Nimbo CPU raster to Win32 DIB: passed e Nimbo native Windows smoke: passed. São 78 execuções de 39 casos distintos, além do smoke nativo. Não houve inspeção visual ou benchmark físico.
 
 ### 18.3. Lacunas e próximo passo
 
