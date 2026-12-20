@@ -43,6 +43,7 @@ impl Rect {
 pub enum Paint {
     Clear(Color),
     Fill(Rect, Color),
+    Glyph { x: i32, y: i32, ch: char, scale: u8, color: Color },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,11 +108,29 @@ impl Surface {
         }
     }
 
+    pub fn draw_glyph(&mut self, x: i32, y: i32, ch: char, scale: u8, color: Color) {
+        if !(1..=4).contains(&scale) || color.a == 0 { return; }
+        let size = u32::from(scale);
+        // Clip the entire glyph before visiting its pixels.
+        if i64::from(x) + i64::from(crate::font::GLYPH_WIDTH * size) <= 0 ||
+            i64::from(y) + i64::from(crate::font::GLYPH_HEIGHT * size) <= 0 ||
+            i64::from(x) >= i64::from(self.width) || i64::from(y) >= i64::from(self.height) { return; }
+        for (row, bits) in crate::font::rows(ch).into_iter().enumerate() {
+            for col in 0..crate::font::GLYPH_WIDTH {
+                if bits & (1 << (4-col)) != 0 {
+                    self.fill_rect(Rect::new(x.saturating_add((col * size) as i32),
+                        y.saturating_add((row as u32 * size) as i32),size,size), color);
+                }
+            }
+        }
+    }
+
     pub fn paint(&mut self, commands: &[Paint]) {
         for command in commands {
             match *command {
                 Paint::Clear(color) => self.clear(color),
                 Paint::Fill(rect, color) => self.fill_rect(rect, color),
+                Paint::Glyph {x,y,ch,scale,color} => self.draw_glyph(x,y,ch,scale,color),
             }
         }
     }
@@ -125,7 +144,7 @@ fn blend(dst: u32, src: Color) -> u32 {
         | channel(src.b, dst & 255)
 }
 
-/// Rasterize a restricted DOM and stylesheet. Text is represented by bars.
+/// Rasterize a restricted DOM and stylesheet using the laboratory bitmap font.
 pub fn document_scene(doc: &crate::dom::Document, sheet: &crate::style::Sheet,
     width: u32, height: u32) -> Result<Surface, RasterError> {
     let mut surface = Surface::new(width, height)?;
@@ -142,7 +161,7 @@ pub fn fixture_scene(page: &Page, width: u32, height: u32) -> Result<Surface, Ra
         Page::Fixture(name) if name == "documents" => "#0e746e",
         _ => "#6d28d9",
     };
-    let css = format!("main{{margin:16px;padding:16px;background-color:#ffffff}} h1{{color:{accent}}} p{{margin:4px;color:#94a3b8}}");
+    let css = format!("main{{margin:16px;padding:16px;background-color:#ffffff;font-size:14px}} h1{{color:{accent}}} p{{margin:4px;color:#334155}}");
     let sheet = crate::style::Sheet::parse(&css).map_err(|_| RasterError::InvalidDocument)?;
     let doc = crate::dom::fixture_document(page).map_err(|_| RasterError::InvalidDocument)?;
     document_scene(&doc, &sheet, width, height)
@@ -218,12 +237,12 @@ mod tests {
 
     #[test]
     fn fixture_colors_are_deterministic_and_distinct() {
-        let a = fixture_scene(&Page::NewTab, 100, 100).unwrap();
-        let b = fixture_scene(&Page::Fixture("documents".into()), 100, 100).unwrap();
+        let a = fixture_scene(&Page::NewTab, 320, 200).unwrap();
+        let b = fixture_scene(&Page::Fixture("documents".into()), 320, 200).unwrap();
         assert_eq!(a.pixel(32, 32), Some(0x2563eb));
         assert_eq!(b.pixel(32, 32), Some(0x0e746e));
         assert_eq!(a.pixel(0, 0), Some(0xf1f5f9));
-        assert_eq!(a.pixels(), fixture_scene(&Page::NewTab, 100, 100).unwrap().pixels());
+        assert_eq!(a.pixels(), fixture_scene(&Page::NewTab, 320, 200).unwrap().pixels());
     }
 
     #[test]
@@ -235,8 +254,8 @@ mod tests {
     fn document_block_count_changes_raster_output() {
         let full = fixture_scene(&Page::NewTab, 320, 140).unwrap();
         let short = fixture_scene(&Page::Fixture("unknown".into()), 320, 140).unwrap();
-        assert_eq!(full.pixel(36, 46), Some(0x94a3b8));
-        assert_eq!(short.pixel(36, 46), Some(0xffffff));
+        assert_eq!(full.pixel(36, 56), Some(0x334155));
+        assert_eq!(short.pixel(36, 56), Some(0xffffff));
     }
 
     #[test]
@@ -247,6 +266,37 @@ mod tests {
         assert_eq!(surface.pixel(0,0),Some(0xf1f5f9));
         assert_eq!(surface.pixel(4,4),Some(0xffffff));
         assert_eq!(surface.pixel(6,6),Some(0xff0000));
+        assert_eq!(surface.pixel(7,6),Some(0xffffff));
         assert_eq!(surface.pixel(12,6),Some(0xffffff));
+    }
+
+    #[test]
+    fn glyph_has_real_ink_and_holes() {
+        let mut s = Surface::new(6,10).unwrap();
+        s.draw_glyph(0,0,'A',1,RED);
+        assert_eq!(s.pixel(0,0),Some(0));
+        assert_eq!(s.pixel(1,0),Some(0xff0000));
+        assert_eq!(s.pixel(2,1),Some(0));
+        assert_eq!(s.pixel(4,3),Some(0xff0000));
+    }
+
+    #[test]
+    fn scales_and_clips_glyphs() {
+        let mut s = Surface::new(4,4).unwrap();
+        s.draw_glyph(-2,-2,'E',2,RED);
+        assert_eq!(s.pixel(0,0),Some(0));
+        assert_eq!(s.pixel(0,4),None);
+        s.draw_glyph(i32::MAX,i32::MIN,'A',4,RED);
+        s.draw_glyph(0,0,'A',0,RED);
+        assert_eq!(s.pixels(),&[0;16]);
+    }
+
+    #[test]
+    fn glyph_alpha_uses_surface_compositor() {
+        let mut s = Surface::new(6,7).unwrap();
+        s.clear(Color::rgb(0,0,255));
+        s.draw_glyph(0,0,'E',1,Color::rgba(255,0,0,128));
+        assert_eq!(s.pixel(0,0),Some(0x80007f));
+        assert_eq!(s.pixel(1,1),Some(0x0000ff));
     }
 }
