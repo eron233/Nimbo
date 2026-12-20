@@ -188,7 +188,7 @@ Os nomes são hipóteses de engenharia, não dependências aprovadas. Para cada 
 - [x] Definir fluxos conceituais de dependências e navegação.
 - [x] Separar capacidades úteis de mecanismos excluídos.
 - [x] Fixar commit Chromium e consultar árvore raiz e DEPS desse commit (seção 9).
-- [ ] Obter árvore recursiva integral e checkout completo da revisão.
+- [ ] Obter árvore recursiva integral e checkout completo da revisão. Árvore integral validada; checkout e DEPS ainda não comprovados (§31).
 - [x] Iniciar verificação de caminhos e referências em nove manifestos BUILD.gn (seção 9).
 - [ ] Verificar todos os caminhos, subdividir por alvo e resolver dependências efetivas.
 - [x] Registrar contratos observáveis de cinco interfaces públicas selecionadas (seção 9).
@@ -1577,3 +1577,47 @@ Um teste unitário Windows adicional verifica os cinco resultados da classifica�
 **Dependências e checkout.** No laboratório JS, `cargo metadata --locked --offline --filter-platform` após a resolução congelada por plataforma identificou 133 pacotes no grafo Windows x64 (131 de registro; 16 com script de build) e 134 no Linux x86-64 (132 de registro; 17 com script de build), incluindo as duas crates locais. Em ambos, nenhum pacote declarou `links`. Isso não prova que não há código nativo nem lista o que será distribuído; a auditoria de licenças continua aberta. A API da árvore recursiva Chromium do SHA fixado retornou 57.308 entradas e `truncated=true`; não é checkout nem inventário integral. O próximo passo é obter a árvore sem truncamento e separar alvos reais de build, runtime e teste.
 
 **Fechamento:** matriz de trabalho consolidada; Lista 1 ainda aberta. Faltam o checkout/grafo resolvido, a auditoria transitiva e a instalação de referência com provas visuais e medições. Nada foi publicado como navegador ou promovido a `main`.
+
+## 31. Provas parciais para fechar a Lista 1
+
+### Árvore integral, não checkout integral
+
+Dois fetches rasos com `--filter=blob:none` (Gitiles oficial e espelho GitHub) confirmaram o commit `2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8` e a árvore `5fc526ef1d8366e43bc9fbb01c685d43e8a1b2e6`. `git ls-tree -rtz FETCH_HEAD` retornou o mesmo manifesto byte a byte nas duas origens: 573.684 caminhos, incluindo 526.180 blobs referenciados, 47.241 diretórios e 263 gitlinks; SHA-256 do manifesto `8db6c2dc22bc7ba6c33628b36e3bc0b48a1074d54805a1000bfc74eaa5df431e`. A listagem resolve o truncamento observado antes e não materializa o conteúdo dos blobs ou os repositórios DEPS. O item conjunto árvore + checkout permanece aberto.
+
+### Arestas GN declaradas adicionais
+
+Todos os manifestos abaixo pertencem à revisão fixada. `deps`/`public_deps` são relações declaradas para montagem do alvo; `data_deps` não prova uso no produto; alvos `testonly` não contam como distribuição. Uma condição Windows declarada não demonstra que se tornou ativa em um build.
+
+| Alvo / arquivo | Evidência direta | Limite |
+|---|---|---|
+| [`paint`](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/cc/paint/BUILD.gn#L144-L161) | Skia/skcms e geometria públicos; gfx_skia e animação declarados. | Sem resolver configuração. |
+| [`gfx`](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/ui/gfx/BUILD.gn#L183-L215) | Skia, ICU, geometria e codec. | [Dados/pak e libpng de teste](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/ui/gfx/BUILD.gn#L924-L933) não são prova de runtime. |
+| [`events_base`](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/ui/events/BUILD.gn#L181-L197) | Conversor DOM, tipos e geometria. | Não mede processamento de eventos. |
+| [`display`](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/ui/display/BUILD.gn#L123-L153) | Gfx, color_space e DXGI Mojom condicional do Windows. | O suporte de teste está separado. |
+| [`base` de UI](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/ui/base/BUILD.gn#L471-L513) | Skia/color/gfx públicos; ICU, clipboard e dragdrop declarados. | Não comprova paridade. |
+| [`language_tag`/`unicodestring`](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/base/i18n/BUILD.gn#L37-L48) | Abstrações de tags/Unicode referenciam base, alvos internos e ICU. | Alvos de teste são separados. |
+
+### Triagem reproduzível dos arquivos publicados
+
+Com Python 3.11+ e o cache do Cargo já populado, execute `python tools/audit_lab_crates.py --cache CAMINHO_DO_CACHE`; repita `--cache` se houver mais de uma pasta. [O script](../../tools/audit_lab_crates.py) não usa rede nem extrai arquivos no disco. [Três testes](../../tools/test_audit_lab_crates.py) passaram: checksum e aviso presente, expressão composta preservada sem aviso, e erro explícito para arquivo ausente ou alterado. Na execução real, os 135 pacotes externos do lock JS conferiram com SHA-256 e declararam licença, com 11 expressões distintas. Não se escolheu uma licença para os casos OR nem se descartou a obrigação AND.
+
+Foram encontrados dez arquivos publicados sem nome de aviso reconhecido: sete crates da Boa 0.22.0, small_btree, tag_ptr e r-efi. As nove da família Boa possuem textos de licença nas revisões [337a3668](https://github.com/boa-dev/boa/tree/337a3668a0dc86dd401ea20906e782249a64a228) e [ad8739f5](https://github.com/boa-dev/boa/tree/ad8739f5e0b51d20faf7a2cce98afa5c40121438). r-efi não aparece nos dois grafos x86-64 da seção 30. Isso reduz a lacuna de origem dos textos; não monta NOTICE, resolve obrigações de distribuição nem audita binários ou todo o Chromium.
+
+### Fluxos de interface e plano de medição
+
+A matriz usa a [referência oficial de atalhos Chrome no Windows](https://support.google.com/chrome/answer/157179). A [CI histórica do laboratório Win32](https://github.com/eron233/Nimbo/actions/runs/50579549200) usa comandos de controles, não prova teclas físicas, leitor de tela, DPI, captura visual nem fluidez.
+
+| Fluxo | Referência de aceite | Nimbo |
+|---|---|---|
+| Abrir/fechar aba | Ctrl+T/Ctrl+W, foco e fechamento da aba correta | Botões locais no smoke; a última aba tem comportamento próprio. |
+| Trocar aba | Ctrl+Tab, preserva o conteúdo e o histórico | Modelo e seleção Win32; teclado não provado. |
+| Reabrir/fixar/grupo | Reabrir na ordem; fixação e grupos visíveis | Somente metadado de fixação no núcleo. |
+| Endereço | Ctrl+L, edição e navegação confirmada | Campo só leitura com páginas sintéticas. |
+| Voltar/avançar | Destino e histórico por aba | Botões e fixture no smoke; sem site real. |
+| Recarregar | Documento atual sem duplicar histórico | Não demonstrado. |
+| Histórico/downloads | Registros em telas separadas | Histórico local por aba, sem telas completas. |
+| Favoritos | Criar e reabrir localmente sem conta | Não demonstrado. |
+| Menu e acessibilidade | Foco, navegação de teclado e retorno | Não demonstrado. |
+| Janela e redimensionamento | Outra janela independente; controles acomodados | Layout Win32, sem paridade multi-janela/DPI provada. |
+
+**Régua para reduzir consumo sem cortar funcionalidade.** No Windows x64 i3-2120/8 GB/Intel HD 2000, anotar versão do SO, driver, SSD, alimentação, revisão e configuração Release. Use o mesmo viewport (1280×720/100% DPI), fixtures offline sem extensões, e não use perfis reais. Meça: (a) 10 aberturas após reboot com fundo estável e 20 quentes até pintura visível e primeira ação aceita; (b) 120 s de repouso após 30 s de estabilização para 1, 10, 20 e 30 abas, cinco rodadas, memória privada e CPU da árvore de processos por CPU lógica detectada; (c) 60 trocas de abas por rodada e latência até a pintura, com título/fixture corretos e medição da memória após fechar; (d) pelo menos 300 pinturas visíveis por rodada, intervalo de pintura por GDI, sem chamar isso de FPS. Guarde contagens, mediana, dispersão e p95 apenas com amostra adequada; inclua travamentos e rodadas lentas em vez de descartá-los. Comparar navegadores só com funcionalidade equivalente. **Ainda não executado no hardware de referência; nenhum ganho alegado.**

@@ -1,0 +1,60 @@
+import hashlib
+import io
+from pathlib import Path
+import tarfile
+import tempfile
+import unittest
+
+from audit_lab_crates import audit
+
+
+class LabCrateAudit(unittest.TestCase):
+    def make(self, root, files):
+        archive = root / "example-1.2.3.crate"
+        with tarfile.open(archive, "w:gz") as tar:
+            for name, payload in files.items():
+                item = tarfile.TarInfo("example-1.2.3/" + name)
+                item.size = len(payload)
+                tar.addfile(item, io.BytesIO(payload))
+        lock = root / "Cargo.lock"
+        lock.write_text(
+            'version = 4\n[[package]]\nname = "example"\nversion = "1.2.3"\n'
+            'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+            f'checksum = "{hashlib.sha256(archive.read_bytes()).hexdigest()}"\n'
+        )
+        return lock, archive
+
+    def test_checksums_and_notices(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            lock, _ = self.make(root, {
+                "Cargo.toml": b'[package]\nlicense = "MIT OR Apache-2.0"\n',
+                "LICENSE-MIT": b"synthetic",
+            })
+            rows = audit(lock, [root])
+            self.assertEqual([(r.package, r.license, r.notice) for r in rows],
+                             [("example-1.2.3", "MIT OR Apache-2.0", True)])
+
+    def test_missing_notice_is_reported_without_rewriting_expression(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            lock, _ = self.make(root, {
+                "Cargo.toml": b'[package]\nlicense = "(MIT OR Apache-2.0) AND Unicode-3.0"\n'
+            })
+            self.assertFalse(audit(lock, [root])[0].notice)
+            self.assertEqual(audit(lock, [root])[0].license, "(MIT OR Apache-2.0) AND Unicode-3.0")
+
+    def test_missing_then_changed_archive_refuses_evidence(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            lock, archive = self.make(root, {"Cargo.toml": b'[package]\nlicense = "MIT"\n'})
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                archive.write_bytes(b"not the archive in the lock")
+                audit(lock, [root])
+            archive.unlink()
+            with self.assertRaisesRegex(ValueError, "ausente"):
+                audit(lock, [root])
+
+
+if __name__ == "__main__":
+    unittest.main()
