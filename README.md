@@ -1,0 +1,314 @@
+# Nimbo
+
+**Um navegador independente. Familiar como o Chrome. Projetado em Rust para devolver recursos e privacidade ao usuário.**
+
+[![Status](https://img.shields.io/badge/status-design%20%2F%20pre--alpha-orange)](#estado-do-projeto) [![Language](https://img.shields.io/badge/language-Rust-dea584)](https://www.rust-lang.org/) [![Platform](https://img.shields.io/badge/initial%20platform-Windows%20x64-blue)](#plataformas)
+
+> **Estado atual:** especificação inicial. Ainda não há navegador funcional, executável, instalação ou benchmark do Nimbo. As funcionalidades descritas neste documento são objetivos de desenvolvimento, não recursos já entregues.
+
+**English summary:** Nimbo is a proposed free, open-source, Rust-first web browser designed to reproduce the familiar Chrome workflow without advertising, commercial profiling or behavioral telemetry. Its long-term goal is an independent Rust web engine, with strong sandboxing, broad web compatibility, native ad blocking and adaptive resource management. Windows x64 is the initial target. No binary is currently available.
+
+## Sumário
+
+- [Por que o Nimbo existe](#por-que-o-nimbo-existe)
+- [Princípios](#princípios)
+- [Estado do projeto](#estado-do-projeto)
+- [Experiência de navegação](#experiência-de-navegação)
+- [Arquitetura](#arquitetura)
+- [Estratégia de reimplementação em Rust](#estratégia-de-reimplementação-em-rust)
+- [Desempenho adaptativo](#desempenho-adaptativo)
+- [Privacidade e publicidade](#privacidade-e-publicidade)
+- [Migração e sincronização](#migração-e-sincronização)
+- [Segurança](#segurança)
+- [Compatibilidade](#compatibilidade)
+- [Plataformas](#plataformas)
+- [Metas e metodologia de desempenho](#metas-e-metodologia-de-desempenho)
+- [Estrutura proposta do repositório](#estrutura-proposta-do-repositório)
+- [Roadmap](#roadmap)
+- [Instalação e compilação](#instalação-e-compilação)
+- [Contribuições](#contribuições)
+- [Licença e independência](#licença-e-independência)
+
+## Por que o Nimbo existe
+
+A navegação moderna compete por memória, processamento, energia e armazenamento com as aplicações que as pessoas realmente precisam utilizar. Em uma máquina com recursos limitados, abrir documentos, ouvir música, navegar em várias abas e trabalhar em um aplicativo CAD pode tornar todo o sistema pouco responsivo.
+
+O Nimbo pretende otimizar a experiência completa do computador, não somente a velocidade isolada de uma página web. A interface será familiar para quem utiliza o Chrome, mas o projeto terá nome, marca, implementação e política de privacidade próprios.
+
+## Princípios
+
+1. Gratuito, inclusive para uso comercial, conforme a licença final.
+2. Código aberto e decisões de engenharia documentadas.
+3. Rust como linguagem do código próprio de produção; dependências não Rust auditadas, com eliminação progressiva quando viável.
+4. Motor web independente, sem Chromium ou Electron como dependência final.
+5. Nenhuma publicidade introduzida pelo navegador, venda de dados, perfil publicitário ou telemetria comportamental.
+6. Bloqueio nativo de anúncios, rastreadores e pop-ups abusivos, habilitado por padrão.
+7. Segurança, acessibilidade e integridade dos dados não podem ser sacrificadas por benchmarks.
+8. Nenhuma conta obrigatória; funcionamento local por padrão.
+9. Fidelidade funcional ao Chrome, com recursos visuais originais e identidade independente.
+10. Resultados de desempenho reproduzíveis; nenhuma promessa de economia sem medição.
+
+## Estado do projeto
+
+| Área | Situação |
+| --- | --- |
+| Especificação e princípios | Documentados neste README |
+| Interface nativa | Planejada |
+| Motor web e JavaScript | Em avaliação arquitetural |
+| Sandbox e isolamento | Planejados; pré-requisito para navegação pública |
+| Bloqueio de anúncios | Planejado |
+| Migração e sincronização | Planejadas |
+| Extensões e DevTools | Planejadas |
+| Instalador Windows | Não disponível |
+| Benchmarks | Não executados |
+
+## Experiência de navegação
+
+A referência funcional é o Chrome: barra de endereços integrada à pesquisa, abas horizontais, grupos de abas, favoritos, atalhos, menus de contexto, perfis locais, navegação privada e configurações familiares. Os ativos gráficos e a identidade do Nimbo serão próprios.
+
+| Superfície | Escopo previsto |
+| --- | --- |
+| Janela principal | Abas, navegação, omnibox, favoritos, downloads, menus e indicadores de segurança |
+| Nova aba | Pesquisa, atalhos locais, temas; nenhuma notícia patrocinada |
+| Perfis | Perfis locais independentes, seleção e troca de perfil |
+| Histórico e favoritos | Pesquisa, organização, exclusão e exportação |
+| Senhas e preenchimento | Cofre protegido, consentimento, importação suportada |
+| Configurações | Aparência, acessibilidade, pesquisa, permissões, privacidade, desempenho, idiomas e atualização |
+| Sessões | Restauração após encerramento ou falha, grupos e abas fixadas |
+| Extensões | Instalação, permissões, revisão, atualização e remoção |
+| Ferramentas de desenvolvimento | DOM, console, rede, armazenamento, CSS e depuração |
+| Conteúdo | PDF, impressão, mídia, tela cheia, downloads e seleção de arquivos |
+| Segurança | Avisos de certificados, navegação insegura, permissões e isolamento |
+| Migração | Assistente de importação em uma operação, com relatório do que requer ação manual |
+
+A acessibilidade inclui navegação por teclado, leitores de tela, foco visível, escala de interface, contraste, zoom e compatibilidade com métodos de entrada do sistema operacional.
+
+## Arquitetura
+
+```mermaid
+flowchart TD
+    UI[Interface nativa] --> CORE[Processo confiável do navegador]
+    CORE --> IPC[IPC validada]
+    IPC --> R[Processos de renderização isolados por site]
+    R --> DOM[HTML DOM CSS layout]
+    R --> JS[JavaScript e WebAssembly]
+    R --> COM[Composição gráfica]
+    CORE --> NET[Serviço de rede]
+    NET --> BLOCK[Políticas de privacidade e bloqueio]
+    BLOCK --> WEB[Internet]
+    CORE --> STORE[Armazenamento por perfil e origem]
+    CORE --> VAULT[Cofre de credenciais]
+    CORE --> ADAPT[Gestão local de recursos]
+    CORE --> EXT[Serviço de extensões isolado]
+    CORE --> UPD[Atualizações verificadas]
+    COM --> GPU[GPU quando suportada]
+    COM --> CPU[Renderização por software]
+```
+
+O processo confiável controla navegação, permissões e ciclo de vida das abas. Renderizadores não devem ter acesso direto aos arquivos, credenciais, dispositivos ou rede privilegiada. IPC deve usar mensagens tipadas, validação de origem, limites e tratamento de falhas. A arquitetura definitiva será aprovada após protótipos e testes, não apenas pelo diagrama.
+
+## Estratégia de reimplementação em Rust
+
+O Chromium será referência de comportamento e compatibilidade, não uma dependência permanente. Traduzir mecanicamente milhões de linhas de C++ não é a estratégia: precisamos implementar contratos web, reutilizar componentes maduros e substituir dependências gradualmente.
+
+| Subsistema | Candidato ou referência | Pontos pendentes |
+| --- | --- | --- |
+| Motor web | [Servo](https://github.com/servo/servo) | Dependências nativas, integração e compatibilidade |
+| Parser HTML | [html5ever](https://github.com/servo/html5ever) | Integração com DOM e parsing incremental |
+| CSS | [Stylo](https://github.com/servo/stylo) | Cascata, layout e interoperabilidade |
+| JavaScript | [Boa](https://github.com/boa-dev/boa) | DOM bindings, GC, desempenho, ECMAScript e Web APIs |
+| WebAssembly | [Wasmtime](https://github.com/bytecodealliance/wasmtime) | Semântica web, segurança e integração com JS |
+| Gráficos | [wgpu](https://github.com/gfx-rs/wgpu), [tiny-skia](https://github.com/linebender/tiny-skia) | Backend de software e hardware antigo |
+| TLS | [rustls](https://github.com/rustls/rustls) | Auditoria de backend criptográfico e certificados |
+| Runtime assíncrono | [Tokio](https://github.com/tokio-rs/tokio) | Limites de concorrência e prioridades |
+| Bloqueio | [adblock-rust](https://github.com/brave/adblock-rust) | Licenças, regras, falsos positivos e integração |
+| Interface | [Iced](https://github.com/iced-rs/iced) e alternativas nativas | Acessibilidade, composição e GPU antiga |
+
+Essas dependências são candidatas, não escolhas validadas. Servo, por exemplo, utiliza componentes não Rust. O projeto deverá manter inventário de dependências diretas e transitivas, licenças, código nativo, FFI e exceções justificadas. APIs e drivers do sistema operacional não são controlados pelo Nimbo. Rust puro não significa ausência de bugs, uso de `unsafe` ou dependências externas.
+
+## Desempenho adaptativo
+
+O Nimbo Adaptive deverá distribuir recursos de acordo com pressão de memória, atividade e prioridade das abas, sem enviar dados de processos ou aplicativos a servidores.
+
+```mermaid
+flowchart TD
+    A[Pressão de memória CPU ou energia] --> B{Há necessidade de intervenção?}
+    B -->|Não| C[Operação normal]
+    B -->|Sim| D[Classificar atividades locais]
+    D --> E{Áudio chamada download formulário ou aba ativa?}
+    E -->|Sim| F[Preservar atividade]
+    E -->|Não| G[Limitar tarefas em segundo plano]
+    G --> H{Pressão persiste?}
+    H -->|Não| I[Manter estado]
+    H -->|Sim| J[Congelar aba elegível]
+    J --> K{Ainda necessário e recuperação segura?}
+    K -->|Sim| L[Descartar e restaurar sob demanda]
+    K -->|Não| I
+```
+
+Modos previstos: ultra econômico, econômico, equilibrado, desempenho, estação de trabalho e jogos. O padrão será equilibrado. O descarte deve ser conservador: conteúdo não salvo, chamadas, áudio e downloads devem ser protegidos, e o usuário poderá fixar exceções. Não se presume que qualquer estado arbitrário de JavaScript seja restaurável após descarte.
+
+## Privacidade e publicidade
+
+| Política | Comportamento pretendido |
+| --- | --- |
+| Anúncios próprios, patrocinadores e feed de notícias | Proibidos |
+| Venda de dados e perfis comerciais | Proibidos |
+| Telemetria comportamental | Proibida |
+| Relatórios de falhas | Locais por padrão; compartilhamento manual e revisável |
+| Cookies e armazenamento | Isolamento por origem e proteção contra rastreamento entre sites |
+| Pop-ups e redirecionamentos | Bloqueio de comportamento abusivo; preservação de autenticação legítima |
+| Anúncios de terceiros | Filtragem de rede e cosmética ativa por padrão |
+| Histórico e favoritos | Locais; sincronização apenas opcional |
+| Conexões de manutenção | Documentadas, mínimas, destinadas a atualizações e segurança |
+
+Listas de bloqueio deverão ter licenças compatíveis, atualizações verificadas e mecanismos contra falsos positivos. Nenhum bloqueador pode garantir identificação de todos os anúncios da internet, especialmente conteúdo patrocinado incorporado diretamente ao material editorial ou audiovisual. Sites e buscadores externos também possuem políticas de coleta próprias; o Nimbo não controla todos os dados que o usuário envia voluntariamente a esses serviços.
+
+## Migração e sincronização
+
+A migração de navegador deve ser simples, explícita, não destrutiva e verificável.
+
+```mermaid
+flowchart TD
+    A[Selecionar navegador e perfil de origem] --> B[Selecionar dados]
+    B --> C[Consentimento informado]
+    C --> D[Importação por métodos suportados]
+    D --> E[Validar integridade e duplicatas]
+    E --> F[Relatório de dados importados]
+    F --> G[Autenticação assistida quando necessária]
+    G --> H[Perfil pronto para uso]
+```
+
+Escopo: favoritos, histórico, senhas, configurações compatíveis, abas, grupos, temas, preenchimento automático e extensões suportadas. A importação de senhas deverá exigir autorização e mecanismos suportados pelo navegador de origem ou pelo sistema, sem contornar proteções. Nenhuma cópia de cookies de sessão ou credenciais de terceiros sem autorização e suporte oficial. Contas Google podem exigir novo login; Chrome Sync não é uma API pública garantida para navegadores terceiros. Uma sincronização própria, opcional, com criptografia de ponta a ponta e recuperação de conta documentada, é a alternativa de longo prazo.
+
+## Segurança
+
+Segurança é condição de distribuição, não uma etapa de acabamento. Desde os primeiros protótipos, o projeto deverá manter:
+
+- Modelo de ameaças, separação de privilégios, sandbox e isolamento por site.
+- Política de mesma origem, permissões explícitas, proteção de cookies e armazenamento por origem.
+- Verificação TLS, tratamento seguro de erros de certificados e proteção de segredos pelo sistema operacional.
+- Validação de IPC, limites de memória e concorrência, revisão de `unsafe` e dependências nativas.
+- Atualizações assinadas, proteção contra rollback inseguro, inventário de dependências e avisos de vulnerabilidades.
+- Fuzzing defensivo em ambientes locais, testes de regressão, auditoria e política de divulgação responsável.
+
+Não utilizar protótipos pré-alpha com sites não confiáveis ou contas pessoais. Navegação pública e armazenamento de credenciais só devem ser habilitados após os controles mínimos serem implementados e verificados. A publicação de uma versão estável exigirá auditoria independente e processo de correções de segurança.
+
+## Compatibilidade
+
+A conformidade com padrões abertos será medida continuamente com [Web Platform Tests](https://github.com/web-platform-tests/wpt), [Test262](https://github.com/tc39/test262) e suítes próprias. A compatibilidade inclui HTML, CSS, DOM, JavaScript, WebAssembly, HTTP, armazenamento, mídia, Canvas, WebGL, acessibilidade e APIs de extensões.
+
+Manifest V3, Chrome Web Store, DRM, codecs licenciados, serviços Google, WebRTC, reprodução de mídia protegida e APIs específicas de plataforma possuem requisitos técnicos ou contratuais independentes. Não são capacidades confirmadas. A compatibilidade será publicada por recurso, suíte e versão, sem declarar equivalência integral antes das evidências.
+
+## Plataformas
+
+| Plataforma | Prioridade |
+| --- | --- |
+| Windows x64 | Inicial; versão de Windows e requisitos a validar |
+| Linux x64 | Posterior |
+| macOS | Posterior |
+| Android | Posterior |
+| iOS | Em avaliação técnica e regulatória |
+
+Perfil de referência inicial: Intel Core i3-2120, 8 GB RAM, SSD e Intel HD 2000. O caminho de renderização por software deverá ser avaliado para GPUs antigas. A distribuição não deve prometer suporte a um Windows fora de manutenção sem uma política de segurança específica.
+
+## Metas e metodologia de desempenho
+
+| Cenário | Meta aspiracional, não medida |
+| --- | ---: |
+| Navegador em repouso | Até 100 MiB |
+| Cinco abas leves | Até 300 MiB |
+| Dez abas leves | Até 500 MiB |
+| Vinte abas leves | Até 850 MiB |
+| CPU em repouso | Abaixo de 1% |
+| Inicialização a frio em SSD | Até 3 s |
+
+O benchmark deverá fixar versão do sistema e dos navegadores, hardware, páginas, estado de cache, extensões, resolução, duração de medição, rede e política de isolamento. Medir toda a árvore de processos, memória privada e residente, CPU, latência de interação, tempo de carregamento, restauração de abas e energia. Publicar resultados com medianas, dispersão e configuração reproduzível. Comparar com Chrome, Helium e outras alternativas em cache frio e quente, com abas ativas e inativas, além de cargas concorrentes como CAD. Usar [Speedometer](https://browserbench.org/Speedometer3.0/) e cenários próprios. As metas poderão ser revistas diante de limitações demonstradas, nunca por redução silenciosa da segurança.
+
+## Estrutura proposta do repositório
+
+```text
+Nimbo/
+  apps/
+    nimbo-desktop/
+    nimbo-updater/
+  crates/
+    nimbo-core/          # processo confiável e navegação
+    nimbo-ui/            # interface nativa
+    nimbo-tabs/          # ciclo de vida das abas
+    nimbo-render/        # integração do motor web
+    nimbo-dom/           # documento e bindings
+    nimbo-css/           # estilos e cascata
+    nimbo-layout/        # geometria e layout
+    nimbo-script/        # execução JavaScript
+    nimbo-wasm/          # execução WebAssembly
+    nimbo-graphics/      # composição GPU e CPU
+    nimbo-network/       # rede e políticas
+    nimbo-sandbox/       # isolamento de processos
+    nimbo-ipc/           # mensagens tipadas
+    nimbo-platform/      # integrações de SO
+    nimbo-adblock/       # filtros de publicidade
+    nimbo-privacy/       # políticas de dados
+    nimbo-shield/        # segurança da navegação
+    nimbo-adaptive/      # recursos e escalonamento
+    nimbo-storage/       # persistência por origem
+    nimbo-cache/         # cache e quotas
+    nimbo-vault/         # cofre de credenciais
+    nimbo-sync/          # sincronização opcional
+    nimbo-migration/     # importação autorizada
+    nimbo-extensions/    # APIs e permissões
+    nimbo-downloads/     # transferências
+    nimbo-media/         # multimídia
+    nimbo-pdf/           # leitura e impressão
+    nimbo-accessibility/ # tecnologias assistivas
+    nimbo-devtools/      # ferramentas de desenvolvimento
+  assets/                # identidade visual própria
+  docs/                  # arquitetura e ADRs
+  standards/             # matriz de conformidade
+  benchmarks/            # cenários reproduzíveis
+  tests/                 # integração e regressão
+  security/              # modelo de ameaças e políticas
+  Cargo.toml             # workspace, ainda não criado
+```
+
+Esta árvore descreve a organização pretendida; os diretórios não foram implementados.
+
+## Roadmap
+
+| Etapa | Entrega verificável |
+| --- | --- |
+| 0 | Documentação, inventário funcional do Chrome e auditoria de licenças |
+| 1 | Protótipos comparáveis de UI, renderização, JavaScript e backends gráficos |
+| 2 | Contratos de IPC, modelo de ameaças, isolamento e arquitetura multiprocessos |
+| 3 | Workspace Rust, interface nativa, abas e navegação local de teste |
+| 4 | Integração HTML/CSS/DOM/JS, rede e armazenamento com testes de conformidade |
+| 5 | Sandbox e controles mínimos validados antes de navegação em sites externos |
+| 6 | Bloqueio nativo, privacidade, downloads, histórico, favoritos e sessões |
+| 7 | Migração autorizada e cofre, após revisão de segurança específica |
+| 8 | Extensões, multimídia, PDF, DevTools e acessibilidade |
+| 9 | Nimbo Adaptive, testes de concorrência, consumo e recuperação |
+| 10 | Implementação em massa de lacunas de conformidade e regressões |
+| 11 | Correções em massa, refinamento visual e otimização comprovada |
+| 12 | Auditoria independente, atualização assinada e alpha público condicionado aos gates |
+| 13 | Beta, estabilidade, manutenção de segurança e distribuição estável |
+| 14 | Expansão multiplataforma |
+
+Cada etapa deverá ter critérios de aceite, testes automatizados, registro de decisões arquiteturais e evidências reproduzíveis. Nenhuma release deve ser promovida apenas por concluir uma lista de tarefas.
+
+## Instalação e compilação
+
+**Não existe `Nimbo.exe` neste momento.** Não há comando de compilação funcional até a criação do Cargo Workspace e dos componentes necessários. Futuras releases deverão incluir instruções verificadas, requisitos, checksums, assinatura quando disponível e notas de limitações. Não baixe executáveis de terceiros que se apresentem como versões oficiais do projeto.
+
+## Contribuições
+
+As contribuições deverão ser organizadas por issues com escopo, dependências, critérios de aceite e testes. Pull requests devem explicar mudanças, riscos de privacidade, impacto de desempenho e compatibilidade. Decisões importantes devem ser documentadas por ADRs; mudanças de segurança e dependências nativas exigem revisão adicional. Não inclua credenciais, perfis reais, logs privados ou dados pessoais em issues, testes e commits. O fluxo definitivo de branches, CI e divulgação de vulnerabilidades será definido antes da distribuição pública.
+
+## Licença e independência
+
+O objetivo é distribuir o projeto gratuitamente e em código aberto. **Licença proposta: MIT OR Apache-2.0 para o código próprio**, sujeita à confirmação do mantenedor e à inclusão dos textos de licença. Até essa inclusão, este README não concede uma licença de software. Dependências e ativos mantêm suas licenças respectivas; componentes copyleft e incompatibilidades devem ser analisados antes de redistribuição.
+
+Nimbo é um projeto independente, sem afiliação, patrocínio ou endosso da Google. Chrome e Chromium são referências técnicas e de experiência, não a identidade do Nimbo. A disponibilidade do nome Nimbo e de eventuais marcas deve ser verificada antes do lançamento comercial ou da distribuição ampla.
+
+---
+
+**Nimbo — Seu navegador. Seus recursos. Seus dados.**
