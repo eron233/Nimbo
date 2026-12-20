@@ -196,7 +196,8 @@ Os nomes são hipóteses de engenharia, não dependências aprovadas. Para cada 
 - [ ] Inventariar superfícies visuais e casos de uso em instalação de referência.
 - [ ] Auditar licenças e dependências transitivas; registrar evidências.
 - [ ] Identificar gargalos mediante benchmarks reproduzíveis, não por suposição.
-- [ ] Revisar lacunas e fechar matriz de rastreabilidade.
+- [x] Consolidar a matriz C01–C50 de evidências e lacunas do Nimbo na revisão auditada (seção 30).
+- [ ] Revisar a matriz final contra o grafo Chromium completo, as licenças e as provas da instalação de referência.
 
 **Conclusão parcial:** primeira decomposição entregue; etapa 1 continua aberta. Ainda não houve checkout integral, análise automatizada do código, build, teste nem implementação do navegador. As fases seguintes dependem dessas evidências.
 
@@ -1510,3 +1511,69 @@ A correção de ambiente permitiu executar o AppContainer. A falha migrou do lan
 A prova agora distingue conexão bem-sucedida (falha), negação explícita de permissão (sucesso), timeout, conexão recusada e erro inesperado (inconclusivos, falha da CI). A classificação usa os códigos Winsock 10013, 10060 e 10061 e os tipos correspondentes de io::Error. Referência: https://learn.microsoft.com/pt-br/windows/win32/winsock/windows-sockets-error-codes-2. Não se aceita timeout como prova de autorização negada. O listener local fica ativo; o pai estabelece e drena uma conexão de controle antes do lançamento, verifica ausência de conexão enfileirada após o filho e estabelece um segundo controle positivo. A etapa informa separadamente a evidência de token/arquivo e rede. Não adiciona capabilities, regras de firewall ou exceções de loopback.
 
 Um teste unitário Windows adicional verifica os cinco resultados da classificação. [Commit final](https://github.com/eron233/Nimbo/commit/68a271bc921ae6c07cb571f616570956267e6d9b), [CI](https://github.com/eron233/Nimbo/actions/runs/50690131948). Resultado ainda não confirmado. Total anterior: 117 casos distintos aprovados no Windows e 114 no Linux; novo teste de classificação ainda não contabilizado. A integração com o worker real continua bloqueada até a prova de rede passar. Nenhuma nova dependência ou liberação de navegação.
+
+
+## 30. Matriz de rastreabilidade da Lista 1 — C01 a C50
+
+**Base auditada:** [Nimbo `c46f87d`](https://github.com/eron233/Nimbo/tree/c46f87d7cee2d50bde4ba6fa274fa08bd2413d21). A coluna Nimbo aponta para a implementação atual, não para os nomes de crates planejados da seção 2. **Laboratório** = fixture/recorte offline; **Parcial** = parte do contrato presente, sem paridade; **Pendente** = capacidade não comprovada; **Excluído** = decisão de produto. Validamos que os 50 IDs correspondem à seção 2 e que todos os caminhos do código existem nessa revisão.
+
+| ID | Situação | Evidência Nimbo | Limite / lacuna |
+|---|---|---|---|
+| C01 | Parcial | [`lib.rs`](../../crates/nimbo-core/src/lib.rs), [`bin/nimbo-desktop.rs`](../../crates/nimbo-core/src/bin/nimbo-desktop.rs) | Sessão e janela Win32 local; falta ciclo de vida completo. |
+| C02 | Parcial | [`lib.rs`](../../crates/nimbo-core/src/lib.rs) | Navegação pendente e histórico em memória; faltam páginas reais e coordenação de frames. |
+| C03 | Laboratório | [`worker.rs`](../../crates/nimbo-core/src/worker.rs), [`bin/nimbo-js-worker.rs`](../../experiments/js/src/bin/nimbo-js-worker.rs) | Processo para ações fixas; não é um renderizador por site. |
+| C04 | Parcial | [`desktop.rs`](../../crates/nimbo-core/src/desktop.rs), [`bin/nimbo-desktop.rs`](../../crates/nimbo-core/src/bin/nimbo-desktop.rs) | Controles Win32; faltam omnibox interativa, menus e paridade. |
+| C05 | Laboratório | [`dom.rs`](../../crates/nimbo-core/src/dom.rs), [`style.rs`](../../crates/nimbo-core/src/style.rs), [`layout.rs`](../../crates/nimbo-core/src/layout.rs), [`raster.rs`](../../crates/nimbo-core/src/raster.rs) | HTML/CSS/DOM sintéticos e limitados, sem conformidade web. |
+| C06 | Laboratório | [`font.rs`](../../crates/nimbo-core/src/font.rs), [`raster.rs`](../../crates/nimbo-core/src/raster.rs) | Glifos bitmap e quebra de linhas, sem fontes/shaping completos. |
+| C07 | Laboratório | [`lib.rs`](../../experiments/js/src/lib.rs), [`bridge.rs`](../../experiments/js/src/bridge.rs) | Boa com ações e fixtures fixas; sem páginas, DOM web ou isolamento validado. |
+| C08 | Pendente | — | Sem runtime Wasm identificado. |
+| C09 | Laboratório | [`layout.rs`](../../crates/nimbo-core/src/layout.rs), [`raster.rs`](../../crates/nimbo-core/src/raster.rs), [`bin/nimbo-desktop.rs`](../../crates/nimbo-core/src/bin/nimbo-desktop.rs) | Desenho e apresentação por CPU; sem composição GPU ou superfícies independentes. |
+| C10 | Laboratório | [`raster.rs`](../../crates/nimbo-core/src/raster.rs), [`font.rs`](../../crates/nimbo-core/src/font.rs) | Recorte, mistura e glifos; sem vetores, imagens ou fontes completas. |
+| C11 | Pendente | — | HTTP, DNS, transporte seguro, cookies e proxy planejados. |
+| C12 | Pendente | [`lib.rs`](../../crates/nimbo-core/src/lib.rs) | Alvos internos e fixtures não são parsing/normalização WHATWG URL. |
+| C13 | Laboratório | [`worker.rs`](../../crates/nimbo-core/src/worker.rs), [`bin/nimbo-js-worker.rs`](../../experiments/js/src/bin/nimbo-js-worker.rs) | Lote tipado e resposta NJS1; não é um canal geral do renderizador. |
+| C14 | Parcial, bloqueado | [`windows_limits.rs`](../../experiments/js/src/windows_limits.rs), [`bin/nimbo-sandbox-probe.rs`](../../experiments/js/src/bin/nimbo-sandbox-probe.rs) | Limites de recursos e prova AppContainer separada; rede não aprovada e worker real não integrado. |
+| C15 | Pendente | [`lib.rs`](../../crates/nimbo-core/src/lib.rs) | Sessão em memória não demonstra fronteiras por origem ou armazenamento particionado. |
+| C16 | Pendente | — | Sem decisão, persistência ou revogação de permissão por site. |
+| C17 | Pendente | — | Sem aplicação de política de conteúdo por site. |
+| C18 | Parcial | [`lib.rs`](../../crates/nimbo-core/src/lib.rs) | Instâncias de sessão em memória independentes; não são perfis persistentes. |
+| C19 | Pendente | — | Sem esquema, migração ou armazenamento de preferências. |
+| C20 | Parcial | [`lib.rs`](../../crates/nimbo-core/src/lib.rs) | Histórico por aba; faltam busca, exclusão e persistência por perfil. |
+| C21 | Pendente | — | Sem modelo, armazenamento ou interface de favoritos. |
+| C22 | Parcial | [`lib.rs`](../../crates/nimbo-core/src/lib.rs), [`desktop.rs`](../../crates/nimbo-core/src/desktop.rs) | Abas vivas em memória; sem reabrir sessão após falha/reinício. |
+| C23 | Pendente | [`lib.rs`](../../crates/nimbo-core/src/lib.rs) | Indicador de transferência impede descarte; não gerencia download. |
+| C24 | Pendente | — | Cofre não implementado; importação somente por interfaces autorizadas. |
+| C25 | Pendente | [`lib.rs`](../../crates/nimbo-core/src/lib.rs) | Indicador de formulário não salvo não implementa autofill. |
+| C26 | Pendente | — | Sem importador ou prova em perfil sintético. |
+| C27 | Pendente | — | Sincronização optativa proposta; sem integração com Chrome Sync. |
+| C28 | Pendente | — | Sem manifesto, permissões ou ciclo de vida de extensão comprovados. |
+| C29 | Pendente | [`desktop.rs`](../../crates/nimbo-core/src/desktop.rs) | Controles e fixtures locais não demonstram roteamento de páginas internas. |
+| C30 | Pendente | — | Sem pipeline de mídia nem controle de dispositivos. |
+| C31 | Pendente | — | Sem chamada WebRTC ou provas de dispositivos. |
+| C32 | Pendente | — | Sem parsing ou visualização de PDF; laboratório limitado a HTML. |
+| C33 | Pendente | — | Sem renderização de impressão, prévia ou saída para o sistema. |
+| C34 | Pendente | [`bin/nimbo-desktop.rs`](../../crates/nimbo-core/src/bin/nimbo-desktop.rs) | Controles nativos não comprovam árvore acessível ou uso de leitor de tela. |
+| C35 | Pendente | — | Sem inspetor, protocolo ou frontend DevTools. |
+| C36 | Parcial | [`lib.rs`](../../crates/nimbo-core/src/lib.rs) | Critérios de elegibilidade para descarte; sem orçamento adaptativo, descarte real ou medição. |
+| C37 | Pendente | — | Sem veredito de reputação para página/download. |
+| C38 | Pendente | — | Sem atualização, pacotes e reversão validados. |
+| C39 | Excluído / planejado | [`worker.rs`](../../crates/nimbo-core/src/worker.rs) | Telemetria comportamental excluída; erros locais não comprovam inventário de egressos. |
+| C40 | Excluído | — | Sem equivalente intencional de métricas ligadas à navegação. |
+| C41 | Excluído / pendente | — | Publicidade, perfil e atribuição excluídos; bloqueador nativo ainda pendente. |
+| C42 | Pendente | [`lib.rs`](../../crates/nimbo-core/src/lib.rs) | Sem conta obrigatória por desenho; não demonstra perfil persistente nem login web. |
+| C43 | Parcial | [`Cargo.toml`](../../Cargo.toml), [`.github/workflows/rust-lab.yml`](../../.github/workflows/rust-lab.yml), [`.github/workflows/js-lab.yml`](../../.github/workflows/js-lab.yml) | Workspaces separados e automação de laboratório; não é build de distribuição. |
+| C44 | Parcial | [`Cargo.lock`](../../Cargo.lock), [`experiments/js/Cargo.lock`](../../experiments/js/Cargo.lock) | Resolução fixada nos dois workspaces; sem inventário e auditoria completos de distribuição. |
+| C45 | Parcial | [`.github/workflows/rust-lab.yml`](../../.github/workflows/rust-lab.yml), [`.github/workflows/js-lab.yml`](../../.github/workflows/js-lab.yml), [`experiments/js/tests/worker_process.rs`](../../experiments/js/tests/worker_process.rs) | Fixtures e regressões de laboratório; sem WPT/Test262 representativos. |
+| C46 | Pendente | [`bin/nimbo-desktop.rs`](../../crates/nimbo-core/src/bin/nimbo-desktop.rs) | Controles Win32 não dão acesso a sensores, WebUSB ou dispositivos. |
+| C47 | Parcial | [`desktop.rs`](../../crates/nimbo-core/src/desktop.rs), [`bin/nimbo-desktop.rs`](../../crates/nimbo-core/src/bin/nimbo-desktop.rs) | Barra de endereço somente leitura no laboratório; sem entrada, pesquisa ou sugestões. |
+| C48 | Pendente | — | Sem política administrativa persistente, esquema ou precedência. |
+| C49 | Pendente | — | Tradução a pedido ainda sem integração. |
+| C50 | Parcial | [`worker.rs`](../../crates/nimbo-core/src/worker.rs) | Trata saída, protocolo e prazo do filho; não restaura sessão nem tem relator de falhas. |
+
+**Validação reproduzida.** Em Linux x86-64, no SHA auditado, Rust 1.98.1: `cargo test --workspace --locked` (85 testes) e `cargo test --manifest-path experiments/js/Cargo.toml --locked` (21 unitários JS + 8 integrações de processo). Foram 114 casos, zero falhas. `cargo run --locked -p nimbo-core --bin nimbo-lab` abriu a demonstração de console offline e mostrou duas abas, navegação de histórico e exclusão de descarte para aba com áudio. Não foi repetido o smoke gráfico Windows.
+
+**Proveniência do Windows.** A [CI do laboratório JS](https://github.com/eron233/Nimbo/actions/runs/50690131948) é de `68a271b`; a diferença até a base auditada é só documental. O job Linux passou. No Windows, a etapa de fixtures passou, mas a etapa obrigatória AppContainer terminou em falha; não inferir a classificação TCP nem estender as provas anteriores de arquivo/token ao worker real. G06 segue aberto.
+
+**Dependências e checkout.** No laboratório JS, `cargo metadata --locked --offline --filter-platform` após a resolução congelada por plataforma identificou 133 pacotes no grafo Windows x64 (131 de registro; 16 com script de build) e 134 no Linux x86-64 (132 de registro; 17 com script de build), incluindo as duas crates locais. Em ambos, nenhum pacote declarou `links`. Isso não prova que não há código nativo nem lista o que será distribuído; a auditoria de licenças continua aberta. A API da árvore recursiva Chromium do SHA fixado retornou 57.308 entradas e `truncated=true`; não é checkout nem inventário integral. O próximo passo é obter a árvore sem truncamento e separar alvos reais de build, runtime e teste.
+
+**Fechamento:** matriz de trabalho consolidada; Lista 1 ainda aberta. Faltam o checkout/grafo resolvido, a auditoria transitiva e a instalação de referência com provas visuais e medições. Nada foi publicado como navegador ou promovido a `main`.
