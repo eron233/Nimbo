@@ -63,7 +63,7 @@ O Nimbo pretende otimizar a experiência completa do computador, não somente a 
 | Fonte bitmap experimental | [Glifos 5x7](crates/nimbo-core/src/font.rs), escala e quebra de linhas; sem tipografia Unicode completa |
 | JavaScript experimental | [Boa 0.22.0 em laboratório separado](experiments/js), 21 testes JS e oito integrações de processo aprovados em Windows/Linux; [CI dos limites Windows aprovada](https://github.com/eron233/Nimbo/actions/runs/50640816422). Lockfile versionado. |
 | Motor web completo | Em avaliação arquitetural |
-| Sandbox e isolamento | Supervisor e worker JavaScript separados em laboratório; Job Object Windows validado; [prova separada de AppContainer em validação](https://github.com/eron233/Nimbo/actions/runs/50685103397). Sandbox do worker real ainda pendente, pré-requisito para navegação pública |
+| Sandbox e isolamento | Supervisor e worker JavaScript separados em laboratório; Job Object Windows validado; prova AppContainer anterior falhou no lançamento (erro 203); [correção em validação](https://github.com/eron233/Nimbo/actions/runs/50689172977). Sandbox do worker real ainda pendente, pré-requisito para navegação pública |
 | Bloqueio de anúncios | Planejado |
 | Migração e sincronização | Planejadas |
 | Extensões e DevTools | Planejadas |
