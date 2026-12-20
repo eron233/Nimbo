@@ -56,5 +56,36 @@ class LabCrateAudit(unittest.TestCase):
                 audit(lock, [root])
 
 
+    def test_similar_prefix_is_not_a_notice(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            lock, _ = self.make(root, {
+                "Cargo.toml": b'[package]\nlicense = "MIT"\n',
+                "LICENSED-FEATURES.txt": b"synthetic",
+                "LICENSE_CHECK.rs": b"synthetic",
+            })
+            self.assertFalse(audit(lock, [root])[0].notice)
+
+    def test_declared_notice_file_with_arbitrary_name_exists(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            lock, _ = self.make(root, {
+                "Cargo.toml": b'[package]\nlicense-file = "legal/terms.txt"\n',
+                "legal/terms.txt": b"synthetic",
+            })
+            self.assertTrue(audit(lock, [root])[0].notice)
+
+    def test_missing_or_invalid_declared_notice_is_rejected(self):
+        for name in ("legal/terms.txt", "../LICENSE", "/LICENSE"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                lock, _ = self.make(root, {
+                    "Cargo.toml": f'[package]\nlicense-file = "{name}"\n'.encode(),
+                    "LICENSE-MIT": b"an unrelated synthetic notice",
+                })
+                with self.assertRaisesRegex(ValueError, "license-file"):
+                    audit(lock, [root])
+
+
 if __name__ == "__main__":
     unittest.main()

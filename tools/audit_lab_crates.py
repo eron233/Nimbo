@@ -3,13 +3,16 @@ import argparse
 from collections import Counter
 from dataclasses import dataclass
 import hashlib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import tarfile
 import tomllib
 
 _CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
-_NOTICE = ("LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE", "UNLICENSE")
+_NOTICE = re.compile(
+    r"(LICENSE|LICENCE|COPYING|COPYRIGHT|NOTICE|UNLICENSE)(?:[-_][A-Za-z0-9+-]+)*(?:\.(?:txt|md|rst|mit|apache|bsd|unicode))?",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -49,10 +52,20 @@ def audit(lock: Path, dirs: list[Path]) -> list[Evidence]:
             license_file = declaration.get("license-file")
             if not expression and not license_file:
                 raise ValueError(f"sem declaração de licença: {package}")
-            notice = any(
-                member.isfile()
-                and Path(member.name).name.upper().startswith(_NOTICE)
-                for member in tar
+            members = [
+                member for member in tar
+                if member.isfile() and member.name.startswith(f"{package}/")
+            ]
+            if license_file:
+                relative = PurePosixPath(license_file)
+                if relative.is_absolute() or not relative.parts or ".." in relative.parts or "\\" in license_file:
+                    raise ValueError(f"license-file não é caminho relativo válido: {package}")
+                expected = f"{package}/{relative}"
+                if not any(member.name == expected for member in members):
+                    raise ValueError(f"license-file ausente no pacote: {package}")
+            notice = bool(license_file) or any(
+                _NOTICE.fullmatch(PurePosixPath(member.name).name)
+                for member in members
             )
         rows.append(Evidence(package, expression or f"license-file: {license_file}", notice))
     if not rows:
