@@ -139,6 +139,15 @@ mod windows {
             assert_eq!(decoded,"LOCALAPPDATA=synthetic\0SystemDrive=synthetic\0SystemRoot=synthetic\0USERPROFILE=synthetic\0\0");
         }
         #[test]
+        fn network_outcomes_distinguish_denial_from_timeout_and_success() {
+            assert_eq!(network_result(Ok(())),15);
+            assert_eq!(network_result::<()>(Err(io::Error::from_raw_os_error(10013))),0);
+            assert_eq!(network_result::<()>(Err(io::Error::from_raw_os_error(10060))),16);
+            assert_eq!(network_result::<()>(Err(io::Error::from_raw_os_error(10061))),17);
+            assert_eq!(network_result::<()>(Err(io::Error::other("unexpected"))),18);
+        }
+
+        #[test]
         fn missing_and_empty_required_keys_fail_closed() {
             assert!(environment_block(|key|if key=="LOCALAPPDATA"{None}else{Some("synthetic".into())}).is_err());
             assert!(environment_block(|_|Some(OsString::new())).is_err());
@@ -179,13 +188,23 @@ mod windows {
 
     fn denied<T>(r:io::Result<T>)->bool { matches!(r,Err(e) if e.kind()==io::ErrorKind::PermissionDenied) }
 
+    // A timeout or connection refusal is not proof of access denial.
+    fn network_result<T>(result:io::Result<T>)->u8 {
+        match result {
+            Ok(_) => 15,
+            Err(e) if e.raw_os_error()==Some(10013) || e.kind()==io::ErrorKind::PermissionDenied => 0,
+            Err(e) if e.raw_os_error()==Some(10060) || e.kind()==io::ErrorKind::TimedOut => 16,
+            Err(e) if e.raw_os_error()==Some(10061) || e.kind()==io::ErrorKind::ConnectionRefused => 17,
+            Err(_) => 18,
+        }
+    }
+
     fn child(private:&Path,address:SocketAddr)->u8 {
         if !matches!(is_appcontainer(),Ok(true)){return 11;}
         if !denied(fs::read(private)){return 12;}
         if !denied(fs::OpenOptions::new().write(true).open(private)){return 13;}
         if !address.ip().is_loopback(){return 14;}
-        if !denied(TcpStream::connect_timeout(&address,Duration::from_secs(2))){return 15;}
-        0
+        network_result(TcpStream::connect_timeout(&address,Duration::from_secs(2)))
     }
 
     fn parent()->Result<(),String> {
@@ -204,7 +223,9 @@ mod windows {
         assert_eq!(fs::read(&private).map_err(|e|e.to_string())?,b"synthetic sentinel");
         let listener=TcpListener::bind("127.0.0.1:0").map_err(|e|e.to_string())?;
         let address=listener.local_addr().map_err(|e|e.to_string())?;
-        let _control=TcpStream::connect_timeout(&address,Duration::from_secs(2)).map_err(|e|e.to_string())?;
+        let control=TcpStream::connect_timeout(&address,Duration::from_secs(2)).map_err(|e|e.to_string())?;
+        let (accepted,_)=listener.accept().map_err(|e|e.to_string())?;
+        drop((control,accepted));
         let profile=Profile::new(&name)?;
         let sid=profile.sid_string()?;
         let icacls=PathBuf::from(std::env::var_os("SystemRoot").ok_or("SystemRoot missing")?).join("System32").join("icacls.exe");
@@ -213,8 +234,28 @@ mod windows {
         let result=Command::new(icacls).arg(&public).arg("/grant:r").arg(format!("*{sid}:(OI)(CI)(RX)")).arg("/T").output().map_err(|e|e.to_string())?;
         if !result.status.success(){return Err("Temporary executable ACL failed".into());}
         let code=launch(&profile,&exe,&private,address,&public)?;
-        if code!=0{return Err(format!("AppContainer child failed check {code}"));}
-        println!("Nimbo AppContainer: token, private file read/write denial and local TCP denial passed");
+        // The listener remains alive, with the initial control connection drained.
+        // A queued child connection is an explicit failure even if the child reports denial.
+        listener.set_nonblocking(true).map_err(|e|e.to_string())?;
+        match listener.accept() {
+            Ok(_) => return Err("AppContainer TCP failure: listener received a child connection".into()),
+            Err(e) if e.kind()==io::ErrorKind::WouldBlock => {},
+            Err(e) => return Err(format!("Listener observation failed: {e}")),
+        }
+        let control=TcpStream::connect_timeout(&address,Duration::from_secs(2)).map_err(|e|e.to_string())?;
+        let (accepted,_)=listener.accept().map_err(|e|e.to_string())?;
+        drop((control,accepted));
+        if matches!(code,0|15..=18) {
+            println!("Nimbo AppContainer: token and private file read/write denial passed");
+        }
+        match code {
+            0 => println!("Nimbo AppContainer: local TCP permission denial passed"),
+            15 => return Err("AppContainer TCP failure: child connected".into()),
+            16 => return Err("AppContainer TCP inconclusive: connection timed out; listener controls passed".into()),
+            17 => return Err("AppContainer TCP inconclusive: connection refused; listener controls passed".into()),
+            18 => return Err("AppContainer TCP inconclusive: unexpected socket error".into()),
+            _ => return Err(format!("AppContainer child failed check {code}")),
+        }
         Ok(())
     }
 
