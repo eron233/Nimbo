@@ -1,0 +1,303 @@
+//! Restricted markup parser for embedded laboratory fixtures, NOT an HTML5 parser.
+//! Never use for arbitrary web pages, sanitization, or security decisions.
+use crate::Page;
+
+pub const MAX_SOURCE: usize = 64 * 1024;
+pub const MAX_NODES: usize = 4096;
+pub const MAX_DEPTH: usize = 64;
+pub const MAX_ATTRIBUTES: usize = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NodeId(usize);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Kind {
+    Document,
+    Element { tag: String, attributes: Vec<(String, String)> },
+    Text(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Node {
+    pub kind: Kind,
+    pub parent: Option<NodeId>,
+    pub children: Vec<NodeId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Document {
+    nodes: Vec<Node>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParseError {
+    SourceLimit,
+    NodeLimit,
+    DepthLimit,
+    AttributeLimit,
+    Syntax,
+    UnsupportedTag,
+    UnsupportedAttribute,
+    DuplicateAttribute,
+    InvalidEntity,
+    MismatchedTag,
+    UnclosedTag,
+}
+
+impl Document {
+    fn new() -> Self {
+        Self { nodes: vec![Node { kind: Kind::Document, parent: None, children: Vec::new() }] }
+    }
+
+    pub fn root(&self) -> NodeId { NodeId(0) }
+    pub fn node(&self, id: NodeId) -> Option<&Node> { self.nodes.get(id.0) }
+    pub fn len(&self) -> usize { self.nodes.len() }
+    pub fn is_empty(&self) -> bool { self.nodes.len() == 1 }
+
+    fn append(&mut self, parent: NodeId, kind: Kind) -> Result<NodeId, ParseError> {
+        if self.nodes.len() >= MAX_NODES { return Err(ParseError::NodeLimit); }
+        let id = NodeId(self.nodes.len());
+        self.nodes.push(Node { kind, parent: Some(parent), children: Vec::new() });
+        self.nodes[parent.0].children.push(id);
+        Ok(id)
+    }
+
+    /// A plain-text projection for the native lab, not HTML innerText.
+    pub fn display_text(&self) -> String {
+        fn visit(doc: &Document, id: NodeId, text: &mut String) {
+            let node = &doc.nodes[id.0];
+            match &node.kind {
+                Kind::Text(s) => text.push_str(s),
+                Kind::Element { tag, .. } if tag == "br" => text.push('\n'),
+                _ => {
+                    for &child in &node.children { visit(doc, child, text); }
+                    if let Kind::Element { tag, .. } = &node.kind {
+                        if matches!(tag.as_str(), "h1" | "h2" | "p" | "div" | "li") && !text.ends_with('\n') {
+                            text.push('\n');
+                        }
+                    }
+                }
+            }
+        }
+        let mut text = String::new();
+        visit(self, self.root(), &mut text);
+        text.trim_end_matches('\n').replace('\n', "\r\n")
+    }
+
+    pub fn block_count(&self) -> usize {
+        self.nodes.iter().filter(|node| matches!(&node.kind,
+            Kind::Element { tag, .. } if matches!(tag.as_str(), "h1" | "h2" | "p" | "li")
+        )).count()
+    }
+}
+
+fn allowed_tag(tag: &str) -> bool {
+    matches!(tag, "html" | "body" | "main" | "section" | "div" | "h1" | "h2" |
+        "p" | "span" | "strong" | "em" | "ul" | "ol" | "li" | "br")
+}
+
+fn decode(text: &str) -> Result<String, ParseError> {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(index) = rest.find('&') {
+        out.push_str(&rest[..index]);
+        rest = &rest[index + 1..];
+        let end = rest.find(';').ok_or(ParseError::InvalidEntity)?;
+        let value = match &rest[..end] {
+            "amp" => '&', "lt" => '<', "gt" => '>', "quot" => '"', "apos" => '\'',
+            _ => return Err(ParseError::InvalidEntity),
+        };
+        out.push(value);
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+struct Cursor<'a> { source: &'a str, pos: usize }
+impl<'a> Cursor<'a> {
+    fn rest(&self) -> &'a str { &self.source[self.pos..] }
+    fn byte(&self) -> Option<u8> { self.source.as_bytes().get(self.pos).copied() }
+    fn eat(&mut self, byte: u8) -> bool {
+        if self.byte() == Some(byte) { self.pos += 1; true } else { false }
+    }
+    fn space(&mut self) {
+        while self.byte().is_some_and(|b| b.is_ascii_whitespace()) { self.pos += 1; }
+    }
+    fn name(&mut self) -> Result<String, ParseError> {
+        let start = self.pos;
+        if !self.byte().is_some_and(|b| b.is_ascii_alphabetic()) { return Err(ParseError::Syntax); }
+        while self.byte().is_some_and(|b| b.is_ascii_alphanumeric() || b == b'-') { self.pos += 1; }
+        Ok(self.source[start..self.pos].to_ascii_lowercase())
+    }
+    fn quoted(&mut self) -> Result<String, ParseError> {
+        let quote = self.byte().filter(|b| *b == b'\'' || *b == b'"').ok_or(ParseError::Syntax)?;
+        self.pos += 1;
+        let end = self.rest().find(char::from(quote)).ok_or(ParseError::Syntax)?;
+        let value = decode(&self.rest()[..end])?;
+        self.pos += end + 1;
+        Ok(value)
+    }
+}
+
+/// Parses a deliberately narrow, balanced subset with quoted id/class/title attributes.
+/// No script, style, URL attributes, event handlers, external resources or error recovery.
+pub fn parse(source: &str) -> Result<Document, ParseError> {
+    if source.len() > MAX_SOURCE { return Err(ParseError::SourceLimit); }
+    if source.contains('\0') { return Err(ParseError::Syntax); }
+    let mut c = Cursor { source, pos: 0 };
+    let mut doc = Document::new();
+    let mut stack = vec![doc.root()];
+    while !c.rest().is_empty() {
+        let parent = *stack.last().ok_or(ParseError::Syntax)?;
+        if !c.eat(b'<') {
+            let end = c.rest().find('<').unwrap_or(c.rest().len());
+            let text = decode(&c.rest()[..end])?;
+            c.pos += end;
+            if !text.trim().is_empty() { doc.append(parent, Kind::Text(text))?; }
+            continue;
+        }
+        if c.rest().starts_with("!--") {
+            let end = c.rest()[3..].find("-->").ok_or(ParseError::Syntax)?;
+            c.pos += 3 + end + 3;
+            continue;
+        }
+        if c.eat(b'/') {
+            let tag = c.name()?;
+            c.space();
+            if !c.eat(b'>') { return Err(ParseError::Syntax); }
+            if !matches!(&doc.nodes[parent.0].kind, Kind::Element { tag: current, .. } if current == &tag) {
+                return Err(ParseError::MismatchedTag);
+            }
+            stack.pop();
+            continue;
+        }
+        let tag = c.name()?;
+        if !allowed_tag(&tag) { return Err(ParseError::UnsupportedTag); }
+        let mut attributes = Vec::<(String, String)>::new();
+        let self_closed;
+        loop {
+            let before = c.pos;
+            c.space();
+            if c.eat(b'>') { self_closed = false; break; }
+            if c.eat(b'/') {
+                if !c.eat(b'>') { return Err(ParseError::Syntax); }
+                self_closed = true; break;
+            }
+            if c.pos == before { return Err(ParseError::Syntax); }
+            if attributes.len() >= MAX_ATTRIBUTES { return Err(ParseError::AttributeLimit); }
+            let name = c.name()?;
+            if !matches!(name.as_str(), "id" | "class" | "title") { return Err(ParseError::UnsupportedAttribute); }
+            if attributes.iter().any(|(n, _)| n == &name) { return Err(ParseError::DuplicateAttribute); }
+            c.space();
+            if !c.eat(b'=') { return Err(ParseError::Syntax); }
+            c.space();
+            let value = c.quoted()?;
+            attributes.push((name, value));
+        }
+        let leaf = tag == "br";
+        if self_closed && !leaf { return Err(ParseError::Syntax); }
+        if !leaf && stack.len() > MAX_DEPTH { return Err(ParseError::DepthLimit); }
+        let id = doc.append(parent, Kind::Element { tag, attributes })?;
+        if !leaf { stack.push(id); }
+    }
+    if stack.len() != 1 { return Err(ParseError::UnclosedTag); }
+    Ok(doc)
+}
+
+pub fn fixture_markup(page: &Page) -> &'static str {
+    match page {
+        Page::NewTab => "<main><h1>Welcome to Nimbo.</h1><p>This offline laboratory demonstrates native tabs and local navigation.</p><p>Choose Documents or About to explore a synthetic page.</p></main>",
+        Page::Fixture(name) if name == "documents" => "<main><h1>Documents</h1><p>Synthetic local page. No files or websites are opened.</p><p>Try Back, Forward, or opening another tab.</p></main>",
+        Page::Fixture(name) if name == "about" => "<main><h1>About Nimbo</h1><p>Independent Rust browser project.</p><p>Pre-alpha laboratory: no full web engine, network, ads or accounts.</p></main>",
+        _ => "<main><h1>Local fixture.</h1></main>",
+    }
+}
+
+pub fn fixture_document(page: &Page) -> Result<Document, ParseError> { parse(fixture_markup(page)) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_parent_child_tree_in_order() {
+        let d = parse("<main><p>Hello <strong>world</strong></p><p>Next</p></main>").unwrap();
+        let main = d.node(d.root()).unwrap().children[0];
+        let main_node = d.node(main).unwrap();
+        assert_eq!(main_node.parent, Some(d.root()));
+        assert_eq!(main_node.children.len(), 2);
+        let p = d.node(main_node.children[0]).unwrap();
+        assert_eq!(p.children.len(), 2);
+        assert_eq!(d.node(p.children[1]).unwrap().parent, Some(main_node.children[0]));
+        assert_eq!(d.display_text(), "Hello world\r\nNext");
+    }
+
+    #[test]
+    fn attributes_case_and_quoted_delimiters() {
+        let d = parse("<P ID='a' title=\"x > y\">ok</p>").unwrap();
+        let n = d.node(d.node(d.root()).unwrap().children[0]).unwrap();
+        assert_eq!(n.kind, Kind::Element { tag: "p".into(), attributes: vec![("id".into(), "a".into()), ("title".into(), "x > y".into())] });
+    }
+
+    #[test]
+    fn decodes_entities_and_unicode() {
+        assert_eq!(parse("<p>ação &amp; &lt; &gt; &quot; &apos;</p>").unwrap().display_text(), "ação & < > \" '");
+    }
+
+    #[test]
+    fn comments_and_void_breaks() {
+        let d = parse("<p>one<!-- ignore --> <br/>two<br>three</p>").unwrap();
+        assert_eq!(d.display_text(), "one\r\ntwo\r\nthree");
+    }
+
+    #[test]
+    fn rejects_incorrect_nesting_and_unclosed_elements() {
+        assert_eq!(parse("<p><strong>x</p></strong>"), Err(ParseError::MismatchedTag));
+        assert_eq!(parse("<p>x"), Err(ParseError::UnclosedTag));
+        assert_eq!(parse("</p>"), Err(ParseError::MismatchedTag));
+    }
+
+    #[test]
+    fn rejects_unsupported_markup() {
+        for source in ["<script>x</script>", "<img>", "<style>x</style>", "<iframe></iframe>"] {
+            assert_eq!(parse(source), Err(ParseError::UnsupportedTag));
+        }
+        assert_eq!(parse("<p onclick='x'>x</p>"), Err(ParseError::UnsupportedAttribute));
+        assert_eq!(parse("<p id='a' ID='b'>x</p>"), Err(ParseError::DuplicateAttribute));
+    }
+
+    #[test]
+    fn rejects_bad_syntax_and_entities() {
+        for source in ["<p id=x>x</p>", "<p id='x' class='y'x='z'>x</p>", "<p/>", "<!-- unfinished", "<p>\0</p>"] {
+            assert_eq!(parse(source), Err(ParseError::Syntax));
+        }
+        assert_eq!(parse("<p>&bogus;</p>"), Err(ParseError::InvalidEntity));
+    }
+
+    #[test]
+    fn source_depth_and_node_limits() {
+        assert_eq!(parse(&"x".repeat(MAX_SOURCE + 1)), Err(ParseError::SourceLimit));
+        let deep = "<div>".repeat(MAX_DEPTH + 1) + &"</div>".repeat(MAX_DEPTH + 1);
+        assert_eq!(parse(&deep), Err(ParseError::DepthLimit));
+        assert_eq!(parse(&"<br>".repeat(MAX_NODES)), Err(ParseError::NodeLimit));
+    }
+
+    #[test]
+    fn all_embedded_documents_parse() {
+        for page in [Page::NewTab, Page::Fixture("documents".into()), Page::Fixture("about".into()), Page::Fixture("unknown".into())] {
+            let d = fixture_document(&page).unwrap();
+            assert!(!d.is_empty());
+            assert!(!d.display_text().is_empty());
+            assert!(d.block_count() >= 1);
+        }
+    }
+
+    #[test]
+    fn empty_document_is_root_only() {
+        let d = parse(" \n<!-- empty -->").unwrap();
+        assert!(d.is_empty());
+        assert_eq!(d.len(), 1);
+        assert_eq!(d.display_text(), "");
+    }
+}
