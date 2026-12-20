@@ -109,6 +109,42 @@ mod windows {
         Ok(value!=0 && returned==4)
     }
 
+    // Explicit, sorted UTF-16 entries and a double NUL terminator.
+    // Never enumerate or forward arbitrary environment variables.
+    fn environment_block(mut lookup:impl FnMut(&str)->Option<OsString>)->Result<Vec<u16>,String> {
+        let mut block=Vec::new();
+        for key in ["LOCALAPPDATA","SystemDrive","SystemRoot","USERPROFILE"] {
+            let value=lookup(key).ok_or_else(||format!("Required environment key missing: {key}"))?;
+            if value.is_empty() || value.encode_wide().any(|c|c==0) {
+                return Err(format!("Invalid environment key: {key}"));
+            }
+            let mut entry=OsString::from(key);
+            entry.push("=");entry.push(value);
+            block.extend(wide(entry));
+        }
+        block.push(0);
+        Ok(block)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn environment_is_sorted_terminated_and_allowlisted() {
+            let mut requested=Vec::new();
+            let block=environment_block(|key|{requested.push(key.to_owned());Some(OsString::from("synthetic"))}).unwrap();
+            assert_eq!(requested,["LOCALAPPDATA","SystemDrive","SystemRoot","USERPROFILE"]);
+            assert_eq!(&block[block.len()-2..],&[0,0]);
+            let decoded=String::from_utf16(&block).unwrap();
+            assert_eq!(decoded,"LOCALAPPDATA=synthetic\0SystemDrive=synthetic\0SystemRoot=synthetic\0USERPROFILE=synthetic\0\0");
+        }
+        #[test]
+        fn missing_and_empty_required_keys_fail_closed() {
+            assert!(environment_block(|key|if key=="LOCALAPPDATA"{None}else{Some("synthetic".into())}).is_err());
+            assert!(environment_block(|_|Some(OsString::new())).is_err());
+        }
+    }
+
     fn launch(profile:&Profile, exe:&Path, private:&Path, address:SocketAddr, cwd:&Path)->Result<u32,String> {
         let mut attrs=Attributes::new()?;
         let mut caps=Capabilities{sid:profile.sid,capabilities:ptr::null_mut(),count:0,reserved:0};
@@ -123,10 +159,9 @@ mod windows {
         let cwd=wide(cwd);
         let mut cmd=OsString::from("\""); cmd.push(exe); cmd.push("\" --child \""); cmd.push(private); cmd.push("\" "); cmd.push(address.to_string());
         let mut cmd=wide(cmd);
-        // Minimal environment; never pass CI secrets or a user profile environment.
-        let mut env=OsString::from("SystemRoot=");
-        env.push(std::env::var_os("SystemRoot").ok_or("SystemRoot missing")?);
-        let mut env=wide(env);env.push(0);
+        // Minimal allowlisted environment, not the inherited environment.
+        // Windows needs profile location to resolve AppContainer storage.
+        let mut env=environment_block(|key| std::env::var_os(key))?;
         let ok=unsafe { CreateProcessW(app.as_ptr(),cmd.as_mut_ptr(),ptr::null(),ptr::null(),0,
             EXTENDED_STARTUPINFO_PRESENT|CREATE_UNICODE_ENVIRONMENT|CREATE_NO_WINDOW,
             env.as_ptr().cast(),cwd.as_ptr(),&startup.startup,&mut info) };
