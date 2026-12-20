@@ -727,3 +727,224 @@ Dependências para implementação: (1) contratos de contexto/IPC e modelo de am
 - Próxima rodada: migração consentida, cofre de senhas, sincronização, mídia/PDF/impressão e acessibilidade; consolidar lacunas de paridade com Chrome.
 
 A investigação permanece no mesmo arquivo e respeita AGENTS.md. Nenhuma branch nova é necessária.
+
+## 12. Quinta rodada — migração, cofre, sincronização, mídia, PDF, impressão e acessibilidade
+
+**Estado:** inventário técnico parcial, na revisão upstream fixada na seção 9. Consultadas 14 listagens de diretórios e 14 arquivos upstream (8 READMEs, 2 headers e 4 manifestos GN), incluindo referências previamente conhecidas. Os caminhos e responsabilidades abaixo não representam implementações concluídas. O objetivo é oferecer a experiência cotidiana do Chrome sem serviços comerciais obrigatórios, mantendo o projeto independente.
+
+### 12.1. Nimbo Migration — mudar de navegador em uma operação
+
+Fontes verificadas: [components/user_data_importer/README.md](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/components/user_data_importer/README.md), [components/password_manager/README.md](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/components/password_manager/README.md), [components/autofill/README.md](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/components/autofill/README.md). Listagens confirmam components/user_data_importer/common, chrome/browser/ui/views/importer, components/password_manager/{core,content,services,ios} e components/autofill/{core,content,android,ios}. O Chromium separa componentes centrais de integração com o motor e a interface; o importador recebe dados de fontes externas. Isso não significa que suas APIs privadas ou dados protegidos estejam disponíveis a outros navegadores.
+
+Requisito de produto: um assistente de migração, uma seleção das categorias disponíveis, um consentimento explícito e um relatório final. Evitar pedir exportações individuais quando existir um mecanismo oficial integrado. A experiência deve apresentar antecipadamente o que não pode ser importado.
+
+| ID | Categoria | Destino | Limite ou condição |
+|---|---|---|---|
+| MIG01 | Favoritos e pastas | nimbo-storage | Formato documentado e hierarquia preservada |
+| MIG02 | Histórico | nimbo-storage | Fonte autorizada e formato suportado |
+| MIG03 | Abas e janelas | nimbo-tabs | URLs e metadados recuperáveis; não prometer estado JS |
+| MIG04 | Grupos e abas fixadas | nimbo-tabs | Importar quando houver formato suportado |
+| MIG05 | Preferências de aparência | nimbo-ui | Mapear equivalências; informar incompatibilidades |
+| MIG06 | Preferências de navegação | nimbo-core | Aplicar apenas campos conhecidos; segurança não pode ser reduzida silenciosamente |
+| MIG07 | Senhas | nimbo-vault | Importação por fluxo oficialmente suportado, autorizado e autenticado |
+| MIG08 | Preenchimento de formulários | nimbo-vault | Consentimento específico; minimizar dados sensíveis |
+| MIG09 | Extensões | nimbo-extensions | Reinstalar de fonte autorizada; revisar permissões |
+| MIG10 | Perfis locais | nimbo-storage | Identidade separada e destino explícito para cada perfil |
+| MIG11 | Contas de e-mail e serviços | fluxo assistido | Login normal e oficial; não copiar tokens nem prometer sessão persistente |
+| MIG12 | Sessões autenticadas | somente mecanismo oficial quando existir | Não acessar, extrair, decifrar ou transplantar cookies/tokens de outros navegadores |
+| MIG13 | Temas e preferências por site | nimbo-ui / privacy | Compatibilidade e consentimento; nenhuma permissão sensível herdada silenciosamente |
+| MIG14 | Reimportação e desfazer | nimbo-migration | Operação idempotente quando possível, relatório e reversão sem apagar dados anteriores |
+
+```mermaid
+flowchart TD
+  A[Assistente de primeira abertura] --> B[Escolher fonte e perfil]
+  B --> C[Apresentar categorias suportadas e limitações]
+  C --> D[Consentimento e autenticação quando exigida]
+  D --> E[Validar dados autorizados]
+  E --> F[Importar para destino selecionado]
+  F --> G[Verificar integridade e registrar resumo]
+  G --> H{Serviços exigem login?}
+  H -->|Sim| I[Abrir autenticação oficial solicitada]
+  H -->|Não| J[Concluir migração]
+  I --> J
+```
+
+Contrato proposto: prévia sem exibir segredos; progresso por categoria; cancelamento sem corromper destino; importação não destrutiva; deduplicação com regra documentada; relatório de itens importados, ignorados e incompatíveis; origem preservada; nenhum conteúdo sensível no relatório. Operações com dados pessoais exigem autorização do titular. Não contornar proteções do navegador de origem, do sistema operacional ou dos provedores de identidade. Arquivos de exportação sensíveis, quando indispensáveis e fornecidos pelo usuário, devem ser tratados com avisos e mínimo tempo de retenção.
+
+Critério central de usabilidade: uma pessoa com diversos perfis e e-mails deve conseguir importar os dados suportados sem configurar manualmente cada categoria. Autenticar novamente contas que exigem login é uma limitação legítima, não uma falha a ser resolvida por cópia de credenciais. Google Sync não é um requisito de integração não autorizada.
+
+### 12.2. Nimbo Vault — senhas e preenchimento sem coleta comercial
+
+Fontes: [components/password_manager/README.md](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/components/password_manager/README.md) descreve separação em core, integração com Content e UI de navegador; [components/autofill/README.md](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/components/autofill/README.md) descreve camadas de browser, renderer e abstrações de preenchimento. A implementação Nimbo será independente, com dados protegidos e uso voluntário.
+
+| ID | Funcionalidade proposta | Critério de aceite |
+|---|---|---|
+| VAU01 | Cofre por perfil | Segredos protegidos em repouso, acesso mediado pelo controlador |
+| VAU02 | Salvar credencial | Consentimento explícito, confirmação de origem |
+| VAU03 | Preencher credencial | Somente contexto autorizado; opção de não preencher |
+| VAU04 | Editar e remover | Alterações consistentes e reversão quando aplicável |
+| VAU05 | Gerar senha | Aleatoriedade criptográfica de biblioteca auditada |
+| VAU06 | Mostrar ou exportar | Ação explícita, reautenticação apropriada e aviso de risco |
+| VAU07 | Preenchimento de endereços e formulários | Seleção voluntária de campos; separação de credenciais |
+| VAU08 | Passkeys / WebAuthn | APIs oficiais do SO e padrões; sem exportar chaves privadas indiscriminadamente |
+| VAU09 | Sincronização opcional de segredos | Opt-in separado, criptografia ponta a ponta, recuperação revisada |
+| VAU10 | Auditoria de privacidade | Nenhuma senha, token ou valor de formulário em logs, telemetria ou fixtures reais |
+
+A interface não deve induzir preenchimento em páginas com origem incorreta. O motor de páginas não recebe acesso geral ao cofre. Não criar criptografia própria nem selecionar algoritmo apenas por desempenho; revisar bibliotecas, armazenamento de chaves e modelo de ameaças antes de implementar. Windows deverá utilizar mecanismos de proteção suportados pelo sistema quando necessários; isso é uma fronteira de plataforma, não uma dependência Chromium. Testes utilizarão apenas contas e credenciais sintéticas.
+
+### 12.3. Nimbo Sync — sincronização voluntária e independente
+
+Fonte: [components/sync/README.md](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/components/sync/README.md) descreve arquitetura em camadas, com serviço, configurações de tipos de dados, agendamento, engine, modelos e componentes criptográficos. A listagem confirma engine, model, service, protocol, nigori e invalidations. [components/sync_bookmarks/README.md](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/components/sync_bookmarks/README.md) remete à documentação geral. Não reutilizar identidades, tokens ou endpoints privados do Google.
+
+Proposta: o navegador é plenamente funcional offline, sem conta Nimbo. A sincronização, se habilitada, permitirá selecionar categorias e dispositivos. O transporte remoto não deve ser capaz de ler o conteúdo protegido; metadados inevitáveis, como tamanho e horário de comunicação, devem ser minimizados e documentados. Nenhum servidor é escolhido nesta fase.
+
+| ID | Capacidade | Requisito |
+|---|---|---|
+| SYNC01 | Configuração por categoria | Favoritos, preferências, abas, histórico e senhas optativos separadamente |
+| SYNC02 | Dispositivos | Pareamento autorizado, lista local de dispositivos e revogação |
+| SYNC03 | Confidencialidade | Criptografia ponta a ponta com bibliotecas revisadas |
+| SYNC04 | Mudanças locais | Fila persistente, sincronização após reconexão |
+| SYNC05 | Conflitos | Política determinística por tipo de dado; não sobrescrever silenciosamente segredos divergentes |
+| SYNC06 | Exclusão | Propagar intenção de exclusão conforme política; evitar ressurgimento indevido |
+| SYNC07 | Recuperação | Explicar consequências de perda de chaves; não prometer recuperação impossível |
+| SYNC08 | Desativação | Interromper envio, permitir gestão e exclusão de dados remotos |
+| SYNC09 | Orçamento | Backoff e limitação de tarefas, sem prejudicar CAD ou áudio |
+| SYNC10 | Privacidade | Proibir uso de dados ou metadados para publicidade ou perfil comercial |
+
+```mermaid
+flowchart LR
+  A[Dispositivo A autorizado] --> LA[Dados e fila locais]
+  LA --> E[Proteção ponta a ponta]
+  E --> T[Transporte opcional]
+  T --> S[Armazenamento remoto cifrado]
+  S --> T2[Transporte]
+  T2 --> D[Validação e abertura no dispositivo B]
+  D --> C[Resolução de conflitos]
+  C --> LB[Dados locais do dispositivo B]
+```
+
+Portão de segurança: definir modelo de ameaças, recuperação e revogação; revisão independente antes de sincronizar senhas reais; validação de integridade, conflitos, migrações de esquema e indisponibilidade do servidor. O Google pode continuar sendo um serviço web acessado normalmente pelo usuário, sem que o Nimbo precise reproduzir Chrome Sync.
+
+### 12.4. Nimbo Media — áudio e vídeo com orçamento de recursos
+
+Fontes: [media/README.md](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/media/README.md) separa captura, saída de áudio, decodificação, demux, formatos, GPU, serviços e CDM; [media/BUILD.gn](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/media/BUILD.gn) confirma o alvo media e alvos de testes de diversos subsistemas. Listagens confirmam media/filters (193 entradas), media/formats (10 entradas, incluindo mp4, webm, hls e webcodecs), e diretórios de áudio, vídeo, captura, webrtc, gpu, parsers e cdm.
+
+| ID | Capacidade | Destino proposto | Aceite |
+|---|---|---|---|
+| MED01 | Elementos HTML audio e video | nimbo-media / render | Play, pause, seek, volume, eventos e estados |
+| MED02 | Demux e leitura de containers | nimbo-media | MP4, WebM e outros conforme seleção auditada |
+| MED03 | Decodificação de áudio | nimbo-media | Matriz de codecs, qualidade e sincronismo |
+| MED04 | Decodificação de vídeo | nimbo-media | Matriz de codecs e resoluções reais |
+| MED05 | Saída de áudio | nimbo-platform | Dispositivo padrão, alteração de dispositivo e falhas |
+| MED06 | Aceleração de vídeo | nimbo-platform / graphics | Detectar capacidade efetiva; fallback sem travamentos |
+| MED07 | Legendas e trilhas | nimbo-media / accessibility | Seleção, exibição, sincronismo e contraste |
+| MED08 | Fullscreen e controles | nimbo-ui | Teclado, foco, saída previsível |
+| MED09 | Picture-in-picture | nimbo-ui | Janela separada, comportamento coerente |
+| MED10 | MSE e Web Audio | nimbo-media / script | Conformidade e limites de recursos |
+| MED11 | Captura de microfone e câmera | nimbo-platform / privacy | Permissões explícitas e indicadores |
+| MED12 | WebRTC | nimbo-media | Chamadas e conectividade conforme padrões |
+| MED13 | Media Session | nimbo-media / platform | Controles de mídia e estado de reprodução |
+| MED14 | EME e DRM | capacidade condicionada | Licenças, certificação e suporte oficial; sem contorno |
+| MED15 | Reprodução em segundo plano | nimbo-adaptive | Preservar música durante CAD; limitar apenas tarefas elegíveis |
+
+Candidatos de investigação, não aprovados: Symphonia para partes da demux/decodificação de áudio; rubato para reamostragem; cpal para áudio de plataforma; implementações Rust de WebRTC a avaliar. Cada codec necessita verificação individual de conformidade, licença, patentes, dependências e desempenho. Não pressupor que um container suportado implique todos os codecs suportados. O suporte a Widevine/DRM e codecs sujeitos a licença pode ser uma lacuna permanente ou condicional; não anunciar compatibilidade antes de verificá-la.
+
+```mermaid
+flowchart TD
+  S[Fonte de mídia autorizada] --> D[Demux e buffers limitados]
+  D --> A[Decodificação de áudio]
+  D --> V[Decodificação de vídeo]
+  A --> CLK[Relógio de mídia]
+  V --> CLK
+  CLK --> O[Saída de áudio]
+  CLK --> G[Superfície de vídeo]
+  AD[Adaptive] --> D
+  AD --> V
+  UI[Controles e acessibilidade] --> CLK
+```
+
+Testes de hardware: áudio contínuo durante pressão de CPU e RAM, latência e frames perdidos, sincronismo A/V, consumo de todos os processos e estabilidade em software. Intel HD 2000 não deve ser tratada como capaz de acelerar todos os codecs modernos; medir resoluções e formatos realmente utilizáveis. O navegador não deve anunciar uma capacidade não suportada nem tentar mascarar falhas pela redução silenciosa de qualidade.
+
+### 12.5. PDF, documentos e impressão
+
+Fontes: [pdf/README.md](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/pdf/README.md) distingue componentes PDF de baixo nível e integração superior e indica execução em processos isolados; [pdf/BUILD.gn](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/pdf/BUILD.gn) referencia PDFium, Skia, printing e componentes de acessibilidade. [printing/README.md](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/printing/README.md) descreve fronteira de impressão de baixo nível; [printing/BUILD.gn](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/printing/BUILD.gn) confirma alvos printing_base, settings, metafile e printing. As listagens também confirmam pdf/loader, pdf/pdfium, printing/backend, printing/sandbox e a interface de pré-visualização em chrome/browser/ui/webui/print_preview.
+
+| ID | Funcionalidade | Critério de aceitação |
+|---|---|---|
+| PDF01 | Abrir PDF local ou autorizado da web | Tratamento de erros, progressividade quando suportada |
+| PDF02 | Navegação entre páginas | Número, miniaturas e rolagem |
+| PDF03 | Zoom, ajuste e rotação | Geometria correta e legibilidade |
+| PDF04 | Pesquisa e seleção de texto | Unicode e ordem de leitura conforme documento |
+| PDF05 | Links e marcadores | Navegação explícita e validação |
+| PDF06 | Baixar e salvar | Destino autorizado, nome seguro |
+| PDF07 | Impressão | Escala, orientação, tamanho e visualização |
+| PDF08 | Acessibilidade | Árvore semântica quando disponível; informar limitações de documentos não marcados |
+| PDF09 | Formulários e anotações | Escopo futuro, salvar sem corromper original |
+| PDF10 | Limites e isolamento | Documentos inválidos ou grandes não derrubam o navegador |
+| PRINT01 | Pré-visualização de página web | Layout de impressão e quebras de página |
+| PRINT02 | Configuração e impressão nativa | Impressoras do SO, margens e estado de tarefa |
+| PRINT03 | Salvar em PDF | Saída válida, texto e geometria preservados |
+| PRINT04 | Cancelamento e erro | Sem reenvios silenciosos nem vazamento de documentos |
+
+Estratégia proposta: avaliar soluções Rust para interpretação, renderização e geração de PDF separadamente. Não presumir que uma biblioteca de geração de PDF também renderize documentos arbitrários. Manter conteúdo de PDF isolado e impor limites de memória e processamento. Para documentos de engenharia, testar escala, dimensão, fontes e impressão a partir de fixtures com medidas conhecidas; não declarar precisão técnica sem validação. Não copiar PDFium para uma distribuição que se anuncie independente de componentes C++.
+
+### 12.6. Acessibilidade como requisito de fundação
+
+Fontes: [ui/accessibility/ax_tree.h](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/ui/accessibility/ax_tree.h) contém declarações para observação e atualização de árvore e busca por identificador; [ui/accessibility/ax_node_data.h](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/ui/accessibility/ax_node_data.h) expõe atributos, estados e ações; [ui/accessibility/BUILD.gn](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/ui/accessibility/BUILD.gn) registra módulos ax_base, accessibility_internal e integração de plataforma. Listagens confirmam ui/accessibility/platform e iaccessible2. Não houve teste com leitor de tela ou análise completa da integração Windows nesta rodada.
+
+| ID | Superfície | Aceite preliminar |
+|---|---|---|
+| AX01 | Semântica de UI nativa | Nome, papel, valor, estado e ação dos controles |
+| AX02 | Árvore de conteúdo web | Semântica DOM/ARIA e atualização incremental coerente |
+| AX03 | Teclado | Acesso a controles e atalhos sem mouse |
+| AX04 | Foco | Indicador visível, ordem lógica e retorno após menus/diálogos |
+| AX05 | Leitores de tela | Teste Windows Narrador e NVDA em cenários definidos |
+| AX06 | Escala e zoom | DPI, zoom de página e ampliação sem perda de controles |
+| AX07 | Contraste e temas | Modo claro, escuro e contraste do sistema |
+| AX08 | Movimento | Respeitar preferência de redução de animações |
+| AX09 | Entrada de texto | IME, idiomas, composição, seleção e edição |
+| AX10 | Mídia e PDF | Controles acessíveis, legendas e conteúdo semântico disponível |
+| AX11 | Avisos de segurança | Mensagem clara, foco correto e ações acessíveis |
+| AX12 | Atualizações de estado | Eventos de foco, progresso e alteração sem excesso de notificações |
+
+```mermaid
+flowchart LR
+  UI[Controles nativos] --> AX[Modelo semântico]
+  WEB[DOM e semântica web] --> AX
+  PDF[Semântica de documento disponível] --> AX
+  AX --> P[Adaptador de acessibilidade Windows]
+  P --> AT[Leitor de tela e tecnologias assistivas]
+  AT --> ACT[Ações mediadas]
+  ACT --> UI
+  ACT --> WEB
+```
+
+Avaliar APIs Windows suportadas e integração nativa desde o primeiro protótipo. A acessibilidade não poderá ser acrescentada apenas depois da otimização: os contratos de foco, teclado e semântica influenciam a arquitetura da UI. Os padrões WAI-ARIA e testes pertinentes de WPT serão referências para conteúdo web; testes manuais com tecnologias assistivas continuam indispensáveis.
+
+### 12.7. Matriz inicial de lacunas de paridade e gates
+
+| Área | Risco de paridade | Dependência para fechar a decisão |
+|---|---|---|
+| Migração | Dados protegidos e sessões incompatíveis | Formatos e interfaces oficiais por versão; prova autorizada com dados sintéticos |
+| Sincronização | Serviços privados Google e recuperação de chaves | Protocolo próprio revisado e opt-in |
+| Cofre | Fronteiras de origem e proteção de segredos | Modelo de ameaças e auditoria antes de dados reais |
+| Extensões | APIs incompletas e loja proprietária | Matriz por API e distribuição autorizada |
+| Mídia | Codecs, patentes, DRM e GPU antiga | Matriz de suporte, licença e testes físicos |
+| PDF | Precisão visual, texto, documentos complexos | Avaliação de motor Rust e fixtures |
+| Impressão | Integração SO e escalas | Provas nativas e documentos de referência |
+| Acessibilidade | Integração com leitores de tela e conteúdo web | Testes manuais e automatizados desde o protótipo |
+| Motor web | Compatibilidade JS/DOM e APIs | WPT, Test262 e testes de integração |
+| Atualizações e segurança | Manutenção contínua e integridade | Modelo de distribuição, atualização assinada, auditoria |
+
+Critérios de aceite integrados propostos: migrar dois perfis sintéticos sem misturar dados; reimportar favoritos sem duplicação não intencional; relatório de serviços que exigem login; salvar e preencher credencial fictícia somente por ação autorizada; conflito de favoritos entre dois dispositivos; revogação e operação offline; reproduzir áudio enquanto outra aplicação utiliza recursos; abrir documento PDF e imprimir escala conhecida; completar navegação e configurações só por teclado; ler avisos de segurança com leitor de tela. Nenhum desses testes foi executado.
+
+### 12.8. Registro e próxima rodada
+
+- 14 listagens bem-sucedidas (incluindo media, previamente consultada); 14 arquivos lidos (incluindo importer README, previamente lido).
+- 4 novos fluxogramas: migração, sincronização, mídia e acessibilidade.
+- 14 requisitos de migração; 10 de cofre; 10 de sincronização; 15 de mídia; 14 de PDF/impressão; 12 de acessibilidade.
+- 10 áreas de lacuna de paridade registradas.
+- Próximo pacote: auditoria de licenças e dependências candidatas em Rust, incluindo revisão/versionamento, dependências nativas, cobertura de recursos e compatibilidade legada; consolidar rastreabilidade e estabelecer critérios de fechamento da etapa 1.
+- Pendentes estruturais: grafo GN efetivo, levantamento visual de referência, testes físicos, builds e auditoria de segurança. O inventário não equivale a implementação.
+
+Nenhum novo arquivo ou branch é necessário. A política de AGENTS.md permanece vigente.
