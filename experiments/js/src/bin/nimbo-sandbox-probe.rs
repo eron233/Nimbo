@@ -157,8 +157,9 @@ mod windows {
         if is_appcontainer()? { return Err("Parent unexpectedly sandboxed".into()); }
         let nonce=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e|e.to_string())?.as_nanos();
         let name=format!("Nimbo.Probe.{}.{}",std::process::id(),nonce);
-        let scratch=Scratch(std::env::temp_dir().join(&name));
-        fs::create_dir(&scratch.0).map_err(|e|e.to_string())?;
+        let scratch_path=std::env::temp_dir().join(&name);
+        fs::create_dir(&scratch_path).map_err(|e|e.to_string())?;
+        let scratch=Scratch(scratch_path);
         let public=scratch.0.join("launch");
         fs::create_dir(&public).map_err(|e|e.to_string())?;
         let exe=public.join("probe.exe");
