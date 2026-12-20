@@ -124,7 +124,7 @@ fn blend(dst: u32, src: Color) -> u32 {
         | channel(src.b, dst & 255)
 }
 
-/// Synthetic geometry only. No HTML, external files, fonts or images.
+/// Draw geometric placeholders from the embedded document tree. No glyphs or CSS.
 pub fn fixture_scene(page: &Page, width: u32, height: u32) -> Result<Surface, RasterError> {
     let mut surface = Surface::new(width, height)?;
     let accent = match page {
@@ -138,10 +138,24 @@ pub fn fixture_scene(page: &Page, width: u32, height: u32) -> Result<Surface, Ra
         Paint::Clear(Color::rgb(241, 245, 249)),
         Paint::Fill(Rect::new(16, 16, card_width, card_height), Color::rgb(255, 255, 255)),
         Paint::Fill(Rect::new(16, 16, card_width, 8.min(card_height)), accent),
-        Paint::Fill(Rect::new(32, 38, card_width.saturating_sub(32).min(180), 12), accent),
-        Paint::Fill(Rect::new(32, 60, card_width.saturating_sub(32).min(240), 6), Color::rgb(148, 163, 184)),
-        Paint::Fill(Rect::new(32, 76, card_width.saturating_sub(32).min(160), 6), Color::rgb(203, 213, 225)),
     ]);
+    // The number of lines comes from DOM blocks, not a hard-coded page drawing.
+    let blocks = crate::dom::fixture_document(page)
+        .map(|doc| doc.block_count())
+        .unwrap_or(0);
+    for i in 0..blocks.min(32) {
+        let (y, max_width, thickness, color) = if i == 0 {
+            (38, 180, 12, accent)
+        } else {
+            (60 + ((i - 1) as i32) * 16, if i % 2 == 1 { 240 } else { 160 }, 6,
+                if i % 2 == 1 { Color::rgb(148, 163, 184) } else { Color::rgb(203, 213, 225) })
+        };
+        // Keep every line within the card and viewport.
+        if (y as u32) < height.saturating_sub(16) {
+            surface.fill_rect(Rect::new(32, y, card_width.saturating_sub(32).min(max_width),
+                thickness.min(height.saturating_sub(16 + y as u32))), color);
+        }
+    }
     Ok(surface)
 }
 
@@ -226,5 +240,13 @@ mod tests {
     #[test]
     fn tiny_fixture_stays_in_bounds() {
         assert_eq!(fixture_scene(&Page::NewTab, 1, 1).unwrap().pixels(), &[0xf1f5f9]);
+    }
+
+    #[test]
+    fn document_block_count_changes_raster_output() {
+        let full = fixture_scene(&Page::NewTab, 320, 140).unwrap();
+        let short = fixture_scene(&Page::Fixture("unknown".into()), 320, 140).unwrap();
+        assert_eq!(full.pixel(32, 60), Some(0x94a3b8));
+        assert_eq!(short.pixel(32, 60), Some(0xffffff));
     }
 }
