@@ -517,3 +517,213 @@ Não iniciar distribuição pública antes dos requisitos de isolamento, atualiz
 - Permanecem pendentes: grafo GN resolvido, auditoria de licenças, análise de demais subsistemas, captura visual, benchmarks físicos e integração do motor.
 
 A próxima rodada deve inventariar rede/armazenamento, extensão e serviços de privacidade/filtragem, distinguindo capacidades padronizadas de integrações proprietárias. A investigação continua no mesmo arquivo.
+
+## 11. Quarta rodada — rede, armazenamento, extensões e privacidade
+
+**Estado:** inventário técnico parcial, na revisão upstream fixada na seção 9. Foram verificadas 14 listagens de diretórios e consultados 13 arquivos (8 READMEs, 4 manifestos GN e 1 header). Uma tentativa de localizar content/browser/storage_partition como diretório retornou 404; o arquivo content/browser/storage_partition_impl.h foi encontrado e lido. A listagem net já havia sido consultada anteriormente. Nenhuma dependência foi aprovada, nenhum código de navegador foi implementado nesta rodada.
+
+### 11.1. Rede: separação entre transporte e política de navegação
+
+Fontes verificadas:
+- [net/README.md](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/net/README.md): implementação da pilha de rede.
+- [services/network/README.md](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/services/network/README.md): serviço de rede de baixo nível, distinção entre interfaces confiáveis e renderizador, custo de saltos entre tarefas, threads e processos.
+- [net/cookies/README.md](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/net/cookies/README.md): ciclo de cookies, armazenamento e diferentes superfícies de acesso.
+- [net/disk_cache/README.md](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/net/disk_cache/README.md): armazenamento de fluxos regulares e esparsos associados a chaves.
+- Diretórios net/{http,dns,ssl,cert,quic,spdy,websockets,proxy_resolution,cookies,disk_cache,filter,url_request,traffic_annotation} confirmados na revisão fixada.
+
+A arquitetura proposta não replica a árvore C++ literalmente. O serviço de rede deve executar transporte e gerenciamento de conexões, enquanto o controlador do navegador aplica as políticas de contexto, consentimento, permissões e filtragem necessárias. Limites de privilégio devem prevalecer sobre micro-otimizações.
+
+| ID | Subsistema / referência | Responsabilidade Nimbo | Candidato ou abordagem | Aceite preliminar |
+|---|---|---|---|---|
+| NET01 | url, net/url_request | URL canônica e navegação | url + controlador próprio | Casos WHATWG URL; distinção entre URL digitada e efetiva |
+| NET02 | net/dns | Resolução de nomes | SO / resolvedor Rust auditado | Cancelamento, cache, falhas previsíveis; DNS seguro opcional |
+| NET03 | net/http, net/spdy | HTTP/1.1 e HTTP/2 | hyper + Tokio | Semântica HTTP, streaming, redirecionamentos e concorrência |
+| NET04 | net/quic | HTTP/3 e QUIC | quinn/h3 como candidatos | Interoperabilidade, fallback seguro e consumo |
+| NET05 | net/ssl, net/cert | TLS e verificação de certificados | rustls + provedor auditado | Rejeição de certificados inválidos e avisos claros |
+| NET06 | net/proxy_resolution | Proxy e configurações de rede | APIs suportadas do sistema | Respeito a configurações, sem ignorar políticas locais |
+| NET07 | net/websockets | WebSocket | biblioteca Rust candidata | Handshake, mensagens, encerramento e limites |
+| NET08 | net/cookies | Cookies | implementação conforme padrões | Secure, HttpOnly, SameSite, domínio, caminho, expiração |
+| NET09 | net/disk_cache | Cache de recursos | armazenamento Rust a selecionar | Validação, expiração, capacidade, limpeza e recuperação |
+| NET10 | services/network | Contextos de rede | serviço intermediado com IPC definido | Isolamento entre contextos e cancelamento confiável |
+| NET11 | net/filter | Decodificação de conteúdo | codecs Rust auditados | Limites de tamanho, memória e erro |
+| NET12 | net/traffic_annotation | Inventário de comunicações | registro de egressos do próprio Nimbo | Finalidade, destinatário e controle explícitos |
+
+As bibliotecas são hipóteses; verificar releases, licenças, suporte ao Windows e dependências nativas antes de adotá-las. Conformidade não decorre automaticamente de escolher uma biblioteca HTTP/TLS: Fetch, CORS, CSP, origem, políticas de cookies e cache exigem integração própria.
+
+```mermaid
+flowchart TD
+    UI[Ação do usuário ou documento] --> CTRL[Controlador e contexto]
+    CTRL --> POL[Políticas de origem e conteúdo]
+    POL --> AD[Filtragem nativa]
+    AD -->|Bloqueado| ERR[Resultado local]
+    AD -->|Permitido| CACHE[Cache particionado]
+    CACHE -->|Válido| RES[Resposta ao contexto autorizado]
+    CACHE -->|Ausente ou vencido| NET[Serviço de rede]
+    NET --> TLS[DNS transporte e TLS]
+    TLS --> SITE[Servidor solicitado]
+    SITE --> NET
+    NET --> CHECK[Validar resposta e política]
+    CHECK --> RES
+```
+
+Este é um diagrama funcional proposto, não o protocolo IPC definitivo. Redirecionamentos, subrecursos, workers e revalidação devem respeitar as políticas correspondentes. Conexões e buffers devem ter orçamentos e cancelamento; evitar novas threads por requisição, filas ilimitadas e retenção indiscriminada de respostas.
+
+### 11.2. Armazenamento: contextos locais, integridade e recuperação
+
+Fontes: [content/browser/storage_partition_impl.h](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/content/browser/storage_partition_impl.h) expõe métodos para contexto de rede, gerenciador de cookies, quotas, sistema de arquivos, armazenamento DOM, IndexedDB e service workers. [storage/browser/BUILD.gn](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/storage/browser/BUILD.gn) referencia storage/common, Mojo, net e Blink public/common. A listagem storage/browser confirma blob, file_system e quota. Essas referências não provam que a mesma divisão seja necessária no Nimbo.
+
+O projeto separará dados do navegador, dados de sites, cache descartável e segredos. Perfis locais são conjuntos de dados controlados pelo usuário, não perfis comerciais. A identidade de armazenamento deve contemplar perfil, contexto privado ou normal, origem e particionamento aplicável à API web. Não compartilhar chaves ou estado entre perfis.
+
+| ID | Categoria | Persistência pretendida | Requisito de integridade |
+|---|---|---|---|
+| STO01 | Preferências e temas | Local por perfil | Atualização atômica e migração de esquema |
+| STO02 | Favoritos | Local por perfil | Importação/exportação e recuperação |
+| STO03 | Histórico | Local, configurável | Exclusão por intervalo ou item |
+| STO04 | Abas, grupos e sessões | Metadados locais recuperáveis | Restaurar somente estados suportados |
+| STO05 | Cookies | Conforme escopo e política | Isolamento, expiração e limpeza |
+| STO06 | Web Storage | Conforme origem e contexto | Semântica de localStorage/sessionStorage |
+| STO07 | IndexedDB | Local, particionado | Transações e recuperação de interrupções |
+| STO08 | Cache Storage e service workers | Conforme regras da plataforma web | Quota, ciclo de vida e limpeza |
+| STO09 | Cache HTTP | Descartável, com limites | Validação HTTP e isolamento |
+| STO10 | Senhas e preenchimento | Cofre protegido e consentido | Autenticação quando aplicável; nunca em logs |
+| STO11 | Downloads | Destino autorizado pelo usuário | Estado de transferência e nomes seguros |
+| STO12 | Navegação privada | Contexto separado, sem histórico persistente por padrão | Limpeza ao encerrar; informar exceções como downloads e favoritos explícitos |
+
+A escolha entre bancos embarcados em Rust e outros mecanismos de persistência exige prova de atomicidade, recuperação, concorrência, criptografia e dependências. Não selecionar um banco apenas pela linguagem. Caches não devem conter segredos desnecessários, e a exclusão deve abranger índices e metadados correspondentes. Documentar limites de eliminação física em SSDs e backups sem prometer apagamento irrecuperável.
+
+```mermaid
+flowchart LR
+    P[Perfil local] --> N[Contexto normal]
+    P --> I[Contexto privado separado]
+    N --> A[Armazenamento por origem e partição]
+    N --> H[Histórico favoritos e sessão]
+    N --> V[Cofre protegido]
+    I --> T[Estado temporário isolado]
+    A --> Q[Gestor de quotas]
+    T --> Q
+    Q --> E[Limpeza conforme política]
+    H --> M[Importação e exportação autorizadas]
+    V --> M
+```
+
+Casos de aceite: dois perfis sintéticos não compartilham cookies; uma origem não lê dados de outra sem autorização prevista nos padrões; limpeza seletiva preserva os demais dados; interrupção de escrita não corrompe favoritos; quota não provoca crescimento ilimitado; encerramento de janela privada não deixa histórico de navegação normal; nenhuma credencial é registrada em diagnósticos.
+
+### 11.3. Extensões: compatibilidade funcional, não mera instalação
+
+Fontes consultadas: [extensions/README.md](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/extensions/README.md), [extensions/common/BUILD.gn](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/extensions/common/BUILD.gn), [extensions/browser/BUILD.gn](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/extensions/browser/BUILD.gn), [extensions/renderer/BUILD.gn](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/extensions/renderer/BUILD.gn). Os manifestos confirmam referências a módulos common, browser, renderer, API, permissões, recursos, Mojo e Content. As listagens também identificam diretórios de instalação, atualização, verificação de conteúdo, service workers e bindings. Não foram examinadas as implementações individuais dessas APIs.
+
+| ID | Capacidade | Escopo pretendido | Dependência de entrega |
+|---|---|---|---|
+| EXT01 | Leitura de manifesto e identificação | Manifest V3; validar estrutura, versão e requisitos | Parser e registro |
+| EXT02 | Instalação e remoção | Pacotes autorizados e procedência verificável | Integridade e UI |
+| EXT03 | Permissões | APIs e hosts com consentimento explícito | Controlador de permissões |
+| EXT04 | Ciclo de vida | Ativar, desativar, atualizar e remover | Registro e isolamento |
+| EXT05 | Runtime e mensagens | Contextos próprios e APIs documentadas | JS, IPC e event loop |
+| EXT06 | Storage | Dados separados por extensão e perfil | Armazenamento |
+| EXT07 | Tabs e janelas | Operações permitidas sobre abas | Core e permissões |
+| EXT08 | Action e popup | Ícone, popup legítimo e menu de extensão | UI |
+| EXT09 | Content scripts | Execução apenas em contextos permitidos | Bindings e isolamento |
+| EXT10 | Declarative Net Request | Regras declarativas compatíveis, sujeitas à política nativa | Rede e filtragem |
+| EXT11 | Service workers | Eventos e ciclo de vida | Runtime e armazenamento |
+| EXT12 | Opções e configurações | Páginas acessíveis e gerenciamento | UI e runtime |
+| EXT13 | Atualizações | Verificação de integridade e permissões alteradas | Atualizador |
+| EXT14 | Importação | Reinstalar extensões compatíveis de fontes autorizadas | Migração |
+
+```mermaid
+flowchart TD
+    PK[Pacote de extensão autorizado] --> VAL[Validar formato e integridade]
+    VAL --> MAN[Interpretar manifesto]
+    MAN --> PER[Apresentar permissões]
+    PER -->|Consentimento| REG[Registro de extensões]
+    PER -->|Recusa| STOP[Não ativar]
+    REG --> EX[Contexto de execução isolado]
+    EX --> API[APIs mediadas]
+    API --> CORE[Controlador do navegador]
+    API --> ST[Armazenamento da extensão]
+    REG --> UI[Painel de gerenciamento]
+```
+
+Extensões não devem receber acesso irrestrito a arquivos, ao cofre ou a contextos de outras extensões. Permissões adicionais exigem tratamento explícito. O objetivo é compatibilidade ampla com Manifest V3; distribuição via Chrome Web Store, instalação de CRX, assinaturas e APIs proprietárias dependem de regras e suporte verificáveis. Não prometer que todas as extensões do Chrome funcionarão. O Nimbo não deverá depender de uma extensão para sua política nativa de anúncios.
+
+### 11.4. Publicidade, rastreamento e permissões
+
+Fontes: [components/subresource_filter/README.md](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/components/subresource_filter/README.md) descreve o uso de regras e sinais de ativação para filtragem de subrecursos; o filtro de anúncios descrito no Chromium tem escopo de páginas que violam determinados padrões de publicidade. [components/privacy_sandbox/README.md](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/components/privacy_sandbox/README.md) registra controles de cookies de terceiros e publicidade. [components/permissions/README.md](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/components/permissions/README.md) distingue verificação de permissões, solicitações de documento, worker, origem e alterações de estado.
+
+A política do Nimbo é diferente: bloqueio geral de publicidade identificável e rastreadores por padrão, ausência de publicidade própria e ausência de perfil publicitário. Separar segurança de navegação, preferências de privacidade e decisão de filtragem para que não haja confusão entre conteúdo bloqueado, permissão negada e site perigoso.
+
+| ID | Área | Política proposta | Critério de teste |
+|---|---|---|---|
+| PRIV01 | Publicidade própria | Proibida, incluindo página inicial patrocinada | Auditoria de recursos e conexões |
+| PRIV02 | Anúncios de terceiros | Filtrar solicitações e elementos identificáveis | Fixtures positivas e negativas |
+| PRIV03 | Rastreadores | Filtrar quando identificados | Ausência de requisição no cenário controlado |
+| PRIV04 | Pop-ups | Bloquear os abusivos e preservar ações legítimas | Abrir formulário solicitado e negar abertura não solicitada |
+| PRIV05 | Cookies terceiros | Proteção por padrão com exceções sob controle do usuário | Login e isolamento em cenários sintéticos |
+| PRIV06 | Permissões de câmera, microfone, localização e notificações | Solicitar conforme contexto e intenção; revogar no painel | Negar, conceder, expirar e revogar |
+| PRIV07 | Telemetria comportamental | Não enviar ao mantenedor | Inspeção das conexões originadas pelo navegador |
+| PRIV08 | Perfil comercial | Não construir nem persistir identificadores de publicidade | Revisão de esquemas e módulos |
+| PRIV09 | Atualizações de filtros | Baixar listas versionadas de origem autorizada, sem histórico de navegação | Integridade, rollback e falhas de atualização |
+| PRIV10 | Diagnósticos | Locais por padrão, sem segredos | Revisão de logs sintéticos |
+| PRIV11 | Segurança de sites | Preservar avisos de certificado e proteção contra conteúdo perigoso | Testes locais de avisos e decisão de navegação |
+| PRIV12 | Transparência | Painel com contadores locais e motivo geral de bloqueio | Informações úteis sem formar histórico comercial |
+
+```mermaid
+flowchart TD
+    R[Recurso ou abertura de janela] --> CT[Contexto e intenção do usuário]
+    CT --> SAFE[Política de segurança e permissões]
+    SAFE -->|Negado| DENY[Negar com feedback adequado]
+    SAFE -->|Permitido| RULE[Motor nativo de filtragem]
+    RULE -->|Identificado como anúncio ou rastreador| BLOCK[Bloquear e atualizar contador local]
+    RULE -->|Não identificado| LOAD[Carregar]
+    LOAD --> COS[Filtragem cosmética compatível]
+    COS --> VIEW[Conteúdo exibido]
+```
+
+Candidato inicial: adblock-rust, já listado no inventário. Avaliar formatos de regras, cobertura de filtros cosméticos, desempenho, falsos positivos, licenças das listas, atualização e uso de memória. Nenhuma lista é aprovada nesta rodada. A política não garante detecção de 100% dos anúncios, especialmente publicidade integrada ao conteúdo. Exceções explícitas e locais para corrigir incompatibilidades não significam introdução de publicidade própria ou monetização. Não criar proteção enganosa nem contornar autenticação, DRM ou paywalls.
+
+### 11.5. Inventário de conexões externas do próprio navegador
+
+Distinguir tráfego solicitado pelo usuário/site de tráfego originado por serviços do Nimbo. Esta é a política proposta; não existe implementação para medir ainda.
+
+| Serviço | Quando comunicar | Dados mínimos | Política |
+|---|---|---|---|
+| Navegação | Ação do usuário ou API web permitida | Dados necessários ao protocolo | Conforme contexto e política |
+| Pesquisa | Solicitação explícita | Termo pesquisado | Motor escolhido; sugestões remotas opcionais |
+| Atualização do Nimbo | Verificação de versão | Plataforma e versão, sem identificador comportamental | Integridade e distribuição assinada |
+| Atualização de filtros | Verificação periódica configurada | Identificador da lista e versão | Sem URL visitada |
+| Sincronização | Adesão voluntária | Conteúdo cifrado e metadados mínimos necessários | Criptografia de ponta a ponta e revogação |
+| Extensões | Instalação/atualização autorizada | Identificador e versão necessários | Fonte e permissões verificáveis |
+| Relatório de falha | Somente envio explicitamente autorizado, se implementado | Diagnóstico revisado pelo usuário | Local por padrão |
+| Publicidade e mensuração comercial | Nunca | Nenhum | Proibido |
+
+Protocolo de validação futuro: ambiente de teste controlado com dados sintéticos; registrar conexões de inicialização, repouso, navegação local, atualização, sincronização opcional e encerramento; classificar destino e finalidade; confrontar com inventário; bloquear a promoção de versões com tráfego não explicado. Conexões de extensões e páginas devem ser atribuídas separadamente ao respectivo contexto.
+
+### 11.6. Casos de aceitação integrados e ordem de execução
+
+| Caso | Cenário local de teste | Resultado exigido |
+|---|---|---|
+| I01 | Página com imagem, estilo e script de origem autorizada | Carrega e renderiza sem tráfego do mantenedor |
+| I02 | Recurso identificado em lista de teste | Bloqueio registrado localmente |
+| I03 | Popup de formulário aberto por ação explícita | Preservar interação legítima |
+| I04 | Popup não solicitado | Bloquear conforme política |
+| I05 | Cookies de login de teste e troca de perfil | Sessões isoladas |
+| I06 | Dados de site e limpeza seletiva | Remover dados escolhidos, preservar demais |
+| I07 | Interrupção de cache/armazenamento | Recuperar sem perda de dados essenciais |
+| I08 | Extensão de teste pede nova permissão | Não conceder silenciosamente |
+| I09 | Atualização de filtro inválida | Preservar última versão válida |
+| I10 | Abas de trabalho, áudio e pressão de memória | Adaptive preserva atividades protegidas |
+| I11 | Inicialização e repouso com rede monitorada | Nenhuma transmissão comportamental |
+| I12 | Configuração de proxy e falha TLS de teste | Respeitar política e mostrar erro inteligível |
+
+Dependências para implementação: (1) contratos de contexto/IPC e modelo de ameaças; (2) rede e armazenamento com fixtures locais; (3) filtragem e permissões; (4) APIs web integradas; (5) runtime de extensões em contextos separados; (6) atualização, revisão de segurança e conformidade. Executar provas locais antes de liberar navegação externa. Os casos acima são critérios propostos, não testes executados.
+
+### 11.7. Registro desta rodada
+
+- 14 listagens bem-sucedidas, das quais 13 não haviam sido registradas nesta sequência; 1 caminho de diretório inexistente corrigido.
+- 13 arquivos upstream consultados, incluindo documentação e manifestos já conhecidos; 4 novos manifestos GN.
+- 12 capacidades de rede, 12 categorias de dados, 14 capacidades de extensões, 12 políticas de privacidade.
+- 4 novos fluxogramas, 8 categorias de comunicação externa e 12 cenários de aceitação integrada.
+- Nenhuma biblioteca, licença ou API proprietária declarada definitivamente aprovada.
+- Pendente: grafo GN resolvido, aprofundamento dos demais subsistemas, migração/sincronização e multimídia, auditoria de dependências e licenças, captura visual e provas executáveis.
+- Próxima rodada: migração consentida, cofre de senhas, sincronização, mídia/PDF/impressão e acessibilidade; consolidar lacunas de paridade com Chrome.
+
+A investigação permanece no mesmo arquivo e respeita AGENTS.md. Nenhuma branch nova é necessária.
