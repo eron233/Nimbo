@@ -65,16 +65,30 @@ impl Document {
         Ok(id)
     }
 
-    /// Replace the single existing text child of a uniquely identified element.
-    /// Literal text only; never reparse the result as markup.
-    pub fn replace_simple_text(&mut self, id: &str, value: &str) -> Result<(), MutationError> {
-        if value.len() > 4096 || value.contains('\0') { return Err(MutationError::Limit); }
+    fn simple_text_child(&self, id: &str) -> Result<NodeId, MutationError> {
         let mut matches = self.nodes.iter().filter(|n| matches!(&n.kind,
             Kind::Element { attributes, .. } if attributes.iter().any(|(k,v)| k == "id" && v == id)));
         let node = matches.next().ok_or(MutationError::Missing)?;
         if matches.next().is_some() { return Err(MutationError::Ambiguous); }
         if node.children.len() != 1 { return Err(MutationError::NotSimpleText); }
         let child = node.children[0];
+        if !matches!(&self.nodes[child.0].kind, Kind::Text(_)) { return Err(MutationError::NotSimpleText); }
+        Ok(child)
+    }
+
+    pub fn simple_text(&self, id: &str) -> Result<&str, MutationError> {
+        let child = self.simple_text_child(id)?;
+        match &self.nodes[child.0].kind {
+            Kind::Text(text) => Ok(text),
+            _ => Err(MutationError::NotSimpleText),
+        }
+    }
+
+    /// Replace the single existing text child of a uniquely identified element.
+    /// Literal text only; never reparse the result as markup.
+    pub fn replace_simple_text(&mut self, id: &str, value: &str) -> Result<(), MutationError> {
+        if value.len() > 4096 || value.contains('\0') { return Err(MutationError::Limit); }
+        let child = self.simple_text_child(id)?;
         let Kind::Text(old) = &self.nodes[child.0].kind else { return Err(MutationError::NotSimpleText); };
         let total: usize = self.nodes.iter().map(|n| match &n.kind { Kind::Text(t) => t.len(), _ => 0 }).sum();
         if total - old.len() + value.len() > MAX_SOURCE { return Err(MutationError::Limit); }
@@ -345,5 +359,21 @@ mod tests {
         let mut d = parse("<p id='x'>old</p>").unwrap();
         assert_eq!(d.replace_simple_text("x", &"x".repeat(4097)), Err(MutationError::Limit));
         assert_eq!(d.display_text(), "old");
+    }
+
+    #[test]
+    fn simple_text_reads_unique_target_and_updated_value() {
+        let mut d = parse("<p id='x'>old</p>").unwrap();
+        assert_eq!(d.simple_text("x"),Ok("old"));
+        d.replace_simple_text("x","new").unwrap();
+        assert_eq!(d.simple_text("x"),Ok("new"));
+        assert_eq!(d.simple_text("missing"),Err(MutationError::Missing));
+    }
+
+    #[test]
+    fn simple_text_rejects_ambiguous_and_complex_targets() {
+        let d = parse("<p id='x'>one</p><p id='x'>two</p><p id='y'><strong>three</strong></p>").unwrap();
+        assert_eq!(d.simple_text("x"),Err(MutationError::Ambiguous));
+        assert_eq!(d.simple_text("y"),Err(MutationError::NotSimpleText));
     }
 }
