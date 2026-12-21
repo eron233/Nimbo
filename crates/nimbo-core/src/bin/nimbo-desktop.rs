@@ -645,6 +645,39 @@ mod win {
         Ok(())
     }
 
+    // Verify actual Win32 pixel transfer using the independent worker's surface.
+    unsafe fn worker_pixel_smoke(surface: &Surface) -> Result<(), String> {
+        let ink = surface.pixels().iter().position(|p| *p == 0xff0000)
+            .ok_or("Worker surface has no red glyph")?;
+        let x = (ink % surface.width() as usize) as i32;
+        let y = (ink / surface.width() as usize) as i32;
+        let dc = CreateCompatibleDC(0);
+        if dc == 0 { return Err(last_error("Worker CreateCompatibleDC")); }
+        let info = bitmap_info(surface.width(), surface.height());
+        let mut bits = ptr::null_mut();
+        let bitmap = CreateDIBSection(dc, &info, 0, &mut bits, 0, 0);
+        if bitmap == 0 {
+            DeleteDC(dc);
+            return Err(last_error("Worker CreateDIBSection"));
+        }
+        let old = SelectObject(dc, bitmap);
+        if old == 0 || old == -1 {
+            DeleteObject(bitmap);
+            DeleteDC(dc);
+            return Err(last_error("Worker SelectObject"));
+        }
+        let copied = present(dc, 0, 0, surface);
+        let glyph = GetPixel(dc, x, y);
+        SelectObject(dc, old);
+        DeleteObject(bitmap);
+        DeleteDC(dc);
+        if copied <= 0 || glyph != 0x000000ff {
+            return Err("Independent renderer Win32 pixel transfer mismatch".into());
+        }
+        println!("Nimbo independent renderer to Win32 DIB: passed");
+        Ok(())
+    }
+
     unsafe fn smoke(hwnd: Handle) -> Result<(), String> {
         raster_smoke()?;
         // Exercise the real parent callback and actual native child controls.
@@ -668,6 +701,7 @@ mod win {
                 if !surface.pixels().contains(&0xff0000) || s.local_document.is_some() {
                     return Err("Separate renderer pixel evidence missing".into());
                 }
+                worker_pixel_smoke(surface)?;
                 "Nimbo transport fixture (worker pixels)"
             } else { s.local_document.as_ref().and_then(|doc| doc.simple_text("status").ok()).unwrap_or("Synthetic local page.") };
             if !String::from_utf16_lossy(&page_text[..len.max(0) as usize]).contains(marker) {
