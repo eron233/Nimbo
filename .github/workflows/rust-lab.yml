@@ -7,6 +7,7 @@ on:
       - 'Cargo.lock'
       - 'crates/**'
       - 'tools/bench_desktop_script.py'
+      - 'tools/probe_native_window.ps1'
       - '.github/workflows/rust-lab.yml'
   workflow_dispatch:
 permissions:
@@ -115,3 +116,8 @@ jobs:
           })
           $lines | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
           $lines | ForEach-Object { Write-Host $_ }
+
+      - name: Check native-window startup only on eligible Windows desktop
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tools/probe_native_window.ps1 -Binary ./target/release/nimbo-desktop.exe -Samples 5
