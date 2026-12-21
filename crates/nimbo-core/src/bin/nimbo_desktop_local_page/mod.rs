@@ -47,3 +47,55 @@ pub fn render(doc: &dom::Document, width: u32, height: u32) -> Result<raster::Su
         .map_err(|_| raster::RasterError::InvalidDocument)?;
     raster::document_scene(doc, &css, width, height)
 }
+
+ 
+// Explicit native smoke only. The sibling binary must come from the same trusted build.
+// No public response, caller-supplied path, URL, or HTML is accepted here.
+pub fn load_transport_fixture() -> Result<dom::Document, String> {
+    use std::{process::{Command, Stdio}, sync::mpsc, thread, time::Instant};
+    const FIXTURE: &str = "<div><p id='status'>Nimbo transport fixture</p></div>";
+    const FRAME_LIMIT: usize = 4096 + 8;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?
+        .with_file_name("nimbo-network-probe.exe");
+    let start = Instant::now();
+    let mut child = Command::new(exe).arg("--fixture-frame")
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .spawn().map_err(|e| format!("Transport fixture spawn: {e}"))?;
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill(); let _ = child.wait();
+        return Err("Missing transport pipe".into());
+    };
+    let (tx, rx) = mpsc::sync_channel(1);
+    if thread::Builder::new().spawn(move || {
+        let mut frame = Vec::new();
+        let result = stdout.take((FRAME_LIMIT + 1) as u64).read_to_end(&mut frame);
+        let _ = tx.send(result.map(|_| frame));
+    }).is_err() {
+        let _ = child.kill(); let _ = child.wait();
+        return Err("Transport fixture reader failed".into());
+    }
+    let frame = loop {
+        if start.elapsed() >= LIMIT {
+            let _ = child.kill(); let _ = child.wait();
+            return Err("Transport fixture timed out".into());
+        }
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => {
+                break rx.recv_timeout(LIMIT.saturating_sub(start.elapsed()))
+                    .map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+            }
+            Ok(Some(_)) => return Err("Transport fixture failed".into()),
+            Ok(None) => thread::sleep(Duration::from_millis(5)),
+            Err(e) => {
+                let _ = child.kill(); let _ = child.wait();
+                return Err(e.to_string());
+            }
+        }
+    };
+    if frame.len() != FIXTURE.len() + 8 || &frame[..4] != b"NHT1" ||
+        frame[4..8] != (FIXTURE.len() as u32).to_le_bytes() ||
+        &frame[8..] != FIXTURE.as_bytes() {
+        return Err("Unexpected transport fixture frame".into());
+    }
+    dom::parse(FIXTURE).map_err(|e| format!("Transport fixture DOM: {e:?}"))
+}
