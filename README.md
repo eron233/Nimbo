@@ -370,3 +370,10 @@ O roteiro verifica todas as linhas de saída em 1, 10 e 30 abas sintéticas ante
 São 30 amostras e três aquecimentos por cenário. O tempo inclui processo, comandos e saída:
 não mede primeira pintura, memória ou desempenho gráfico no Windows de referência.
 Use somente um executável Release que você compilou de uma revisão conhecida.
+
+### Revisão estática da configuração Windows do Chromium
+
+`python tools/inventory_gn_scripts.py CAMINHO_DO_CHROMIUM` lê seis arquivos do commit fixado
+e lista chamadas candidatas a `exec_script` por arquivo/linha. Não segue imports, não avalia
+condições, não executa GN nem os scripts e não comprova dependências efetivas do Windows.
+Argumentos que não são literais diretos aparecem como desconhecidos.
