@@ -60,6 +60,7 @@ fn desktop_script(input: impl Read, mut output: impl Write) -> Result<(), Box<dy
                 "prev" => Command::CycleTab { backwards: true },
                 "back" => Command::Back,
                 "forward" => Command::Forward,
+                "clear-history" => Command::ClearHistory,
                 "documents" => Command::Documents,
                 "about" => Command::About,
                 "mark" => Command::MarkCurrent,

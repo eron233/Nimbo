@@ -140,3 +140,18 @@ fn invalid_history_syntax_stops_the_whole_script() {
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
 }
+
+#[test]
+fn clear_history_keeps_current_page_and_other_tab() {
+    let output = run(b"documents\nabout\nback\nnew\nabout\nmark\nprev\nclear-history\nhistory\nback\nforward\nhistory\nnext\nhistory\nlist-marks\n");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(output.stderr.is_empty());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let history: Vec<_> = stdout.lines().filter(|line| line.starts_with("history=")).collect();
+    assert_eq!(history, [
+        "history=*nimbo://documents",
+        "history=*nimbo://documents",
+        "history=nimbo://newtab,*nimbo://about",
+    ]);
+    assert!(stdout.lines().any(|line| line == "favorites=nimbo://about"));
+}

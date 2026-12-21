@@ -54,6 +54,7 @@ pub enum Command {
     CycleTab { backwards: bool },
     Back,
     Forward,
+    ClearHistory,
     Navigate(LocalDestination),
     MarkCurrent,
     Unmark(LocalDestination),
@@ -105,6 +106,7 @@ impl DesktopModel {
             }
             Command::Back => { self.session.back(id)?; }
             Command::Forward => { self.session.forward(id)?; }
+            Command::ClearHistory => self.session.clear_tab_history(id)?,
             Command::Documents => return self.execute(Command::Navigate(LocalDestination::Documents)),
             Command::About => return self.execute(Command::Navigate(LocalDestination::About)),
             Command::MarkCurrent => {

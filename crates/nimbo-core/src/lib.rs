@@ -346,6 +346,15 @@ impl Session {
         Ok(())
     }
 
+    /// Drop other committed entries without changing the current page or pending navigation.
+    pub fn clear_tab_history(&mut self, id: TabId) -> Result<(), CoreError> {
+        let tab = self.tab_mut(id)?;
+        tab.history.swap(0, tab.cursor);
+        tab.history.truncate(1);
+        tab.cursor = 0;
+        Ok(())
+    }
+
     pub fn back(&mut self, id: TabId) -> Result<bool, CoreError> {
         let tab = self.tab_mut(id)?;
         if !tab.can_go_back() {

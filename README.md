@@ -352,6 +352,8 @@ O modo usa o mesmo modelo da janela, sem abrir sites, instalar dependências ou 
 O comando `history` exibe apenas páginas confirmadas da aba atual em memória. O asterisco indica
 a página selecionada; consultar não muda o cursor nem salva dados. Na janela experimental,
 **History** abre uma prévia de até cinco entradas ao redor da página atual.
+No terminal, `clear-history` remove as entradas de Voltar e Avançar da aba atual, mas mantém
+a página aberta, os favoritos e as demais abas. Não limpa dados do Chrome nem arquivos em disco.
 O teste de processo não comprova teclado na janela gráfica.
 Na janela experimental, os mesmos três endereços podem ser digitados na barra e enviados pelo botão **Go** ou com Enter no campo.
 A navegação é na aba atual; outros endereços não abrem nada. O smoke de janela oculta exercita a
