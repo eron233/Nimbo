@@ -121,3 +121,13 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./tools/probe_native_window.ps1 -Binary ./target/release/nimbo-desktop.exe -Samples 5
+
+      - name: Open synthetic HTTP page through Win32 address control
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $output = & ./target/release/nimbo-desktop.exe --smoke --local-page-lab
+          $output | Write-Host
+          if ($LASTEXITCODE -ne 0 -or $output -notcontains 'Nimbo local HTTP page via Win32 address: passed') {
+            throw 'Local HTTP mode did not confirm the synthetic page through its address control.'
+          }
