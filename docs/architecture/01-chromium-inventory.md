@@ -1674,3 +1674,12 @@ A inspeção usa o checkout Chromium fixado da seção 32; os símbolos de teste
 **Destino de download.** A seleção de destino upstream distingue [confirmação, cancelamento e continuação sem confirmar](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/chrome/browser/download/download_target_determiner.cc#L828-L857). Aceites independentes de pausa/retomada: fixture offline grava os bytes exatos no diretório escolhido; cancelar não cria arquivo final ou item concluído; arquivo preexistente permanece intacto sem confirmação de substituição. São critérios do mapa, não testes executados nem uma função implementada.
 
 **Janela normal.** Em sessão Windows interativa, o primeiro teste pode confirmar que o executável Release sem `--smoke` abre a janela própria e que os controles Documents/About respondem. Um runner sem desktop interativo fica inconclusivo. A prova em VM não substitui captura visível nem desempenho no hardware de referência. Lista 1 continua em 9/15.
+
+
+## 36. Inventário do DEPS executável e restauração de sessão
+
+`python tools/inventory_chromium_deps.py CAMINHO_DO_CHROMIUM --commit 2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8` reproduz a seção 34 lendo objetos Git da revisão exata. A saída registra caminho, linha, tipo e condição textual, sem avaliar condições nem executar o DEPS. Confere o HEAD, a correspondência entre gitlinks e `.gitmodules`, e rejeita caminhos ou tipos que não pode classificar. Duas execuções produziram o mesmo inventário: 263 gitlinks, 129 caminhos CIPD e 31 GCS. Hash incorreto foi recusado. Isso **não** é um grafo GN efetivo, uma instalação ou um benchmark. 11 testes Python passaram.
+
+**Restauração de sessão (C50).** Os contratos de [ordem e aba ativa](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/chrome/browser/sessions/session_restore_browsertest.cc#L2449-L2466) e [aba fechada que não volta](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/chrome/browser/sessions/session_restore_browsertest.cc#L2488-L2501) foram localizados, não executados. Para testar no Nimbo depois, usar páginas offline e perfis sintéticos separados; reabrir o perfil A não pode importar abas de B. O protótipo não comprova restauração.
+
+**Estado da Lista 1: 9/15.** O próximo item independente do Windows é fechar o mapa de responsabilidades e eventos por componente. O grafo efetivo por alvo, o inventário do que é instalado e a experiência no Windows de referência continuam sem prova. Nada foi promovido ou distribuído.
