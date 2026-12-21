@@ -50,6 +50,8 @@ fn visit(doc: &Document, sheet: &Sheet, id: NodeId, x: u32, y: u32,
         }
         Kind::Document => y,
         Kind::Element { tag, .. } => {
+            // Document metadata never participates in visual layout.
+            if matches!(tag.as_str(), "head" | "title" | "meta") { return y; }
             let style = sheet.compute_inherited(&node.kind, inherited, inherited_scale);
             if style.hidden || available == 0 { return y; }
             let margin = style.margin.min(available / 2);
@@ -121,6 +123,13 @@ mod tests {
         let doc = parse("<div></div><p>x</p>").unwrap();
         let sheet = Sheet::parse("div{min-height:20px;background-color:#ffffff}p{color:#000000}").unwrap();
         assert_eq!(layout(&doc,&sheet,100).paint,vec![Paint::Fill(Rect::new(0,0,100,20),WHITE),glyph(0,20,'x')]);
+    }
+    #[test] fn metadata_never_contributes_to_paint_or_height() {
+        let doc = parse("<!doctype html><html><head><title>Invisible</title><meta charset='utf-8'></head><body><p>x</p></body></html>").unwrap();
+        let sheet = Sheet::parse("head{min-height:200px;background-color:#ffffff}title{display:block}p{color:#000000}").unwrap();
+        let result = layout(&doc,&sheet,100);
+        assert_eq!(result.height,10);
+        assert_eq!(result.paint,vec![glyph(0,0,'x')]);
     }
     #[test] fn zero_viewport_has_no_paint() {
         let doc = parse("<p>x</p>").unwrap();
