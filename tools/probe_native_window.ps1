@@ -81,6 +81,7 @@ if ($session -eq 0 -or -not [Environment]::UserInteractive -or -not [NimboWindow
     return
 }
 $times = @()
+$resources = @()
 for ($i = 0; $i -lt $Samples; $i++) {
     $info = [Diagnostics.ProcessStartInfo]::new($exe.FullName)
     $info.UseShellExecute = $false
@@ -98,10 +99,33 @@ for ($i = 0; $i -lt $Samples; $i++) {
             throw 'Own lab window did not become observable and responsive.'
         }
         $times += [Math]::Round($clock.Elapsed.TotalMilliseconds, 3)
+        $process.Refresh()
+        $cpuStart = $process.TotalProcessorTime.TotalMilliseconds
+        $idleClock = [Diagnostics.Stopwatch]::StartNew()
+        Start-Sleep -Milliseconds 1000
+        $process.Refresh()
+        $cpuEnd = $process.TotalProcessorTime.TotalMilliseconds
+        $idleClock.Stop()
+        $working = $process.WorkingSet64
+        $private = $process.PrivateMemorySize64
+        $idleMs = $idleClock.Elapsed.TotalMilliseconds
+        if ($cpuStart -lt 0 -or $cpuEnd -lt $cpuStart -or $idleMs -le 0 -or
+            $working -le 0 -or $private -le 0) {
+            throw 'Invalid CPU or memory counters returned by the owned process.'
+        }
+        $sample = [ordered]@{
+            run = $i + 1
+            cpu_ms_at_ready = [Math]::Round($cpuStart, 3)
+            idle_wall_ms = [Math]::Round($idleMs, 3)
+            idle_cpu_ms = [Math]::Round(($cpuEnd - $cpuStart), 3)
+            working_set_bytes = $working
+            private_bytes = $private
+        }
         if (-not [NimboWindowProbe]::CloseLab($hwnd, [uint32]$process.Id) -or
             -not $process.WaitForExit(3000) -or $process.ExitCode -ne 0) {
             throw 'Own lab window did not close cleanly.'
         }
+        $resources += $sample
     } finally {
         if (-not $process.HasExited) {
             $process.Kill()
@@ -112,4 +136,7 @@ for ($i = 0; $i -lt $Samples; $i++) {
 }
 Write-Output "Binary SHA-256: $((Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash)."
 Write-Output "Native window probe: observed; n=$($times.Count); startup_ms=$($times -join ',')."
+if ($resources.Count -ne $Samples) { throw 'Incomplete resource evidence.' }
+Write-Output "Native resources (hosted Windows, own process only): $($resources | ConvertTo-Json -AsArray -Compress)"
+Write-Output 'GPU, energy, disk I/O and browser process tree not measured.'
 Write-Output 'Window visible style + responsive internal address only. No pixels, physical input, first paint, or reference hardware.'
