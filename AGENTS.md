@@ -21,6 +21,16 @@ Fluxo proposto: dev -> validation -> main. Revisar diffs, testes e dependências
 - Manter README sincronizado com o estado real. O inventário da etapa 1 é o mapa inicial, não uma auditoria exaustiva.
 - Agentes podem tomar decisões técnicas reversíveis dentro do escopo; mudanças de licença, segurança de distribuição, exposição de dados ou requisitos fundamentais precisam de revisão.
 
+## Diretriz de eficiência permanente e plataforma (2026-12-21)
+
+- Windows x64 é o único alvo ativo de produto, desenvolvimento de plataforma, homologação e distribuição nesta fase. Suspender novas implementações específicas para Linux, macOS, Android e iOS até decisão posterior do mantenedor. Preservar código portável, histórico e evidências existentes; não remover suporte incidental nem introduzir dependências de outra plataforma sem necessidade.
+- Minimizar continuamente RAM, CPU, GPU, VRAM, armazenamento, I/O, rede e energia, independentemente da capacidade do equipamento. Recursos disponíveis não justificam desperdício; eficiência é comportamento padrão em todos os modos.
+- Preservar segurança, isolamento, integridade, acessibilidade, conformidade web e funcionalidade. Quando objetivos de consumo e latência conflitarem, medir o custo total e justificar a alternativa escolhida; não prometer consumo imperceptível em qualquer carga.
+- Preferir trabalho sob demanda, processamento incremental, filas e caches limitados, reutilização de memória, cancelamento e liberação de recursos ociosos. Não manter trabalho periódico ou dependências sem benefício demonstrado.
+- Medir toda a árvore de processos no Windows, inclusive em hardware de referência e máquinas mais capazes, com cargas equivalentes, estado de cache controlado, latência de interação, memória privada/residente, CPU, GPU/VRAM, I/O e energia quando mensuráveis. Metas de RAM e tempo existentes são referências iniciais, não licenças para consumir até o limite. Registrar regressões e justificar trade-offs com evidências.
+- Manter o núcleo Rust e os experimentos existentes. Boa permanece candidato experimental; comparar alternativas como Nova com referência V8 em conformidade, segurança, custo de inicialização, memória, energia e desempenho representativo antes de decidir. Não reescrever componentes funcionais por preferência abstrata.
+- Concluir as entregas funcionais e seus testes antes de micro-otimizações e refinamentos opcionais; incorporar eficiência e segurança desde a arquitetura. Não declarar vitória sem validação no Windows. A expansão multiplataforma fica fora do escopo ativo.
+
 ## Localização do trabalho
 
 - [README](README.md): visão, requisitos e roadmap.
