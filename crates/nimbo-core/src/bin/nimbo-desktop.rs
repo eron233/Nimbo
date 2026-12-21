@@ -655,8 +655,8 @@ mod win {
             }
             let mut page_text = [0u16; 512];
             let len = GetWindowTextW(s.page, page_text.as_mut_ptr(), page_text.len() as i32);
-            let marker = s.local_document.as_ref().and_then(|doc| doc.simple_text("status").ok()).unwrap_or_else(|| "Synthetic local page.".into());
-            if !String::from_utf16_lossy(&page_text[..len.max(0) as usize]).contains(marker.as_str()) {
+            let marker = s.local_document.as_ref().and_then(|doc| doc.simple_text("status").ok()).unwrap_or("Synthetic local page.");
+            if !String::from_utf16_lossy(&page_text[..len.max(0) as usize]).contains(marker) {
                 return Err("Native document text projection failed".into());
             }
             println!("Nimbo DOM to native text: passed");
@@ -704,7 +704,7 @@ mod win {
                 let marker = doc.simple_text("status").map_err(|e| format!("Fixture marker: {e:?}"))?;
                 let mut text = [0u16; 512];
                 let len = GetWindowTextW(state.page, text.as_mut_ptr(), text.len() as i32);
-                if String::from_utf16_lossy(&text[..len.max(0) as usize]).contains(marker.as_str()) != visible {
+                if String::from_utf16_lossy(&text[..len.max(0) as usize]).contains(marker) != visible {
                     return Err("Native local HTTP page marker mismatch".into());
                 }
             }
