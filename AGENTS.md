@@ -31,6 +31,21 @@ Fluxo proposto: dev -> validation -> main. Revisar diffs, testes e dependências
 - Manter o núcleo Rust e os experimentos existentes. Boa permanece candidato experimental; comparar alternativas como Nova com referência V8 em conformidade, segurança, custo de inicialização, memória, energia e desempenho representativo antes de decidir. Não reescrever componentes funcionais por preferência abstrata.
 - Concluir as entregas funcionais e seus testes antes de micro-otimizações e refinamentos opcionais; incorporar eficiência e segurança desde a arquitetura. Não declarar vitória sem validação no Windows. A expansão multiplataforma fica fora do escopo ativo.
 
+## Coordenação das seis frentes de implementação (2026-12-21)
+
+O mantenedor direcionou seis agentes ao Nimbo, com foco exclusivo no Windows. Esta divisão define responsabilidades de trabalho, não comprova que executores estejam ativos.
+
+| Frente | Responsabilidade inicial | Evidência mínima |
+| --- | --- | --- |
+| A1 | Núcleo Rust, abas, navegação, histórico, sessões e recuperação | Testes de estado, cancelamento e regressão no Windows |
+| A2 | Motor HTML/DOM/CSS, layout, tipografia e conformidade | Fixtures locais, testes de layout e resultados de conformidade |
+| A3 | JavaScript e integração com DOM; avaliar Boa e Nova sem substituição prematura | Testes representativos, compatibilidade e medição comparável |
+| A4 | Interface Win32, composição CPU/GPU, entrada e acessibilidade | Smoke nativo e validação funcional no Windows; polimento visual fica para depois |
+| A5 | Rede local de laboratório, privacidade, armazenamento e controles de isolamento defensivos | Testes locais e verificação de fronteiras; sem liberar navegação pública antes dos gates |
+| A6 | Integração Windows, CI, qualidade e medição de recursos | Builds, testes integrados, evidências por SHA e medições reproduzíveis |
+
+Regras de coordenação: usar a branch dev e worktrees locais quando necessário, sem criar uma branch por agente. Consultar o inventário e as entregas existentes antes de implementar; dividir alterações em escopos pequenos e coordenar arquivos compartilhados. Após terminar uma tarefa e validar seus critérios, assumir a próxima tarefa funcional desbloqueada da fila; não ocupar tempo com melhorias opcionais enquanto houver objetivos pendentes. Quando um bloqueio impedir avanço, registrá-lo e seguir para outra tarefa independente. Não marcar tarefas como concluídas sem evidência. A6 coordena a integração e os gates; cada frente continua responsável pelos próprios testes. Não promover a main sem cumprir o fluxo de validação vigente. A atividade real depende de executores disponíveis e não pode ser inferida deste documento.
+
 ## Localização do trabalho
 
 - [README](README.md): visão, requisitos e roadmap.
