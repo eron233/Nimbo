@@ -1879,3 +1879,9 @@ A [prova Windows x64](https://github.com/eron233/Nimbo/actions/runs/50823360526/
 Para testar manualmente num checkout Windows x64 com ambiente Rust já configurado: `cargo +1.85.1 run --locked --offline --release --bin nimbo-desktop -- --local-page-lab`. Na barra, abrir `nimbo://documents`. O modo normal não realiza a troca. A fixture parte de um servidor criado no próprio processo e preso ao loopback; só aceita a resposta sintética esperada. Não aceita endereço HTTP público nem executa scripts. A prova de pixels do §48 continua distinta da prova dos controles nesta janela.
 
 Sites públicos só entram depois que o carregamento de documentos e a execução de conteúdo estiverem isolados, incluindo separação entre origens e verificação de limites do processo real. O modo local não fecha esse requisito nem altera o 10/15 da Lista 1.
+
+### 49.1. Primeira prova do worker JavaScript em AppContainer
+
+Na [execução Windows x64 de `b8d3009`](https://github.com/eron233/Nimbo/actions/runs/50823832232/job/156853046927), o mesmo binário do worker executou uma ação JavaScript fixa em um AppContainer temporário sem capacidades adicionais, após conferir o próprio token e instalar seus limites de recursos. Chamado fora de AppContainer, o modo reservado não concluiu. Essa etapa não usa scripts de páginas, não integra o worker ao processo gráfico e não prova isolamento entre origens.
+
+A verificação independente de restrições negou leitura/escrita no arquivo sintético, mas a conexão TCP expirou; expiração não prova uma negativa de permissão. O job geral permanece vermelho e a navegação externa permanece desativada. Nenhuma capacidade de rede foi adicionada ao worker e nenhuma restrição existente foi afrouxada.
