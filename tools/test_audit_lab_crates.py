@@ -28,7 +28,7 @@ class LabCrateAudit(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             lock, _ = self.make(root, {
-                "Cargo.toml": b'[package]\nlicense = "MIT OR Apache-2.0"\n',
+                "Cargo.toml": b'[package]\nname = "example"\nversion = "1.2.3"\nlicense = "MIT OR Apache-2.0"\n',
                 "LICENSE-MIT": b"synthetic",
             })
             rows = audit(lock, [root])
@@ -39,7 +39,7 @@ class LabCrateAudit(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             lock, _ = self.make(root, {
-                "Cargo.toml": b'[package]\nlicense = "(MIT OR Apache-2.0) AND Unicode-3.0"\n'
+                "Cargo.toml": b'[package]\nname = "example"\nversion = "1.2.3"\nlicense = "(MIT OR Apache-2.0) AND Unicode-3.0"\n'
             })
             self.assertFalse(audit(lock, [root])[0].notice)
             self.assertEqual(audit(lock, [root])[0].license, "(MIT OR Apache-2.0) AND Unicode-3.0")
@@ -47,7 +47,7 @@ class LabCrateAudit(unittest.TestCase):
     def test_missing_then_changed_archive_refuses_evidence(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            lock, archive = self.make(root, {"Cargo.toml": b'[package]\nlicense = "MIT"\n'})
+            lock, archive = self.make(root, {"Cargo.toml": b'[package]\nname = "example"\nversion = "1.2.3"\nlicense = "MIT"\n'})
             with self.assertRaisesRegex(ValueError, "checksum"):
                 archive.write_bytes(b"not the archive in the lock")
                 audit(lock, [root])
@@ -56,11 +56,20 @@ class LabCrateAudit(unittest.TestCase):
                 audit(lock, [root])
 
 
+    def test_manifest_identity_must_match_even_if_checksum_matches(self):
+        for name, version in (("other", "1.2.3"), ("example", "9.0.0")):
+            with self.subTest(name=name, version=version), tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                manifest = f'[package]\nname = "{name}"\nversion = "{version}"\nlicense = "MIT"\n'
+                lock, _ = self.make(root, {"Cargo.toml": manifest.encode()})
+                with self.assertRaisesRegex(ValueError, "identidade"):
+                    audit(lock, [root])
+
     def test_similar_prefix_is_not_a_notice(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             lock, _ = self.make(root, {
-                "Cargo.toml": b'[package]\nlicense = "MIT"\n',
+                "Cargo.toml": b'[package]\nname = "example"\nversion = "1.2.3"\nlicense = "MIT"\n',
                 "LICENSED-FEATURES.txt": b"synthetic",
                 "LICENSE_CHECK.rs": b"synthetic",
             })
@@ -70,7 +79,7 @@ class LabCrateAudit(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             lock, _ = self.make(root, {
-                "Cargo.toml": b'[package]\nlicense-file = "legal/terms.txt"\n',
+                "Cargo.toml": b'[package]\nname = "example"\nversion = "1.2.3"\nlicense-file = "legal/terms.txt"\n',
                 "legal/terms.txt": b"synthetic",
             })
             self.assertTrue(audit(lock, [root])[0].notice)
@@ -80,7 +89,7 @@ class LabCrateAudit(unittest.TestCase):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as d:
                 root = Path(d)
                 lock, _ = self.make(root, {
-                    "Cargo.toml": f'[package]\nlicense-file = "{name}"\n'.encode(),
+                    "Cargo.toml": f'[package]\nname = "example"\nversion = "1.2.3"\nlicense-file = "{name}"\n'.encode(),
                     "LICENSE-MIT": b"an unrelated synthetic notice",
                 })
                 with self.assertRaisesRegex(ValueError, "license-file"):

@@ -48,6 +48,8 @@ def audit(lock: Path, dirs: list[Path]) -> list[Evidence]:
         with tarfile.open(path, "r:gz") as tar:
             with tar.extractfile(f"{package}/Cargo.toml") as manifest:
                 declaration = tomllib.loads(manifest.read().decode("utf-8"))["package"]
+            if (declaration.get("name"), declaration.get("version")) != (entry["name"], entry["version"]):
+                raise ValueError(f"identidade do manifesto não confere: {package}")
             expression = declaration.get("license")
             license_file = declaration.get("license-file")
             if not expression and not license_file:
