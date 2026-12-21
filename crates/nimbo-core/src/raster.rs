@@ -73,6 +73,24 @@ impl Surface {
         Ok(Self { width, height, pixels })
     }
 
+    /// Decode the fixed offline renderer frame. No caller-controlled geometry or format.
+    pub fn from_lab_renderer_frame(frame: &[u8]) -> Result<Self, RasterError> {
+        const WIDTH: u32 = 256;
+        const HEIGHT: u32 = 64;
+        if frame.len() != 12 + WIDTH as usize * HEIGHT as usize * 4 ||
+            &frame[..4] != b"NRP1" || frame[4..8] != WIDTH.to_le_bytes() ||
+            frame[8..12] != HEIGHT.to_le_bytes() {
+            return Err(RasterError::InvalidSize);
+        }
+        let mut surface = Self::new(WIDTH, HEIGHT)?;
+        for (pixel, bytes) in surface.pixels.iter_mut().zip(frame[12..].chunks_exact(4)) {
+            let value = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            if value & 0xff000000 != 0 { return Err(RasterError::InvalidDocument); }
+            *pixel = value;
+        }
+        Ok(surface)
+    }
+
     pub fn width(&self) -> u32 { self.width }
     pub fn height(&self) -> u32 { self.height }
     pub fn pixels(&self) -> &[u32] { &self.pixels }
