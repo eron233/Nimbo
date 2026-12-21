@@ -1,0 +1,32 @@
+name: Windows HTTPS transport diagnostic
+on:
+  push:
+    branches: [dev, validation]
+    paths:
+      - 'crates/nimbo-core/src/bin/nimbo-network-probe.rs'
+      - '.github/workflows/windows-network-probe.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  https:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.85.1 --profile minimal
+      - name: Test diagnostic limits
+        run: cargo +1.85.1 test --locked --offline --bin nimbo-network-probe
+      - name: Compile native Windows diagnostic
+        run: cargo +1.85.1 build --release --locked --offline --bin nimbo-network-probe
+      - name: Connect to fixed public example without rendering
+        shell: pwsh
+        run: |
+          $output = & ./target/release/nimbo-network-probe.exe --probe-example
+          $output | Write-Host
+          if ($LASTEXITCODE -ne 0 -or ($output -join ' ') -notmatch 'Nimbo HTTPS diagnostic: status=2[0-9]{2}; bytes=[1-9][0-9]*; no rendering') {
+            throw 'HTTPS transport diagnostic failed or returned no evidence.'
+          }
