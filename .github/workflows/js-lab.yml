@@ -54,6 +54,34 @@ jobs:
             throw 'Real worker did not attest AppContainer and complete the trusted fixture.'
           }
 
+      - name: Check fixed HTTPS origin from Windows CI only
+        if: runner.os == 'Windows' && !cancelled() && steps.archive-fetch.outcome == 'success'
+        shell: pwsh
+        run: |
+          # Transport only: no renderer, no redirects, no credentials, no response body.
+          $ErrorActionPreference = 'Stop'
+          $handler = [System.Net.Http.SocketsHttpHandler]::new()
+          $handler.AllowAutoRedirect = $false
+          $handler.UseCookies = $false
+          $handler.UseProxy = $false
+          $handler.Credentials = $null
+          $handler.PreAuthenticate = $false
+          $handler.ConnectTimeout = [TimeSpan]::FromSeconds(6)
+          $handler.MaxResponseHeadersLength = 16
+          $client = [System.Net.Http.HttpClient]::new($handler)
+          $client.Timeout = [TimeSpan]::FromSeconds(12)
+          $request = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Head, [uri]'https://example.com/')
+          $response = $null
+          try {
+            $response = $client.Send($request, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead)
+            if ([int]$response.StatusCode -ne 200) { throw "Unexpected status $([int]$response.StatusCode) for fixed HTTPS origin." }
+            Write-Host 'Windows CI HTTPS: HEAD 200 with system certificate verification; no response body consumed.'
+          } finally {
+            if ($null -ne $response) { $response.Dispose() }
+            $request.Dispose()
+            $client.Dispose()
+          }
+
       - name: Verify Windows AppContainer restrictions
         if: runner.os == 'Windows' && !cancelled() && steps.archive-fetch.outcome == 'success'
         shell: pwsh
