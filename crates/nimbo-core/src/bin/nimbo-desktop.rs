@@ -204,6 +204,7 @@ mod win {
     struct Window {
         model: DesktopModel,
         local_document: Option<nimbo_core::dom::Document>,
+        worker_surface: Option<Surface>,
         tab: Handle,
         buttons: [Handle; 7],
         address: Handle,
@@ -291,6 +292,12 @@ mod win {
                     let width = (rect.right - 40).clamp(0, 1920) as u32;
                     let height = (rect.bottom - 298).clamp(0, 1080) as u32;
                     if let Some(page) = state.model.active_page() {
+                        if address(page) == LocalDestination::Documents.address() {
+                            if let Some(surface) = state.worker_surface.as_ref() {
+                                present(dc, 20, 264, surface);
+                                return;
+                            }
+                        }
                         let surface = if let Some(doc) = lab_document(state, page) {
                             local_page::render(doc, width, height)
                         } else { fixture_scene(page, width, height) };
@@ -359,7 +366,9 @@ mod win {
         if state.history_visible {
             set_text(state.page, &state.model.history_preview());
         } else if let Some(page) = state.model.active_page() {
-            if let Some(doc) = lab_document(state, page) {
+            if state.worker_surface.is_some() && address(page) == LocalDestination::Documents.address() {
+                set_text(state.page, "Nimbo transport fixture (worker pixels)");
+            } else if let Some(doc) = lab_document(state, page) {
                 set_text(state.page, &doc.display_text());
             } else {
                 set_text(state.page, &body(page));
@@ -530,7 +539,7 @@ mod win {
         }
     }
 
-    unsafe fn create_controls(hwnd: Handle, instance: Handle, local_document: Option<nimbo_core::dom::Document>) -> Result<Window, String> {
+    unsafe fn create_controls(hwnd: Handle, instance: Handle, local_document: Option<nimbo_core::dom::Document>, worker_surface: Option<Surface>) -> Result<Window, String> {
         let model = DesktopModel::new().map_err(|e| e.to_string())?;
         let tab = child(hwnd, instance, "SysTabControl32", "", WS_TABSTOP, 100)?;
         let mut buttons = [0; 7];
@@ -553,7 +562,7 @@ mod win {
         EnableWindow(clear_history_button, 0);
         let page = child(hwnd, instance, "STATIC", "", 0, 111)?;
         let status = child(hwnd, instance, "STATIC", "", 0, 112)?;
-        Ok(Window { model, local_document, tab, buttons, address, go, favorite_toggle, favorite_buttons, history_button, clear_history_button, history_visible: false, page, status })
+        Ok(Window { model, local_document, worker_surface, tab, buttons, address, go, favorite_toggle, favorite_buttons, history_button, clear_history_button, history_visible: false, page, status })
     }
 
     #[cfg(all(test, target_arch = "x86_64"))]
@@ -655,7 +664,12 @@ mod win {
             }
             let mut page_text = [0u16; 512];
             let len = GetWindowTextW(s.page, page_text.as_mut_ptr(), page_text.len() as i32);
-            let marker = s.local_document.as_ref().and_then(|doc| doc.simple_text("status").ok()).unwrap_or("Synthetic local page.");
+            let marker = if let Some(surface) = s.worker_surface.as_ref() {
+                if !surface.pixels().contains(&0xff0000) || s.local_document.is_some() {
+                    return Err("Separate renderer pixel evidence missing".into());
+                }
+                "Nimbo transport fixture (worker pixels)"
+            } else { s.local_document.as_ref().and_then(|doc| doc.simple_text("status").ok()).unwrap_or("Synthetic local page.") };
             if !String::from_utf16_lossy(&page_text[..len.max(0) as usize]).contains(marker) {
                 return Err("Native document text projection failed".into());
             }
@@ -700,8 +714,9 @@ mod win {
         let check_lab_marker = |visible: bool| WINDOW.with(|slot| {
             let borrow = slot.borrow();
             let state = borrow.as_ref().ok_or("Missing native state")?;
-            if let Some(doc) = state.local_document.as_ref() {
-                let marker = doc.simple_text("status").map_err(|e| format!("Fixture marker: {e:?}"))?;
+            let marker = if state.worker_surface.is_some() { Some("Nimbo transport fixture (worker pixels)") }
+                else { state.local_document.as_ref().map(|doc| doc.simple_text("status")).transpose().map_err(|e| format!("Fixture marker: {e:?}"))? };
+            if let Some(marker) = marker {
                 let mut text = [0u16; 512];
                 let len = GetWindowTextW(state.page, text.as_mut_ptr(), text.len() as i32);
                 if String::from_utf16_lossy(&text[..len.max(0) as usize]).contains(marker) != visible {
@@ -825,7 +840,8 @@ mod win {
     }
 
     pub fn run(smoke_only: bool, local_page_lab: bool, transport_fixture: bool) -> Result<(), String> {
-        let local_document = if transport_fixture { Some(local_page::load_transport_fixture()?) } else if local_page_lab { Some(local_page::load()?) } else { None };
+        let local_document = if local_page_lab { Some(local_page::load()?) } else { None };
+        let worker_surface = if transport_fixture { Some(local_page::load_worker_surface()?) } else { None };
         // All FFI is in this module. No external input or untrusted page content.
         unsafe {
             let instance = GetModuleHandleW(ptr::null());
@@ -843,7 +859,7 @@ mod win {
                 WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, i32::MIN, i32::MIN, 900, 580,
                 0, 0, instance, ptr::null_mut());
             if hwnd == 0 { return Err(last_error("CreateWindowExW")); }
-            let state = match create_controls(hwnd, instance, local_document) {
+            let state = match create_controls(hwnd, instance, local_document, worker_surface) {
                 Ok(s) => s,
                 Err(e) => { DestroyWindow(hwnd); return Err(e); }
             };
@@ -864,7 +880,8 @@ mod win {
                 if result.is_ok() {
                     println!("Nimbo native Windows smoke: passed");
                     if local_page_lab { println!("Nimbo local HTTP page via Win32 address: passed"); }
-                    if transport_fixture { println!("Nimbo transport fixture via Win32 address: passed"); }
+                    if transport_fixture { println!("Nimbo transport fixture via Win32 address: passed");
+                        println!("Nimbo separate renderer pixels in native state: passed"); }
                 }
                 return result;
             }
