@@ -99,3 +99,71 @@ pub fn load_transport_fixture() -> Result<dom::Document, String> {
     }
     dom::parse(FIXTURE).map_err(|e| format!("Transport fixture DOM: {e:?}"))
 }
+
+// Offline two-process path. The trusted sibling binaries accept only compiled-in fixtures.
+// Input is smaller than a pipe buffer, output is read concurrently and capped.
+pub fn load_worker_surface() -> Result<raster::Surface, String> {
+    use std::process::{Command, Stdio};
+    const FRAME: &[u8] = b"<div><p id='status'>Nimbo transport fixture</p></div>";
+    const LIMIT_BYTES: usize = 12 + 256 * 64 * 4;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    // Reuse the existing bounded transport fixture loader's protocol by collecting
+    // the exact synthetic transport frame, without parsing HTML in the desktop.
+    let transport = Command::new(exe.with_file_name("nimbo-network-probe.exe"))
+        .arg("--fixture-frame").stdin(Stdio::null()).stdout(Stdio::piped())
+        .stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+    let frame = bounded_output(transport, 8 + FRAME.len())?;
+    if frame.len() != 8 + FRAME.len() || &frame[..4] != b"NHT1" ||
+        frame[4..8] != (FRAME.len() as u32).to_le_bytes() || &frame[8..] != FRAME {
+        return Err("Unexpected transport fixture frame".into());
+    }
+    let mut renderer = Command::new(exe.with_file_name("nimbo-render-worker.exe"))
+        .arg("--offline-fixture").stdin(Stdio::piped()).stdout(Stdio::piped())
+        .stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+    let input = renderer.stdin.take().ok_or_else(|| std::io::Error::other("Missing renderer input"))
+        .and_then(|mut stdin| stdin.write_all(&frame));
+    if let Err(e) = input {
+        let _ = renderer.kill(); let _ = renderer.wait();
+        return Err(e.to_string());
+    }
+    let pixels = bounded_output(renderer, LIMIT_BYTES)?;
+    raster::Surface::from_lab_renderer_frame(&pixels).map_err(|e| format!("Worker pixels: {e:?}"))
+}
+
+fn bounded_output(mut child: std::process::Child, maximum: usize) -> Result<Vec<u8>, String> {
+    use std::{sync::mpsc, thread, time::Instant};
+    let start = Instant::now();
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill(); let _ = child.wait();
+        return Err("Missing worker output".into());
+    };
+    let (tx, rx) = mpsc::sync_channel(1);
+    if thread::Builder::new().spawn(move || {
+        let mut bytes = Vec::new();
+        let result = stdout.take((maximum + 1) as u64).read_to_end(&mut bytes);
+        let _ = tx.send(result.map(|_| bytes));
+    }).is_err() {
+        let _ = child.kill(); let _ = child.wait();
+        return Err("Worker output reader failed".into());
+    }
+    loop {
+        if start.elapsed() >= LIMIT {
+            let _ = child.kill(); let _ = child.wait();
+            return Err("Worker output timeout".into());
+        }
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => {
+                let bytes = rx.recv_timeout(LIMIT.saturating_sub(start.elapsed()))
+                    .map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+                if bytes.len() > maximum { return Err("Worker output limit exceeded".into()); }
+                return Ok(bytes);
+            }
+            Ok(Some(_)) => return Err("Worker failed".into()),
+            Ok(None) => thread::sleep(Duration::from_millis(5)),
+            Err(e) => {
+                let _ = child.kill(); let _ = child.wait();
+                return Err(e.to_string());
+            }
+        }
+    }
+}
