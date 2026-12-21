@@ -127,6 +127,10 @@ mod win {
         fn PostQuitMessage(code: i32);
         fn SendMessageW(hwnd: Handle, msg: u32, wp: usize, lp: isize) -> LResult;
         fn GetClientRect(hwnd: Handle, rect: *mut Rect) -> i32;
+        fn GetFocus() -> Handle;
+        fn SetFocus(hwnd: Handle) -> Handle;
+        fn GetDlgItem(hwnd: Handle, id: i32) -> Handle;
+        fn IsWindowEnabled(hwnd: Handle) -> i32;
         fn MoveWindow(hwnd: Handle, x: i32, y: i32, w: i32, h: i32, repaint: i32) -> i32;
         fn SetWindowTextW(hwnd: Handle, text: *const u16) -> i32;
         fn GetWindowTextW(hwnd: Handle, text: *mut u16, capacity: i32) -> i32;
@@ -159,6 +163,7 @@ mod win {
     const ADDRESS_LIMIT: usize = 127;
     const GO: usize = 113;
     const TOGGLE_HISTORY: usize = 118;
+    const CLEAR_HISTORY: usize = 119;
     const TOGGLE_FAVORITE: usize = 114;
     const FAVORITE_BUTTONS: [(usize, LocalDestination, &str); 3] = [
         (115, LocalDestination::NewTab, "New tab"),
@@ -193,6 +198,7 @@ mod win {
         go: Handle,
         favorite_toggle: Handle,
         history_button: Handle,
+        clear_history_button: Handle,
         history_visible: bool,
         favorite_buttons: [Handle; 3],
         page: Handle,
@@ -234,7 +240,10 @@ mod win {
             MoveWindow(*control, 144 + index as i32 * 92, 112, 86, 25, 1);
         }
         MoveWindow(state.history_button, 420, 112, 120, 25, 1);
-        MoveWindow(state.page, 20, 154, (w - 40).max(0), 100.min((h - 192).max(0)), 1);
+        MoveWindow(state.clear_history_button, 20, 142, 148, 25, 1);
+        let page_top = if state.history_visible { 174 } else { 154 };
+        MoveWindow(state.page, 20, page_top, (w - 40).max(0),
+            100.min((h - page_top - 38).max(0)), 1);
         MoveWindow(state.status, 8, (h - 27).max(0), (w - 16).max(0), 20, 1);
         InvalidateRect(parent, ptr::null(), 1);
     }
@@ -309,11 +318,22 @@ mod win {
         for (index, (_, page, _)) in FAVORITE_BUTTONS.iter().enumerate() {
             EnableWindow(state.favorite_buttons[index], is_favorite(&state.model, *page) as i32);
         }
-        EnableWindow(state.buttons[2], state.model.can_go_back() as i32);
-        EnableWindow(state.buttons[3], state.model.can_go_forward() as i32);
+        refresh_history_controls(state);
         EnableWindow(state.buttons[6], state.model.can_reopen_tab() as i32);
         set_text(state.status, "OFFLINE | Ctrl+T/W: open/close | Ctrl+Shift+T: reopen | Ctrl+Tab: switch");
         Ok(())
+    }
+
+    unsafe fn refresh_history_controls(state: &Window) {
+        let back = state.model.can_go_back();
+        let forward = state.model.can_go_forward();
+        let clear = state.history_visible && (back || forward);
+        if !clear && GetFocus() == state.clear_history_button {
+            SetFocus(state.history_button);
+        }
+        EnableWindow(state.buttons[2], back as i32);
+        EnableWindow(state.buttons[3], forward as i32);
+        EnableWindow(state.clear_history_button, clear as i32);
     }
 
     unsafe fn refresh_page(state: &Window) {
@@ -412,10 +432,29 @@ mod win {
                         if source == 0 && lp == state.history_button {
                             state.history_visible = !state.history_visible;
                             set_text(state.history_button, if state.history_visible { "Close history" } else { "History" });
+                            refresh_history_controls(state);
+                            ShowWindow(state.clear_history_button, if state.history_visible { 8 } else { 0 });
                             refresh_page(state);
+                            layout(hwnd, state);
                         }
                     });
                     InvalidateRect(hwnd, ptr::null(), 1);
+                    return 0;
+                }
+                if id == CLEAR_HISTORY {
+                    with_state(|state| {
+                        if source == 0 && lp == state.clear_history_button && state.history_visible &&
+                            (state.model.can_go_back() || state.model.can_go_forward()) {
+                            match state.model.execute(Command::ClearHistory) {
+                                Ok(()) => {
+                                    refresh_page(state);
+                                    refresh_history_controls(state);
+                                    set_text(state.status, "Tab history cleared. Current page kept.");
+                                }
+                                Err(error) => set_text(state.status, &error.to_string()),
+                            }
+                        }
+                    });
                     return 0;
                 }
                 if id == TOGGLE_FAVORITE || FAVORITE_BUTTONS.iter().any(|(cmd, _, _)| *cmd == id) {
@@ -486,9 +525,12 @@ mod win {
             favorite_buttons[index] = child(hwnd, instance, "BUTTON", label, WS_TABSTOP, *id)?;
         }
         let history_button = child(hwnd, instance, "BUTTON", "History", WS_TABSTOP, TOGGLE_HISTORY)?;
+        let clear_history_button = child(hwnd, instance, "BUTTON", "Clear tab history", WS_TABSTOP, CLEAR_HISTORY)?;
+        ShowWindow(clear_history_button, 0);
+        EnableWindow(clear_history_button, 0);
         let page = child(hwnd, instance, "STATIC", "", 0, 111)?;
         let status = child(hwnd, instance, "STATIC", "", 0, 112)?;
-        Ok(Window { model, tab, buttons, address, go, favorite_toggle, favorite_buttons, history_button, history_visible: false, page, status })
+        Ok(Window { model, tab, buttons, address, go, favorite_toggle, favorite_buttons, history_button, clear_history_button, history_visible: false, page, status })
     }
 
     unsafe fn raster_smoke() -> Result<(), String> {
@@ -666,6 +708,29 @@ mod win {
         if !native_page().contains("> nimbo://about") {
             return Err("Native history did not return to the previous tab".into());
         }
+        SendMessageW(hwnd, WM_COMMAND, DOCS, 0);
+        SendMessageW(hwnd, WM_COMMAND, BACK, 0);
+        if !native_page().contains("> nimbo://about") || !native_page().contains("  nimbo://documents") {
+            return Err("Missing native history fixture before clearing".into());
+        }
+        let clear = GetDlgItem(hwnd, CLEAR_HISTORY as i32);
+        if clear == 0 || IsWindowEnabled(clear) == 0 {
+            return Err("Native clear-history button missing or disabled".into());
+        }
+        let edit = WINDOW.with(|slot| slot.borrow().as_ref().map(|state| state.address))
+            .ok_or("Missing address control")?;
+        set_text(edit, "nimbo://documents");
+        let before = native_page();
+        SendMessageW(hwnd, WM_COMMAND, CLEAR_HISTORY, history);
+        if native_page() != before {
+            return Err("Wrong control cleared native history".into());
+        }
+        SendMessageW(hwnd, WM_COMMAND, CLEAR_HISTORY, clear);
+        if native_page() != "Tab history | 1/1\r\n> nimbo://about" ||
+            IsWindowEnabled(clear) != 0 {
+            return Err("Native clear-history did not keep only the current page".into());
+        }
+        check_address("nimbo://documents")?;
         SendMessageW(hwnd, WM_COMMAND, TOGGLE_HISTORY, history);
         if !native_page().starts_with("About Nimbo") {
             return Err("Native history did not restore page text".into());
