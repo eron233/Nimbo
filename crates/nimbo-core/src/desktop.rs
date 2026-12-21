@@ -7,6 +7,7 @@ pub enum Command {
     CloseTab,
     ReopenTab,
     Select(usize),
+    CycleTab { backwards: bool },
     Back,
     Forward,
     Documents,
@@ -61,6 +62,16 @@ impl DesktopModel {
                     let nav = self.session.start_navigation(id, page)?;
                     self.session.finish_navigation(id, nav)?;
                 }
+            }
+            Command::CycleTab { backwards } => {
+                let index = self.selected_index().ok_or(CoreError::UnknownTab)?;
+                let count = self.session.tabs().len();
+                let target = if backwards {
+                    if index == 0 { count - 1 } else { index - 1 }
+                } else {
+                    (index + 1) % count
+                };
+                return self.execute(Command::Select(target));
             }
             Command::NewTab | Command::ReopenTab | Command::Select(_) => unreachable!(),
         }
@@ -173,6 +184,40 @@ mod tests {
         assert_eq!(model.active_page().map(address), Some("nimbo://documents"));
         model.execute(Command::Forward).unwrap();
         assert_eq!(model.active_page().map(address), Some("nimbo://about"));
+    }
+
+    #[test]
+    fn cycles_tabs_at_both_edges_without_changing_history() {
+        let mut model = DesktopModel::new().unwrap();
+        model.execute(Command::Documents).unwrap();
+        model.execute(Command::About).unwrap();
+        model.execute(Command::Back).unwrap();
+        let first = model.session().active();
+        model.execute(Command::NewTab).unwrap();
+        model.execute(Command::About).unwrap();
+        model.execute(Command::NewTab).unwrap();
+        let last = model.session().active();
+        model.execute(Command::CycleTab { backwards: false }).unwrap();
+        assert_eq!(model.session().active(), first);
+        assert_eq!(model.active_page().map(address), Some("nimbo://documents"));
+        assert!(model.can_go_forward());
+        model.execute(Command::CycleTab { backwards: true }).unwrap();
+        assert_eq!(model.session().active(), last);
+        model.execute(Command::CycleTab { backwards: true }).unwrap();
+        assert_eq!(model.selected_index(), Some(1));
+        assert_eq!(model.active_page().map(address), Some("nimbo://about"));
+        assert_eq!(model.session().tabs().len(), 3);
+    }
+
+    #[test]
+    fn cycling_one_tab_preserves_it() {
+        let mut model = DesktopModel::new().unwrap();
+        let id = model.session().active();
+        for backwards in [true, false] {
+            model.execute(Command::CycleTab { backwards }).unwrap();
+            assert_eq!(model.session().active(), id);
+            assert_eq!(model.session().tabs().len(), 1);
+        }
     }
 
     #[test]

@@ -73,6 +73,10 @@ mod win {
         min_track: Point, max_track: Point,
     }
 
+    #[repr(C)]
+    struct Accel { flags: u8, key: u16, command: u16 }
+    const _: [(); 6] = [(); size_of::<Accel>()];
+
     #[link(name = "kernel32")]
     extern "system" {
         fn GetModuleHandleW(name: *const u16) -> Handle;
@@ -110,6 +114,9 @@ mod win {
         fn TranslateMessage(msg: *const Msg) -> i32;
         fn DispatchMessageW(msg: *const Msg) -> LResult;
         fn IsDialogMessageW(hwnd: Handle, msg: *mut Msg) -> i32;
+        fn CreateAcceleratorTableW(entries: *const Accel, count: i32) -> Handle;
+        fn TranslateAcceleratorW(hwnd: Handle, table: Handle, msg: *mut Msg) -> i32;
+        fn DestroyAcceleratorTable(table: Handle) -> i32;
         fn PostQuitMessage(code: i32);
         fn SendMessageW(hwnd: Handle, msg: u32, wp: usize, lp: isize) -> LResult;
         fn GetClientRect(hwnd: Handle, rect: *mut Rect) -> i32;
@@ -149,6 +156,10 @@ mod win {
     const DOCS: usize = 105;
     const ABOUT: usize = 106;
     const REOPEN: usize = 107;
+    const NEXT_TAB: usize = 108;
+    const PREVIOUS_TAB: usize = 109;
+    const CTRL_KEY: u8 = 0x01 | 0x08;
+    const SHIFT_KEY: u8 = 0x04;
 
     fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().chain(Some(0)).collect()
@@ -267,7 +278,7 @@ mod win {
         EnableWindow(state.buttons[2], state.model.can_go_back() as i32);
         EnableWindow(state.buttons[3], state.model.can_go_forward() as i32);
         EnableWindow(state.buttons[6], state.model.can_reopen_tab() as i32);
-        set_text(state.status, "OFFLINE LABORATORY - no web engine or Internet access");
+        set_text(state.status, "OFFLINE | Ctrl+T/W: open/close | Ctrl+Shift+T: reopen | Ctrl+Tab: switch");
         Ok(())
     }
 
@@ -298,12 +309,20 @@ mod win {
             }
             WM_SIZE => { with_state(|state| layout(hwnd, state)); 0 }
             WM_PAINT => { paint_window(hwnd); 0 }
-            WM_COMMAND if (wp >> 16) & 0xffff == 0 => {
-                let cmd = match wp & 0xffff {
+            WM_COMMAND => {
+                let id = wp & 0xffff;
+                let source = (wp >> 16) & 0xffff;
+                if source != 0 && !(source == 1 && lp == 0 &&
+                    matches!(id, NEW | CLOSE | REOPEN | NEXT_TAB | PREVIOUS_TAB)) {
+                    return DefWindowProcW(hwnd, msg, wp, lp);
+                }
+                let cmd = match id {
                     NEW => Command::NewTab, CLOSE => Command::CloseTab,
                     BACK => Command::Back, FORWARD => Command::Forward,
                     DOCS => Command::Documents, ABOUT => Command::About,
                     REOPEN => Command::ReopenTab,
+                    NEXT_TAB => Command::CycleTab { backwards: false },
+                    PREVIOUS_TAB => Command::CycleTab { backwards: true },
                     _ => return DefWindowProcW(hwnd, msg, wp, lp),
                 };
                 with_state(|state| execute(state, cmd));
@@ -450,22 +469,38 @@ mod win {
                 if result.is_ok() { println!("Nimbo native Windows smoke: passed"); }
                 return result;
             }
+            let keys = [
+                Accel { flags: CTRL_KEY, key: b'T' as u16, command: NEW as u16 },
+                Accel { flags: CTRL_KEY, key: b'W' as u16, command: CLOSE as u16 },
+                Accel { flags: CTRL_KEY | SHIFT_KEY, key: b'T' as u16, command: REOPEN as u16 },
+                Accel { flags: CTRL_KEY, key: 9, command: NEXT_TAB as u16 },
+                Accel { flags: CTRL_KEY | SHIFT_KEY, key: 9, command: PREVIOUS_TAB as u16 },
+            ];
+            let shortcuts = CreateAcceleratorTableW(keys.as_ptr(), keys.len() as i32);
+            if shortcuts == 0 {
+                let error = last_error("CreateAcceleratorTableW");
+                DestroyWindow(hwnd);
+                return Err(error);
+            }
             ShowWindow(hwnd, 5);
             UpdateWindow(hwnd);
             let mut msg = Msg::default();
-            loop {
+            let result = loop {
                 match GetMessageW(&mut msg, 0, 0, 0) {
-                    -1 => return Err(last_error("GetMessageW")),
-                    0 => break,
+                    -1 => break Err(last_error("GetMessageW")),
+                    0 => break Ok(()),
                     _ => {
-                        if IsDialogMessageW(hwnd, &mut msg) == 0 {
+                        if TranslateAcceleratorW(hwnd, shortcuts, &mut msg) == 0 &&
+                            IsDialogMessageW(hwnd, &mut msg) == 0 {
                             TranslateMessage(&msg);
                             DispatchMessageW(&msg);
                         }
                     }
                 }
-            }
-            Ok(())
+            };
+            DestroyAcceleratorTable(shortcuts);
+            if result.is_err() { DestroyWindow(hwnd); }
+            result
         }
     }
 }
