@@ -359,7 +359,8 @@ mod windows {
         }
     }
 
-    fn worker_positive()->Result<(),String> {
+    fn worker_positive(renderer: bool)->Result<(),String> {
+        let executable = if renderer { "nimbo-render-worker.exe" } else { "nimbo-js-worker.exe" };
         if is_appcontainer()? { return Err("Parent unexpectedly sandboxed".into()); }
         let nonce=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e|e.to_string())?.as_nanos();
         let name=format!("Nimbo.WorkerProbe.{}.{}",std::process::id(),nonce);
@@ -368,8 +369,8 @@ mod windows {
         let scratch=Scratch(path);
         let public=scratch.0.join("launch");
         fs::create_dir(&public).map_err(|e|e.to_string())?;
-        let source=std::env::current_exe().map_err(|e|e.to_string())?.with_file_name("nimbo-js-worker.exe");
-        let exe=public.join("nimbo-js-worker.exe");
+        let source=std::env::current_exe().map_err(|e|e.to_string())?.with_file_name(executable);
+        let exe=public.join(executable);
         fs::copy(source,&exe).map_err(|e|e.to_string())?;
         let profile=Profile::new(&name)?;
         let sid=profile.sid_string()?;
@@ -383,9 +384,11 @@ mod windows {
         if mismatch_code != 1 { return Err(format!("Real worker did not reject the wrong profile ({mismatch_code})")); }
         let (code,_)=launch_command(&profile,&exe,cmd,&public)?;
         if code != 0 { return Err(format!("Isolated worker fixture rejected or failed ({code})")); }
-        println!("Nimbo real AppContainer worker: trusted fixture passed");
+        if renderer { println!("Nimbo real AppContainer renderer: trusted fixture passed"); }
+        else { println!("Nimbo real AppContainer worker: trusted fixture passed"); }
         require_no_loopback_exemption(&profile)?;
-        println!("Nimbo real AppContainer worker: no Windows loopback exemption for exact profile");
+        if renderer { println!("Nimbo real AppContainer renderer: no Windows loopback exemption for exact profile"); }
+        else { println!("Nimbo real AppContainer worker: no Windows loopback exemption for exact profile"); }
         Ok(())
     }
 
@@ -393,7 +396,8 @@ mod windows {
         let args:Vec<_>=std::env::args_os().skip(1).collect();
         match args.as_slice() {
             []=>match parent(){Ok(())=>0,Err(e)=>{eprintln!("{e}");1}},
-            [mode] if mode=="--worker-positive"=>match worker_positive(){Ok(())=>0,Err(e)=>{eprintln!("{e}");1}},
+            [mode] if mode=="--worker-positive"=>match worker_positive(false){Ok(())=>0,Err(e)=>{eprintln!("{e}");1}},
+            [mode] if mode=="--renderer-positive"=>match worker_positive(true){Ok(())=>0,Err(e)=>{eprintln!("{e}");1}},
             [mode,private,address] if mode=="--child"=>{
                 match address.to_str().and_then(|s|s.parse().ok()){Some(a)=>child(Path::new(private),a),None=>2}
             }
