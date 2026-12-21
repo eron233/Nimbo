@@ -1871,3 +1871,11 @@ Blobs: `LICENSE-MIT` = `d87a9e81ddc8b3e77715796fa28b983c3f9ee4b1`; `LICENSE-UNLI
 - No [CI JavaScript da mesma revisão](https://github.com/eron233/Nimbo/actions/runs/50821589263/job/156845261015), as fixtures offline passaram, mas a verificação AppContainer falhou. O bloqueio de navegação externa permanece. O próximo marco distinto é integrar a página à navegação de laboratório e confirmar, separadamente, o isolamento do processo que executaria scripts.
 
 Prova parcial funcional; nenhum critério de §8 foi fechado nesta rodada. Lista 1: 10/15.
+
+## 49. Página local pela barra na janela visível
+
+A [prova Windows x64](https://github.com/eron233/Nimbo/actions/runs/50823360526/job/156851414830) abre a janela própria em modo opt-in, envia `nimbo://documents` ao controle de endereço e confirma o marcador `Nimbo HTTP local` no controle de conteúdo. Ao voltar para a página anterior, o marcador some. O teste usa comandos Win32 no próprio processo, não teclado físico. O ensaio falhou antes da implementação e passou depois.
+
+Para testar manualmente num checkout Windows x64 com ambiente Rust já configurado: `cargo +1.85.1 run --locked --offline --release --bin nimbo-desktop -- --local-page-lab`. Na barra, abrir `nimbo://documents`. O modo normal não realiza a troca. A fixture parte de um servidor criado no próprio processo e preso ao loopback; só aceita a resposta sintética esperada. Não aceita endereço HTTP público nem executa scripts. A prova de pixels do §48 continua distinta da prova dos controles nesta janela.
+
+Sites públicos só entram depois que o carregamento de documentos e a execução de conteúdo estiverem isolados, incluindo separação entre origens e verificação de limites do processo real. O modo local não fecha esse requisito nem altera o 10/15 da Lista 1.
