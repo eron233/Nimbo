@@ -332,7 +332,11 @@ mod windows {
         let icacls=PathBuf::from(std::env::var_os("SystemRoot").ok_or("SystemRoot missing")?).join("System32").join("icacls.exe");
         let result=Command::new(icacls).arg(&public).arg("/grant:r").arg(format!("*{sid}:(OI)(CI)(RX)")).arg("/T").output().map_err(|e|e.to_string())?;
         if !result.status.success() { return Err("Temporary worker executable ACL failed".into()); }
-        let mut cmd=OsString::from("\""); cmd.push(&exe); cmd.push("\" --isolated-fixture-smoke");
+        let mut cmd=OsString::from("\""); cmd.push(&exe); cmd.push("\" --isolated-fixture-smoke "); cmd.push(&sid);
+        let other=Profile::new(&format!("{name}.other"))?;
+        let mut mismatch=OsString::from("\""); mismatch.push(&exe); mismatch.push("\" --isolated-fixture-smoke "); mismatch.push(other.sid_string()?);
+        let (mismatch_code,_)=launch_command(&profile,&exe,mismatch,&public)?;
+        if mismatch_code != 1 { return Err(format!("Real worker did not reject the wrong profile ({mismatch_code})")); }
         let (code,_)=launch_command(&profile,&exe,cmd,&public)?;
         if code != 0 { return Err(format!("Isolated worker fixture rejected or failed ({code})")); }
         println!("Nimbo real AppContainer worker: trusted fixture passed");
