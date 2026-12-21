@@ -131,3 +131,13 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $output -notcontains 'Nimbo local HTTP page via Win32 address: passed') {
             throw 'Local HTTP mode did not confirm the synthetic page through its address control.'
           }
+
+      - name: Display synthetic response from a separate transport process
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $output = & ./target/release/nimbo-desktop.exe --smoke --transport-fixture-smoke
+          $output | Write-Host
+          if ($LASTEXITCODE -ne 0 -or $output -notcontains 'Nimbo transport fixture via Win32 address: passed') {
+            throw 'Native transport fixture integration did not produce evidence.'
+          }
