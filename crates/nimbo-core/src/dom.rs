@@ -96,12 +96,23 @@ impl Document {
         Ok(())
     }
 
+    /// Read the first title from a document head. This is metadata, never markup.
+    pub fn document_title(&self) -> Option<String> {
+        let node = self.nodes.iter().find(|n| matches!(&n.kind, Kind::Element { tag, .. } if tag == "title") && n.parent.is_some_and(|p| matches!(&self.nodes[p.0].kind, Kind::Element { tag, .. } if tag == "head")))?;
+        let mut text = String::new();
+        for &child in &node.children {
+            if let Kind::Text(value) = &self.nodes[child.0].kind { text.push_str(value); }
+        }
+        Some(text.split_whitespace().collect::<Vec<_>>().join(" "))
+    }
+
     /// A plain-text projection for the native lab, not HTML innerText.
     pub fn display_text(&self) -> String {
         fn visit(doc: &Document, id: NodeId, text: &mut String) {
             let node = &doc.nodes[id.0];
             match &node.kind {
                 Kind::Text(s) => text.push_str(s),
+                Kind::Element { tag, .. } if matches!(tag.as_str(), "head" | "title" | "meta") => {},
                 Kind::Element { tag, .. } if tag == "br" => text.push('\n'),
                 _ => {
                     for &child in &node.children { visit(doc, child, text); }
@@ -126,7 +137,7 @@ impl Document {
 }
 
 fn allowed_tag(tag: &str) -> bool {
-    matches!(tag, "html" | "body" | "main" | "section" | "div" | "h1" | "h2" |
+    matches!(tag, "html" | "head" | "title" | "meta" | "body" | "main" | "section" | "div" | "h1" | "h2" |
         "p" | "span" | "strong" | "em" | "ul" | "ol" | "li" | "br")
 }
 
@@ -231,6 +242,16 @@ pub fn parse(source: &str) -> Result<Document, ParseError> {
         }
         let tag = c.name()?;
         if !allowed_tag(&tag) { return Err(ParseError::UnsupportedTag); }
+        let parent_tag = match &doc.nodes[parent.0].kind {
+            Kind::Element { tag, .. } => Some(tag.as_str()),
+            _ => None,
+        };
+        if parent_tag == Some("title") ||
+            (parent_tag == Some("head") && !matches!(tag.as_str(), "title" | "meta")) ||
+            (matches!(tag.as_str(), "title" | "meta") && parent_tag != Some("head")) ||
+            (tag == "head" && parent_tag != Some("html")) {
+            return Err(ParseError::Syntax);
+        }
         let mut attributes = Vec::<(String, String)>::new();
         let self_closed;
         loop {
@@ -244,7 +265,11 @@ pub fn parse(source: &str) -> Result<Document, ParseError> {
             if c.pos == before { return Err(ParseError::Syntax); }
             if attributes.len() >= MAX_ATTRIBUTES { return Err(ParseError::AttributeLimit); }
             let name = c.name()?;
-            if !matches!(name.as_str(), "id" | "class" | "title") { return Err(ParseError::UnsupportedAttribute); }
+            if !(matches!(name.as_str(), "id" | "class" | "title") ||
+                (tag == "html" && name == "lang") ||
+                (tag == "meta" && matches!(name.as_str(), "charset" | "name" | "content"))) {
+                return Err(ParseError::UnsupportedAttribute);
+            }
             if attributes.iter().any(|(n, _)| n == &name) { return Err(ParseError::DuplicateAttribute); }
             c.space();
             if !c.eat(b'=') { return Err(ParseError::Syntax); }
@@ -252,7 +277,7 @@ pub fn parse(source: &str) -> Result<Document, ParseError> {
             let value = c.quoted()?;
             attributes.push((name, value));
         }
-        let leaf = tag == "br";
+        let leaf = matches!(tag.as_str(), "br" | "meta");
         if self_closed && !leaf { return Err(ParseError::Syntax); }
         if !leaf && stack.len() > MAX_DEPTH { return Err(ParseError::DepthLimit); }
         let id = doc.append(parent, Kind::Element { tag, attributes })?;
@@ -311,6 +336,17 @@ mod tests {
             "<div><!doctype html></div>", "<!DOCTYPE html SYSTEM 'other'><p>x</p>"] {
             assert_eq!(parse(input), Err(ParseError::Syntax));
         }
+    }
+
+    #[test]
+    fn reads_title_and_keeps_metadata_out_of_visible_text() {
+        let doc = parse("<!DOCTYPE html><html lang='pt-BR'><head><meta charset='utf-8'><title> Nimbo &amp; Web </title><meta name='viewport' content='width=device-width'/></head><body><p>Visible content</p></body></html>").unwrap();
+        assert_eq!(doc.document_title().as_deref(), Some("Nimbo & Web"));
+        assert_eq!(doc.display_text(), "Visible content");
+        assert_eq!(parse("<p>Untitled</p>").unwrap().document_title(), None);
+        assert!(parse("<html><head><title><p>x</p></title></head></html>").is_err());
+        assert!(parse("<html><head><meta http-equiv='refresh' content='1'></head></html>").is_err());
+        assert!(parse("<body><title>x</title></body>").is_err());
     }
 
     #[test]
