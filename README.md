@@ -359,3 +359,5 @@ Favoritos de laboratório pelo terminal: `mark` marca a página atual, `list-mar
 `open-mark <endereço>` abre um favorito na aba atual e `unmark <endereço>` o remove.
 Só as três páginas internas são aceitas. Abrir um favorito ausente não navega.
 As abas compartilham a lista durante a execução; nada é salvo em disco nem importado.
+Na janela experimental, **Add favorite** e **Remove favorite** alteram a lista da sessão.
+Os botões da faixa só abrem páginas que estão marcadas.

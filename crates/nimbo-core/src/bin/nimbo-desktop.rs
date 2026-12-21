@@ -158,6 +158,12 @@ mod win {
     const EM_SETLIMITTEXT: u32 = 0x00c5;
     const ADDRESS_LIMIT: usize = 127;
     const GO: usize = 113;
+    const TOGGLE_FAVORITE: usize = 114;
+    const FAVORITE_BUTTONS: [(usize, LocalDestination, &str); 3] = [
+        (115, LocalDestination::NewTab, "New tab"),
+        (116, LocalDestination::Documents, "Documents"),
+        (117, LocalDestination::About, "About"),
+    ];
     const NEW: usize = 101;
     const CLOSE: usize = 102;
     const BACK: usize = 103;
@@ -184,6 +190,8 @@ mod win {
         buttons: [Handle; 7],
         address: Handle,
         go: Handle,
+        favorite_toggle: Handle,
+        favorite_buttons: [Handle; 3],
         page: Handle,
         status: Handle,
     }
@@ -218,7 +226,11 @@ mod win {
         }
         MoveWindow(state.address, 8, 83, (w - 80).max(0), 25, 1);
         MoveWindow(state.go, (w - 66).max(8), 83, 58, 25, 1);
-        MoveWindow(state.page, 20, 126, (w - 40).max(0), 100.min((h - 164).max(0)), 1);
+        MoveWindow(state.favorite_toggle, 8, 112, 130, 25, 1);
+        for (index, control) in state.favorite_buttons.iter().enumerate() {
+            MoveWindow(*control, 144 + index as i32 * 92, 112, 86, 25, 1);
+        }
+        MoveWindow(state.page, 20, 154, (w - 40).max(0), 100.min((h - 192).max(0)), 1);
         MoveWindow(state.status, 8, (h - 27).max(0), (w - 16).max(0), 20, 1);
         InvalidateRect(parent, ptr::null(), 1);
     }
@@ -252,10 +264,10 @@ mod win {
                 let mut rect = Rect::default();
                 if GetClientRect(hwnd, &mut rect) != 0 {
                     let width = (rect.right - 40).clamp(0, 1920) as u32;
-                    let height = (rect.bottom - 270).clamp(0, 1080) as u32;
+                    let height = (rect.bottom - 298).clamp(0, 1080) as u32;
                     if let Some(page) = state.model.active_page() {
                         if let Ok(surface) = fixture_scene(page, width, height) {
-                            present(dc, 20, 236, &surface);
+                            present(dc, 20, 264, &surface);
                         }
                     }
                 }
@@ -286,11 +298,22 @@ mod win {
             set_text(state.address, address(page));
             set_text(state.page, &body(page));
         }
+        let current = state.model.active_page().map(address).and_then(LocalDestination::from_address);
+        let marked = current.is_some_and(|page| is_favorite(&state.model, page));
+        EnableWindow(state.favorite_toggle, current.is_some() as i32);
+        set_text(state.favorite_toggle, if marked { "Remove favorite" } else { "Add favorite" });
+        for (index, (_, page, _)) in FAVORITE_BUTTONS.iter().enumerate() {
+            EnableWindow(state.favorite_buttons[index], is_favorite(&state.model, *page) as i32);
+        }
         EnableWindow(state.buttons[2], state.model.can_go_back() as i32);
         EnableWindow(state.buttons[3], state.model.can_go_forward() as i32);
         EnableWindow(state.buttons[6], state.model.can_reopen_tab() as i32);
         set_text(state.status, "OFFLINE | Ctrl+T/W: open/close | Ctrl+Shift+T: reopen | Ctrl+Tab: switch");
         Ok(())
+    }
+
+    fn is_favorite(model: &DesktopModel, page: LocalDestination) -> bool {
+        model.favorites().any(|marked| marked.address() == page.address())
     }
 
     unsafe fn execute(state: &mut Window, command: Command) {
@@ -351,7 +374,7 @@ mod win {
         match msg {
             WM_GETMINMAXINFO if lp != 0 => {
                 let info = &mut *(lp as *mut MinMaxInfo);
-                info.min_track = Point { x: 580, y: 330 };
+                info.min_track = Point { x: 580, y: 358 };
                 0
             }
             WM_SIZE => { with_state(|state| layout(hwnd, state)); 0 }
@@ -367,6 +390,26 @@ mod win {
                     with_state(|state| {
                         if source == 0 && lp == state.go {
                             submit_address(state);
+                        }
+                    });
+                    InvalidateRect(hwnd, ptr::null(), 1);
+                    return 0;
+                }
+                if id == TOGGLE_FAVORITE || FAVORITE_BUTTONS.iter().any(|(cmd, _, _)| *cmd == id) {
+                    with_state(|state| {
+                        if source != 0 { return; }
+                        if id == TOGGLE_FAVORITE && lp == state.favorite_toggle {
+                            if let Some(page) = state.model.active_page().map(address).and_then(LocalDestination::from_address) {
+                                let cmd = if is_favorite(&state.model, page) {
+                                    Command::Unmark(page)
+                                } else {
+                                    Command::MarkCurrent
+                                };
+                                execute(state, cmd);
+                            }
+                        } else if let Some((_, (_, page, _))) = FAVORITE_BUTTONS.iter().enumerate()
+                            .find(|(i, (cmd, _, _))| *cmd == id && lp == state.favorite_buttons[*i]) {
+                            execute(state, Command::OpenMark(*page));
                         }
                     });
                     InvalidateRect(hwnd, ptr::null(), 1);
@@ -414,9 +457,14 @@ mod win {
         let address = child(hwnd, instance, "EDIT", "", WS_BORDER | WS_TABSTOP, 110)?;
         SendMessageW(address, EM_SETLIMITTEXT, ADDRESS_LIMIT, 0);
         let go = child(hwnd, instance, "BUTTON", "Go", WS_TABSTOP, GO)?;
+        let favorite_toggle = child(hwnd, instance, "BUTTON", "Add favorite", WS_TABSTOP, TOGGLE_FAVORITE)?;
+        let mut favorite_buttons = [0; 3];
+        for (index, (id, _, label)) in FAVORITE_BUTTONS.iter().enumerate() {
+            favorite_buttons[index] = child(hwnd, instance, "BUTTON", label, WS_TABSTOP, *id)?;
+        }
         let page = child(hwnd, instance, "STATIC", "", 0, 111)?;
         let status = child(hwnd, instance, "STATIC", "", 0, 112)?;
-        Ok(Window { model, tab, buttons, address, go, page, status })
+        Ok(Window { model, tab, buttons, address, go, favorite_toggle, favorite_buttons, page, status })
     }
 
     unsafe fn raster_smoke() -> Result<(), String> {
@@ -549,6 +597,28 @@ mod win {
         }
         check_address("nimbo://documents")?;
         println!("Nimbo native address command: passed");
+        let (toggle, documents) = WINDOW.with(|slot| {
+            let borrow = slot.borrow();
+            let state = borrow.as_ref().ok_or("Missing native state")?;
+            Ok::<_, String>((state.favorite_toggle, state.favorite_buttons[1]))
+        })?;
+        let has_documents = || WINDOW.with(|slot| slot.borrow().as_ref()
+            .is_some_and(|s| is_favorite(&s.model, LocalDestination::Documents)));
+        set_text(field, "nimbo://newtab");
+        SendMessageW(hwnd, WM_COMMAND, TOGGLE_FAVORITE, toggle);
+        if !has_documents() { return Err("Native favorite was not added".into()); }
+        SendMessageW(hwnd, WM_COMMAND, ABOUT, 0);
+        SendMessageW(hwnd, WM_COMMAND, 116, documents);
+        check_address("nimbo://documents")?;
+        SendMessageW(hwnd, WM_COMMAND, BACK, 0);
+        check_address("nimbo://about")?;
+        SendMessageW(hwnd, WM_COMMAND, 116, documents);
+        SendMessageW(hwnd, WM_COMMAND, TOGGLE_FAVORITE, toggle);
+        if has_documents() { return Err("Native favorite was not removed".into()); }
+        SendMessageW(hwnd, WM_COMMAND, ABOUT, 0);
+        SendMessageW(hwnd, WM_COMMAND, 116, documents);
+        check_address("nimbo://about")?;
+        println!("Nimbo native session favorites: passed");
         Ok(())
     }
 
