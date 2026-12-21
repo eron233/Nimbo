@@ -139,6 +139,20 @@ fn decode(text: &str) -> Result<String, ParseError> {
         let end = rest.find(';').ok_or(ParseError::InvalidEntity)?;
         let value = match &rest[..end] {
             "amp" => '&', "lt" => '<', "gt" => '>', "quot" => '"', "apos" => '\'',
+            "nbsp" => '\u{00a0}',
+            entity if entity.starts_with('#') => {
+                let digits = &entity[1..];
+                let (radix, digits) = if let Some(hex) = digits.strip_prefix('x').or_else(|| digits.strip_prefix('X')) {
+                    (16, hex)
+                } else { (10, digits) };
+                if digits.is_empty() || digits.len() > 8 ||
+                    !digits.bytes().all(|b| if radix == 16 { b.is_ascii_hexdigit() } else { b.is_ascii_digit() }) {
+                    return Err(ParseError::InvalidEntity);
+                }
+                let value = u32::from_str_radix(digits, radix).map_err(|_| ParseError::InvalidEntity)?;
+                char::from_u32(value).filter(|ch| !ch.is_control() || matches!(*ch, '\t' | '\n' | '\r'))
+                    .ok_or(ParseError::InvalidEntity)?
+            }
             _ => return Err(ParseError::InvalidEntity),
         };
         out.push(value);
@@ -182,6 +196,7 @@ pub fn parse(source: &str) -> Result<Document, ParseError> {
     let mut c = Cursor { source, pos: 0 };
     let mut doc = Document::new();
     let mut stack = vec![doc.root()];
+    let mut doctype_seen = false;
     while !c.rest().is_empty() {
         let parent = *stack.last().ok_or(ParseError::Syntax)?;
         if !c.eat(b'<') {
@@ -194,6 +209,14 @@ pub fn parse(source: &str) -> Result<Document, ParseError> {
         if c.rest().starts_with("!--") {
             let end = c.rest()[3..].find("-->").ok_or(ParseError::Syntax)?;
             c.pos += 3 + end + 3;
+            continue;
+        }
+        // Laboratory subset: exactly the modern HTML declaration, before any nodes.
+        // No external DTD, public/system identifiers, or entity declarations.
+        if c.rest().as_bytes().get(..14).is_some_and(|s| s.eq_ignore_ascii_case(b"!doctype html>")) {
+            if doctype_seen || !doc.is_empty() || stack.len() != 1 { return Err(ParseError::Syntax); }
+            doctype_seen = true;
+            c.pos += 14;
             continue;
         }
         if c.eat(b'/') {
@@ -277,6 +300,26 @@ mod tests {
     #[test]
     fn decodes_entities_and_unicode() {
         assert_eq!(parse("<p>ação &amp; &lt; &gt; &quot; &apos;</p>").unwrap().display_text(), "ação & < > \" '");
+    }
+
+    #[test]
+    fn modern_doctype_and_full_fixture() {
+        let d = parse("<!DOCTYPE html><html><body><main><p>Example</p></main></body></html>").unwrap();
+        assert_eq!(d.display_text(), "Example");
+        assert_eq!(parse(" <!-- lab --> <!doctype html><p>x</p>").unwrap().display_text(), "x");
+        for input in ["<!doctype html><!doctype html>", "<p>x</p><!doctype html>",
+            "<div><!doctype html></div>", "<!DOCTYPE html SYSTEM 'other'><p>x</p>"] {
+            assert_eq!(parse(input), Err(ParseError::Syntax));
+        }
+    }
+
+    #[test]
+    fn numeric_entities_are_decoded_as_literal_unicode() {
+        assert_eq!(parse("<p>&#65;&#x42;&#X43; &#x1F600; &nbsp; &#60;</p>").unwrap().display_text(),
+            "ABC 😀 \u{00a0} <");
+        for input in ["&#;", "&#x;", "&#0;", "&#xD800;", "&#x110000;", "&#-1;", "&#x+1;", "&#999999999;"] {
+            assert_eq!(parse(input), Err(ParseError::InvalidEntity));
+        }
     }
 
     #[test]
