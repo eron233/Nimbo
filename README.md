@@ -67,8 +67,9 @@ O Nimbo pretende otimizar a experiência completa do computador, não somente a 
 | CSS e layout experimental | [Estilo](crates/nimbo-core/src/style.rs) e [layout](crates/nimbo-core/src/layout.rs), oito propriedades e fluxo vertical; pixels validados no Windows |
 | Fonte bitmap experimental | [Glifos 5x7](crates/nimbo-core/src/font.rs), escala e quebra de linhas; sem tipografia Unicode completa |
 | JavaScript experimental | [Boa 0.22.0 em laboratório separado](experiments/js), 21 testes JS e oito integrações de processo aprovados em Windows/Linux; [CI dos limites Windows aprovada](https://github.com/eron233/Nimbo/actions/runs/50640816422). Lockfile versionado. |
+| Rede HTTPS (diagnóstico Windows) | Executável independente em Rust com WinHTTP temporário: [CI aprovada](https://github.com/eron233/Nimbo/actions/runs/50852866497), HTTP 200, 577 bytes recebidos de example.com, sem renderização nem armazenamento. Frame sintético entre processos e teste DOM/raster adicionados; validação desta nova integração pendente. Não há navegação pública habilitada. |
 | Motor web completo | Em avaliação arquitetural |
-| Sandbox e isolamento | Supervisor e worker JavaScript separados em laboratório; Job Object Windows validado; AppContainer iniciou e negou leitura/escrita do arquivo sintético; teste TCP não passou; [diagnóstico em validação](https://github.com/eron233/Nimbo/actions/runs/50690131948). Sandbox do worker real ainda pendente, pré-requisito para navegação pública |
+| Sandbox e isolamento | Supervisor e worker JavaScript separados em laboratório; Job Object Windows validado; AppContainer iniciou e negou leitura/escrita do arquivo sintético; teste TCP não passou; [diagnóstico em validação](https://github.com/eron233/Nimbo/actions/runs/50690131948). Worker JavaScript real com fixture embutida passou no AppContainer; [CI mais recente](https://github.com/eron233/Nimbo/actions/runs/50852866553) manteve TCP inconclusivo por timeout. Isolamento de rede e do renderizador completo ainda pendentes, pré-requisitos para navegação pública |
 | Bloqueio de anúncios | Planejado |
 | Migração e sincronização | Planejadas |
 | Extensões e DevTools | Planejadas |
