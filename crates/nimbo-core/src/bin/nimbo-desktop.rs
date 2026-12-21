@@ -7,7 +7,13 @@ fn main() {
 
 #[cfg(windows)]
 fn main() -> Result<(), String> {
-    win::run(std::env::args().skip(1).any(|arg| arg == "--smoke"))
+    let mut smoke = false;
+    let mut local_page_lab = false;
+    for arg in std::env::args_os().skip(1) {
+        if arg == "--smoke" { smoke = true; }
+        if arg == "--local-page-lab" { local_page_lab = true; }
+    }
+    win::run(smoke, local_page_lab)
 }
 
 // None leaves the message to normal dispatch; Some(false) consumes auto-repeat.
@@ -19,6 +25,7 @@ fn address_enter(address: isize, target: isize, message: u32, key: usize, flags:
 
 #[cfg(windows)]
 mod win {
+    mod local_page { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/bin/nimbo_desktop_local_page/mod.rs")); }
     use nimbo_core::desktop::{address, body, title, Command, DesktopModel, LocalDestination};
     use nimbo_core::raster::{fixture_scene, Surface};
     use std::{cell::RefCell, ffi::c_void, mem::size_of, ptr};
@@ -116,6 +123,7 @@ mod win {
         fn DefWindowProcW(hwnd: Handle, msg: u32, wp: usize, lp: isize) -> LResult;
         fn DestroyWindow(hwnd: Handle) -> i32;
         fn ShowWindow(hwnd: Handle, cmd: i32) -> i32;
+        fn IsWindowVisible(hwnd: Handle) -> i32;
         fn UpdateWindow(hwnd: Handle) -> i32;
         fn GetMessageW(msg: *mut Msg, hwnd: Handle, min: u32, max: u32) -> i32;
         fn TranslateMessage(msg: *const Msg) -> i32;
@@ -192,6 +200,7 @@ mod win {
 
     struct Window {
         model: DesktopModel,
+        local_document: Option<nimbo_core::dom::Document>,
         tab: Handle,
         buttons: [Handle; 7],
         address: Handle,
@@ -279,7 +288,10 @@ mod win {
                     let width = (rect.right - 40).clamp(0, 1920) as u32;
                     let height = (rect.bottom - 298).clamp(0, 1080) as u32;
                     if let Some(page) = state.model.active_page() {
-                        if let Ok(surface) = fixture_scene(page, width, height) {
+                        let surface = if let Some(doc) = lab_document(state, page) {
+                            local_page::render(doc, width, height)
+                        } else { fixture_scene(page, width, height) };
+                        if let Ok(surface) = surface {
                             present(dc, 20, 264, &surface);
                         }
                     }
@@ -336,11 +348,19 @@ mod win {
         EnableWindow(state.clear_history_button, clear as i32);
     }
 
+    fn lab_document<'a>(state: &'a Window, page: &nimbo_core::Page) -> Option<&'a nimbo_core::dom::Document> {
+        if address(page) == LocalDestination::Documents.address() { state.local_document.as_ref() } else { None }
+    }
+
     unsafe fn refresh_page(state: &Window) {
         if state.history_visible {
             set_text(state.page, &state.model.history_preview());
         } else if let Some(page) = state.model.active_page() {
-            set_text(state.page, &body(page));
+            if let Some(doc) = lab_document(state, page) {
+                set_text(state.page, &doc.display_text());
+            } else {
+                set_text(state.page, &body(page));
+            }
         }
     }
 
@@ -507,7 +527,7 @@ mod win {
         }
     }
 
-    unsafe fn create_controls(hwnd: Handle, instance: Handle) -> Result<Window, String> {
+    unsafe fn create_controls(hwnd: Handle, instance: Handle, local_document: Option<nimbo_core::dom::Document>) -> Result<Window, String> {
         let model = DesktopModel::new().map_err(|e| e.to_string())?;
         let tab = child(hwnd, instance, "SysTabControl32", "", WS_TABSTOP, 100)?;
         let mut buttons = [0; 7];
@@ -530,7 +550,7 @@ mod win {
         EnableWindow(clear_history_button, 0);
         let page = child(hwnd, instance, "STATIC", "", 0, 111)?;
         let status = child(hwnd, instance, "STATIC", "", 0, 112)?;
-        Ok(Window { model, tab, buttons, address, go, favorite_toggle, favorite_buttons, history_button, clear_history_button, history_visible: false, page, status })
+        Ok(Window { model, local_document, tab, buttons, address, go, favorite_toggle, favorite_buttons, history_button, clear_history_button, history_visible: false, page, status })
     }
 
     #[cfg(all(test, target_arch = "x86_64"))]
@@ -632,7 +652,8 @@ mod win {
             }
             let mut page_text = [0u16; 512];
             let len = GetWindowTextW(s.page, page_text.as_mut_ptr(), page_text.len() as i32);
-            if !String::from_utf16_lossy(&page_text[..len.max(0) as usize]).contains("Synthetic local page.") {
+            let marker = if s.local_document.is_some() { local_page::MARKER } else { "Synthetic local page." };
+            if !String::from_utf16_lossy(&page_text[..len.max(0) as usize]).contains(marker) {
                 return Err("Native document text projection failed".into());
             }
             println!("Nimbo DOM to native text: passed");
@@ -673,6 +694,19 @@ mod win {
             SendMessageW(hwnd, WM_COMMAND, GO, button);
             check_address("nimbo://documents")?;
         }
+        let check_lab_marker = |visible: bool| WINDOW.with(|slot| {
+            let borrow = slot.borrow();
+            let state = borrow.as_ref().ok_or("Missing native state")?;
+            if state.local_document.is_some() {
+                let mut text = [0u16; 512];
+                let len = GetWindowTextW(state.page, text.as_mut_ptr(), text.len() as i32);
+                if String::from_utf16_lossy(&text[..len.max(0) as usize]).contains(local_page::MARKER) != visible {
+                    return Err("Native local HTTP page marker mismatch".into());
+                }
+            }
+            Ok::<(), String>(())
+        });
+        check_lab_marker(true)?;
         let oversized = format!("nimbo://about{}", "x".repeat(ADDRESS_LIMIT));
         for rejected in ["https://example.invalid", "nimbo://about?x=1", &oversized] {
             set_text(field, rejected);
@@ -681,6 +715,7 @@ mod win {
         }
         SendMessageW(hwnd, WM_COMMAND, BACK, 0);
         check_address("nimbo://about")?;
+        check_lab_marker(false)?;
         set_text(field, "nimbo://documents");
         let mut key = Msg { hwnd: button, message: 0x0100, wparam: 0x0d, ..Msg::default() };
         if dispatch_address_key(hwnd, &key) {
@@ -785,7 +820,8 @@ mod win {
         Ok(())
     }
 
-    pub fn run(smoke_only: bool) -> Result<(), String> {
+    pub fn run(smoke_only: bool, local_page_lab: bool) -> Result<(), String> {
+        let local_document = if local_page_lab { Some(local_page::load()?) } else { None };
         // All FFI is in this module. No external input or untrusted page content.
         unsafe {
             let instance = GetModuleHandleW(ptr::null());
@@ -803,7 +839,7 @@ mod win {
                 WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, i32::MIN, i32::MIN, 900, 580,
                 0, 0, instance, ptr::null_mut());
             if hwnd == 0 { return Err(last_error("CreateWindowExW")); }
-            let state = match create_controls(hwnd, instance) {
+            let state = match create_controls(hwnd, instance, local_document) {
                 Ok(s) => s,
                 Err(e) => { DestroyWindow(hwnd); return Err(e); }
             };
@@ -811,9 +847,20 @@ mod win {
             if let Err(e) = refresh(&state) { DestroyWindow(hwnd); return Err(e); }
             WINDOW.with(|slot| *slot.borrow_mut() = Some(state));
             if smoke_only {
+                if local_page_lab {
+                    ShowWindow(hwnd, 5);
+                    UpdateWindow(hwnd);
+                    if IsWindowVisible(hwnd) == 0 {
+                        DestroyWindow(hwnd);
+                        return Err("Local HTTP smoke requires a visible own window".into());
+                    }
+                }
                 let result = smoke(hwnd);
                 DestroyWindow(hwnd);
-                if result.is_ok() { println!("Nimbo native Windows smoke: passed"); }
+                if result.is_ok() {
+                    println!("Nimbo native Windows smoke: passed");
+                    if local_page_lab { println!("Nimbo local HTTP page via Win32 address: passed"); }
+                }
                 return result;
             }
             let keys = [
