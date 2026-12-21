@@ -12,10 +12,14 @@ class LabCrateAudit(unittest.TestCase):
     def make(self, root, files):
         archive = root / "example-1.2.3.crate"
         with tarfile.open(archive, "w:gz") as tar:
-            for name, payload in files.items():
+            for name, payload in (files.items() if isinstance(files, dict) else files):
                 item = tarfile.TarInfo("example-1.2.3/" + name)
-                item.size = len(payload)
-                tar.addfile(item, io.BytesIO(payload))
+                if payload is None:
+                    item.type = tarfile.DIRTYPE
+                    tar.addfile(item)
+                else:
+                    item.size = len(payload)
+                    tar.addfile(item, io.BytesIO(payload))
         lock = root / "Cargo.lock"
         lock.write_text(
             'version = 4\n[[package]]\nname = "example"\nversion = "1.2.3"\n'
@@ -63,6 +67,20 @@ class LabCrateAudit(unittest.TestCase):
                 manifest = f'[package]\nname = "{name}"\nversion = "{version}"\nlicense = "MIT"\n'
                 lock, _ = self.make(root, {"Cargo.toml": manifest.encode()})
                 with self.assertRaisesRegex(ValueError, "identidade"):
+                    audit(lock, [root])
+
+    def test_manifest_must_be_one_regular_member(self):
+        manifest = b'[package]\nname = "example"\nversion = "1.2.3"\nlicense = "MIT"\n'
+        cases = {
+            "duplicate": [("Cargo.toml", manifest), ("Cargo.toml", manifest)],
+            "directory": [("Cargo.toml", None)],
+            "missing": [("README.md", b"synthetic")],
+        }
+        for case, files in cases.items():
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                lock, _ = self.make(root, files)
+                with self.assertRaisesRegex(ValueError, "manifesto regular único"):
                     audit(lock, [root])
 
     def test_similar_prefix_is_not_a_notice(self):

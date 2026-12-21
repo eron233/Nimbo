@@ -46,7 +46,11 @@ def audit(lock: Path, dirs: list[Path]) -> list[Evidence]:
         else:
             raise ValueError(f"checksum não confere: {package}")
         with tarfile.open(path, "r:gz") as tar:
-            with tar.extractfile(f"{package}/Cargo.toml") as manifest:
+            archive_members = tar.getmembers()
+            matches = [member for member in archive_members if member.name == f"{package}/Cargo.toml"]
+            if len(matches) != 1 or not matches[0].isfile():
+                raise ValueError(f"esperado um manifesto regular único: {package}")
+            with tar.extractfile(matches[0]) as manifest:
                 declaration = tomllib.loads(manifest.read().decode("utf-8"))["package"]
             if (declaration.get("name"), declaration.get("version")) != (entry["name"], entry["version"]):
                 raise ValueError(f"identidade do manifesto não confere: {package}")
@@ -55,7 +59,7 @@ def audit(lock: Path, dirs: list[Path]) -> list[Evidence]:
             if not expression and not license_file:
                 raise ValueError(f"sem declaração de licença: {package}")
             members = [
-                member for member in tar
+                member for member in archive_members
                 if member.isfile() and member.name.startswith(f"{package}/")
             ]
             if license_file:
