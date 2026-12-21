@@ -40,8 +40,20 @@ jobs:
           cargo +1.100.1 tree --locked --offline -e normal,build --prefix none
       - name: Test embedded JavaScript fixtures offline
         run: cargo +1.100.1 test --locked --offline
-      - name: Verify Windows AppContainer restrictions
+      - name: Verify the real JS worker under AppContainer with an embedded fixture
         if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo +1.100.1 build --locked --offline --bins
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to build the worker and its positive sandbox harness.' }
+          $output = & ./target/debug/nimbo-sandbox-probe.exe --worker-positive
+          $output | Write-Host
+          if ($LASTEXITCODE -ne 0 -or $output -notcontains 'Nimbo real AppContainer worker: trusted fixture passed') {
+            throw 'Real worker did not attest AppContainer and complete the trusted fixture.'
+          }
+
+      - name: Verify Windows AppContainer restrictions
+        if: runner.os == 'Windows' && !cancelled() && steps.archive-fetch.outcome == 'success'
         run: cargo +1.100.1 run --locked --offline --bin nimbo-sandbox-probe
 
       - name: Audit cached JavaScript crate archives and Windows resolution
