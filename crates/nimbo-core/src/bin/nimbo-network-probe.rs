@@ -18,8 +18,19 @@ fn successful_status(status: u32) -> bool {
     (200..300).contains(&status)
 }
 
+const FIXTURE_BODY: &[u8] = b"<div><p id='status'>Nimbo transport fixture</p></div>";
+
 fn main() -> Result<(), String> {
-    if !requested(std::env::args_os().skip(1)) {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.len() == 1 && args[0] == "--fixture-frame" {
+        use std::io::Write;
+        let mut output = std::io::stdout().lock();
+        output.write_all(b"NHT1").and_then(|_| output.write_all(&(FIXTURE_BODY.len() as u32).to_le_bytes()))
+            .and_then(|_| output.write_all(FIXTURE_BODY)).and_then(|_| output.flush())
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    if !requested(args) {
         return Err("Usage: nimbo-network-probe --probe-example (Windows, fixed public test only)".into());
     }
     #[cfg(windows)]
