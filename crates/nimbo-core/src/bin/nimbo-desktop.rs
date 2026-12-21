@@ -12,7 +12,7 @@ fn main() -> Result<(), String> {
 
 #[cfg(windows)]
 mod win {
-    use nimbo_core::desktop::{address, body, title, Command, DesktopModel};
+    use nimbo_core::desktop::{address, body, title, Command, DesktopModel, LocalDestination};
     use nimbo_core::raster::{fixture_scene, Surface};
     use std::{cell::RefCell, ffi::c_void, mem::size_of, ptr};
 
@@ -148,7 +148,9 @@ mod win {
     const WS_BORDER: u32 = 0x0080_0000;
     const WS_OVERLAPPEDWINDOW: u32 = 0x00cf_0000;
     const WS_CLIPCHILDREN: u32 = 0x0200_0000;
-    const ES_READONLY: u32 = 0x0800;
+    const EM_SETLIMITTEXT: u32 = 0x00c5;
+    const ADDRESS_LIMIT: usize = 127;
+    const GO: usize = 113;
     const NEW: usize = 101;
     const CLOSE: usize = 102;
     const BACK: usize = 103;
@@ -174,6 +176,7 @@ mod win {
         tab: Handle,
         buttons: [Handle; 7],
         address: Handle,
+        go: Handle,
         page: Handle,
         status: Handle,
     }
@@ -206,7 +209,8 @@ mod win {
         for (i, button) in state.buttons.iter().enumerate() {
             MoveWindow(*button, 8 + i as i32 * 78, 46, 72, 29, 1);
         }
-        MoveWindow(state.address, 8, 83, (w - 16).max(0), 25, 1);
+        MoveWindow(state.address, 8, 83, (w - 80).max(0), 25, 1);
+        MoveWindow(state.go, (w - 66).max(8), 83, 58, 25, 1);
         MoveWindow(state.page, 20, 126, (w - 40).max(0), 100.min((h - 164).max(0)), 1);
         MoveWindow(state.status, 8, (h - 27).max(0), (w - 16).max(0), 20, 1);
         InvalidateRect(parent, ptr::null(), 1);
@@ -290,6 +294,28 @@ mod win {
         }
     }
 
+    unsafe fn read_address(control: Handle) -> Option<String> {
+        let mut text = [0u16; ADDRESS_LIMIT + 1];
+        let len = GetWindowTextW(control, text.as_mut_ptr(), text.len() as i32);
+        // Reject a saturated buffer: SetWindowTextW is not subject to the edit limit.
+        if len <= 0 || len as usize >= ADDRESS_LIMIT {
+            return None;
+        }
+        String::from_utf16(&text[..len as usize]).ok()
+    }
+
+    unsafe fn submit_address(state: &mut Window) {
+        let input = read_address(state.address);
+        if let Some(page) = input.as_deref().and_then(LocalDestination::from_address) {
+            execute(state, Command::Navigate(page));
+        } else {
+            if let Some(page) = state.model.active_page() {
+                set_text(state.address, address(page));
+            }
+            set_text(state.status, "Offline: only nimbo://newtab, nimbo://documents and nimbo://about.");
+        }
+    }
+
     fn with_state(f: impl FnOnce(&mut Window)) {
         // Win32 may synchronously re-enter the callback while a control is updated.
         // Ignore nested notifications rather than panic across the FFI boundary.
@@ -315,6 +341,15 @@ mod win {
                 if source != 0 && !(source == 1 && lp == 0 &&
                     matches!(id, NEW | CLOSE | REOPEN | NEXT_TAB | PREVIOUS_TAB)) {
                     return DefWindowProcW(hwnd, msg, wp, lp);
+                }
+                if id == GO {
+                    with_state(|state| {
+                        if source == 0 && lp == state.go {
+                            submit_address(state);
+                        }
+                    });
+                    InvalidateRect(hwnd, ptr::null(), 1);
+                    return 0;
                 }
                 let cmd = match id {
                     NEW => Command::NewTab, CLOSE => Command::CloseTab,
@@ -355,10 +390,12 @@ mod win {
             .into_iter().enumerate() {
             buttons[i] = child(hwnd, instance, "BUTTON", label, WS_TABSTOP, id)?;
         }
-        let address = child(hwnd, instance, "EDIT", "", WS_BORDER | ES_READONLY | WS_TABSTOP, 110)?;
+        let address = child(hwnd, instance, "EDIT", "", WS_BORDER | WS_TABSTOP, 110)?;
+        SendMessageW(address, EM_SETLIMITTEXT, ADDRESS_LIMIT, 0);
+        let go = child(hwnd, instance, "BUTTON", "Go", WS_TABSTOP, GO)?;
         let page = child(hwnd, instance, "STATIC", "", 0, 111)?;
         let status = child(hwnd, instance, "STATIC", "", 0, 112)?;
-        Ok(Window { model, tab, buttons, address, page, status })
+        Ok(Window { model, tab, buttons, address, go, page, status })
     }
 
     unsafe fn raster_smoke() -> Result<(), String> {
@@ -434,8 +471,39 @@ mod win {
                 return Err("Native reopen command smoke check failed".into());
             }
             println!("Nimbo last closed tab restored: passed");
-            Ok(())
-        })
+            Ok::<(), String>(())
+        })?;
+        let (field, button, active) = WINDOW.with(|slot| {
+            let borrow = slot.borrow();
+            let state = borrow.as_ref().ok_or("Missing native state")?;
+            Ok::<_, String>((state.address, state.go, state.model.session().active()))
+        })?;
+        let check_address = |expected: &str| WINDOW.with(|slot| {
+            let borrow = slot.borrow();
+            let state = borrow.as_ref().ok_or("Missing native state")?;
+            if state.model.session().active() != active ||
+                state.model.session().tabs().len() != 2 ||
+                state.model.active_page().map(address) != Some(expected) ||
+                read_address(field).as_deref() != Some(expected) {
+                return Err(format!("Native address smoke expected {expected}"));
+            }
+            Ok::<(), String>(())
+        });
+        for _ in 0..2 {
+            set_text(field, "nimbo://documents");
+            SendMessageW(hwnd, WM_COMMAND, GO, button);
+            check_address("nimbo://documents")?;
+        }
+        let oversized = format!("nimbo://about{}", "x".repeat(ADDRESS_LIMIT));
+        for rejected in ["https://example.invalid", "nimbo://about?x=1", &oversized] {
+            set_text(field, rejected);
+            SendMessageW(hwnd, WM_COMMAND, GO, button);
+            check_address("nimbo://documents")?;
+        }
+        SendMessageW(hwnd, WM_COMMAND, BACK, 0);
+        check_address("nimbo://about")?;
+        println!("Nimbo native address command: passed");
+        Ok(())
     }
 
     pub fn run(smoke_only: bool) -> Result<(), String> {
