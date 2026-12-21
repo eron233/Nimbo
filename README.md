@@ -361,3 +361,12 @@ Só as três páginas internas são aceitas. Abrir um favorito ausente não nave
 As abas compartilham a lista durante a execução; nada é salvo em disco nem importado.
 Na janela experimental, **Add favorite** e **Remove favorite** alteram a lista da sessão.
 Os botões da faixa só abrem páginas que estão marcadas.
+
+### Medição de tempo do laboratório de terminal
+
+Compile com `cargo build --release --locked --offline --bin nimbo-lab` e rode
+`python tools/bench_desktop_script.py target/release/nimbo-lab` (no Windows, use `nimbo-lab.exe`).
+O roteiro verifica todas as linhas de saída em 1, 10 e 30 abas sintéticas antes de aceitar cada amostra.
+São 30 amostras e três aquecimentos por cenário. O tempo inclui processo, comandos e saída:
+não mede primeira pintura, memória ou desempenho gráfico no Windows de referência.
+Use somente um executável Release que você compilou de uma revisão conhecida.
