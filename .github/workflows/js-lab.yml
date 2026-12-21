@@ -6,6 +6,7 @@ on:
       - 'experiments/js/**'
       - 'crates/nimbo-core/**'
       - '.github/workflows/js-lab.yml'
+      - 'tools/audit_lab_crates.py'
   workflow_dispatch:
 permissions:
   contents: read
@@ -28,6 +29,7 @@ jobs:
       - name: Install pinned experimental toolchain
         run: rustup toolchain install 1.100.1 --profile minimal
       - name: Resolve experimental dependencies
+        id: archive-fetch
         run: |
           test -f Cargo.lock
           cargo +1.100.1 fetch --locked
@@ -41,3 +43,39 @@ jobs:
       - name: Verify Windows AppContainer restrictions
         if: runner.os == 'Windows'
         run: cargo +1.100.1 run --locked --offline --bin nimbo-sandbox-probe
+
+      - name: Audit cached JavaScript crate archives and Windows resolution
+        if: runner.os == 'Windows' && !cancelled() && steps.archive-fetch.outcome == 'success'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $target = 'x86_64-pc-windows-msvc'
+          $homeDir = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
+          $cacheDir = Join-Path $homeDir 'registry/cache'
+          $cacheArgs = @(Get-ChildItem -LiteralPath $cacheDir -Directory | ForEach-Object {
+            '--cache'
+            $_.FullName
+          })
+          if ($cacheArgs.Count -eq 0) { throw 'No cached registries to audit.' }
+          $raw = @(cargo +1.100.1 metadata --locked --offline --format-version 1 --filter-platform $target)
+          if ($LASTEXITCODE -ne 0) { throw 'Windows dependency resolution failed.' }
+          $data = ($raw -join "`n") | ConvertFrom-Json
+          $ids = @($data.resolve.nodes | ForEach-Object { $_.id })
+          $packages = @($data.packages | Where-Object { $_.id -in $ids })
+          if ($packages.Count -ne $ids.Count -or $packages.Count -lt 3) {
+            throw 'Incomplete Windows dependency resolution.'
+          }
+          $registry = @($packages | Where-Object { $_.source -like 'registry+*' })
+          if ($registry.Count -eq 0) { throw 'Expected JS registry dependencies are absent.' }
+          $lines = @(
+            '## Windows x64 JavaScript lab dependency evidence',
+            "Commit: $env:GITHUB_SHA; Cargo 1.100.1; target: $target.",
+            "Target-filtered resolution: $($packages.Count) distinct packages, $($registry.Count) from registry.",
+            'Archive check covers the full experiment lockfile, not only the Windows-filtered graph.'
+          )
+          $checked = @(& python ../../tools/audit_lab_crates.py --lock Cargo.lock @cacheArgs)
+          if ($LASTEXITCODE -ne 0) { throw 'Archive integrity or license notice inventory failed.' }
+          $lines += $checked
+          $lines += 'Archive notices are not a distribution manifest or authorization to ship.'
+          $lines | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          $lines | ForEach-Object { Write-Host $_ }
