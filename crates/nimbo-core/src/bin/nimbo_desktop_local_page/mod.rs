@@ -1,4 +1,4 @@
-//! Opt-in offline laboratory fixture. No caller-supplied IP, port, route, or HTML.
+// Opt-in offline laboratory fixture. No caller-supplied IP, port, route, or HTML.
 use nimbo_core::{dom, raster, style::Sheet};
 use std::{io::{Read, Write}, net::{Ipv4Addr, Shutdown, TcpListener, TcpStream}, time::Duration};
 
