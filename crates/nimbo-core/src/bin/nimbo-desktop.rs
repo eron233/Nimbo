@@ -10,6 +10,13 @@ fn main() -> Result<(), String> {
     win::run(std::env::args().skip(1).any(|arg| arg == "--smoke"))
 }
 
+// None leaves the message to normal dispatch; Some(false) consumes auto-repeat.
+#[cfg(any(windows, test))]
+fn address_enter(address: isize, target: isize, message: u32, key: usize, flags: isize) -> Option<bool> {
+    (address != 0 && target == address && message == 0x0100 && key == 0x0d)
+        .then_some(flags & (1 << 30) == 0)
+}
+
 #[cfg(windows)]
 mod win {
     use nimbo_core::desktop::{address, body, title, Command, DesktopModel, LocalDestination};
@@ -304,6 +311,20 @@ mod win {
         String::from_utf16(&text[..len as usize]).ok()
     }
 
+    unsafe fn dispatch_address_key(hwnd: Handle, msg: &Msg) -> bool {
+        if msg.message != 0x0100 || msg.wparam != 0x0d { return false; }
+        let mut consumed = false;
+        with_state(|state| {
+            if let Some(submit) = super::address_enter(state.address, msg.hwnd, msg.message,
+                msg.wparam, msg.lparam) {
+                consumed = true;
+                if submit { submit_address(state); }
+            }
+        });
+        if consumed { InvalidateRect(hwnd, ptr::null(), 1); }
+        consumed
+    }
+
     unsafe fn submit_address(state: &mut Window) {
         let input = read_address(state.address);
         if let Some(page) = input.as_deref().and_then(LocalDestination::from_address) {
@@ -502,6 +523,31 @@ mod win {
         }
         SendMessageW(hwnd, WM_COMMAND, BACK, 0);
         check_address("nimbo://about")?;
+        set_text(field, "nimbo://documents");
+        let mut key = Msg { hwnd: button, message: 0x0100, wparam: 0x0d, ..Msg::default() };
+        if dispatch_address_key(hwnd, &key) {
+            return Err("Enter was intercepted outside the address field".into());
+        }
+        key.hwnd = field;
+        key.lparam = 1 << 30;
+        if !dispatch_address_key(hwnd, &key) || read_address(field).as_deref() != Some("nimbo://documents") {
+            return Err("Address Enter repeat was not consumed".into());
+        }
+        let after_repeat = WINDOW.with(|slot| {
+            slot.borrow().as_ref().and_then(|s| s.model.active_page().map(address))
+                == Some("nimbo://about")
+        });
+        if !after_repeat { return Err("Address Enter repeat changed navigation".into()); }
+        key.lparam = 0;
+        if !dispatch_address_key(hwnd, &key) {
+            return Err("Address Enter was not routed".into());
+        }
+        check_address("nimbo://documents")?;
+        set_text(field, "https://example.invalid");
+        if !dispatch_address_key(hwnd, &key) {
+            return Err("Invalid address Enter was not routed".into());
+        }
+        check_address("nimbo://documents")?;
         println!("Nimbo native address command: passed");
         Ok(())
     }
@@ -558,7 +604,8 @@ mod win {
                     -1 => break Err(last_error("GetMessageW")),
                     0 => break Ok(()),
                     _ => {
-                        if TranslateAcceleratorW(hwnd, shortcuts, &mut msg) == 0 &&
+                        if !dispatch_address_key(hwnd, &msg) &&
+                            TranslateAcceleratorW(hwnd, shortcuts, &mut msg) == 0 &&
                             IsDialogMessageW(hwnd, &mut msg) == 0 {
                             TranslateMessage(&msg);
                             DispatchMessageW(&msg);
@@ -570,5 +617,20 @@ mod win {
             if result.is_err() { DestroyWindow(hwnd); }
             result
         }
+    }
+}
+
+#[cfg(test)]
+mod address_key_tests {
+    use super::address_enter;
+
+    #[test]
+    fn only_the_address_consumes_enter_and_only_first_press_submits() {
+        assert_eq!(address_enter(11, 11, 0x0100, 0x0d, 0), Some(true));
+        assert_eq!(address_enter(11, 11, 0x0100, 0x0d, 1 << 30), Some(false));
+        assert_eq!(address_enter(11, 12, 0x0100, 0x0d, 0), None);
+        assert_eq!(address_enter(0, 0, 0x0100, 0x0d, 0), None);
+        assert_eq!(address_enter(11, 11, 0x0101, 0x0d, 0), None);
+        assert_eq!(address_enter(11, 11, 0x0100, 0x09, 0), None);
     }
 }
