@@ -533,6 +533,50 @@ mod win {
         Ok(Window { model, tab, buttons, address, go, favorite_toggle, favorite_buttons, history_button, clear_history_button, history_visible: false, page, status })
     }
 
+    #[cfg(all(test, target_arch = "x86_64"))]
+    mod loopback_fixture {
+        include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/loopback_page.rs"));
+    }
+
+    #[cfg(all(test, target_arch = "x86_64"))]
+    #[test]
+    fn paints_loopback_page_with_window_presenter() {
+        let surface = loopback_fixture::received_page_surface();
+        // Sample actual ink, plus a nearby layout/background pixel.
+        let ink = surface.pixels().iter().position(|p| *p == 0x00ff0000)
+            .expect("page must contain red text");
+        let x = (ink % surface.width() as usize) as i32;
+        let y = (ink / surface.width() as usize) as i32;
+        unsafe {
+            let dc = CreateCompatibleDC(0);
+            assert_ne!(dc, 0, "test GDI device context");
+            let info = bitmap_info(surface.width(), surface.height());
+            let mut bits = ptr::null_mut();
+            let bitmap = CreateDIBSection(dc, &info, 0, &mut bits, 0, 0);
+            if bitmap == 0 {
+                DeleteDC(dc);
+                panic!("test GDI bitmap");
+            }
+            let old = SelectObject(dc, bitmap);
+            if old == 0 || old == -1 {
+                DeleteObject(bitmap);
+                DeleteDC(dc);
+                panic!("select test GDI bitmap");
+            }
+            let copied = present(dc, 0, 0, &surface);
+            let back = GetPixel(dc, 0, 0);
+            let card = GetPixel(dc, 4, 4);
+            let glyph = GetPixel(dc, x, y);
+            SelectObject(dc, old);
+            DeleteObject(bitmap);
+            DeleteDC(dc);
+            assert!(copied > 0);
+            assert_eq!(back, 0x00f9f5f1);
+            assert_eq!(card, 0x00ffffff);
+            assert_eq!(glyph, 0x000000ff);
+        }
+    }
+
     unsafe fn raster_smoke() -> Result<(), String> {
         let surface = fixture_scene(&nimbo_core::Page::NewTab, 320, 200)
             .map_err(|e| format!("Raster fixture: {e:?}"))?;
