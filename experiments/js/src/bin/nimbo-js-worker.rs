@@ -13,8 +13,8 @@ use nimbo_core::worker::{encode_response, expected_count, WorkerAction, MAX_ACTI
 use nimbo_js_lab::bridge::{Action, DomLab};
 
 #[cfg(windows)]
-fn isolated_fixture() -> Result<(), ()> {
-    windows_identity::require_capability_free_appcontainer()?;
+fn isolated_fixture(expected_sid: &str) -> Result<(), ()> {
+    windows_identity::require_capability_free_appcontainer(expected_sid)?;
     let _resource_job = windows_limits::install().map_err(|_| ())?;
     let mut lab = DomLab::new().map_err(|_| ())?;
     lab.dispatch(Action::Increment).map_err(|_| ())?;
@@ -27,8 +27,9 @@ fn run() -> Result<(), ()> {
     {
         let mut args = std::env::args_os().skip(1);
         if args.next().as_deref() == Some(std::ffi::OsStr::new("--isolated-fixture-smoke")) {
+            let sid=args.next().ok_or(())?;
             if args.next().is_some() { return Err(()); }
-            return isolated_fixture();
+            return isolated_fixture(sid.to_str().ok_or(())?);
         }
     }
     // No script or DOM processing until Windows confirms resource limits.
