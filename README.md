@@ -50,6 +50,8 @@ O Nimbo pretende otimizar a experiência completa do computador, não somente a 
 8. Nenhuma conta obrigatória; funcionamento local por padrão.
 9. Fidelidade funcional ao Chrome, com recursos visuais originais e identidade independente.
 10. Resultados de desempenho reproduzíveis; nenhuma promessa de economia sem medição.
+11. Eficiência permanente, independentemente do hardware: minimizar o consumo total de recursos sem reduzir funcionalidade, segurança, conformidade ou acessibilidade; capacidade disponível não justifica desperdício.
+12. Windows x64 é o único alvo ativo nesta fase; outras plataformas ficam suspensas até nova decisão do mantenedor. Preservar código portável e evidências anteriores.
 
 ## Estado do projeto
 
@@ -139,7 +141,7 @@ Essas dependências são candidatas, não escolhas validadas. Servo, por exemplo
 
 ## Desempenho adaptativo
 
-O Nimbo Adaptive deverá distribuir recursos de acordo com pressão de memória, atividade e prioridade das abas, sem enviar dados de processos ou aplicativos a servidores.
+O Nimbo Adaptive deverá minimizar continuamente o trabalho e os recursos consumidos, inclusive quando o computador possui capacidade ociosa, sem enviar dados de processos ou aplicativos a servidores. Pressão de memória, atividade e prioridade das abas orientam ajustes adicionais, mas a eficiência não depende de pressão de recursos.
 
 ```mermaid
 flowchart TD
@@ -157,7 +159,7 @@ flowchart TD
     K -->|Não| I
 ```
 
-Modos previstos: ultra econômico, econômico, equilibrado, desempenho, estação de trabalho e jogos. O padrão será equilibrado. O descarte deve ser conservador: conteúdo não salvo, chamadas, áudio e downloads devem ser protegidos, e o usuário poderá fixar exceções. Não se presume que qualquer estado arbitrário de JavaScript seja restaurável após descarte.
+Modos previstos: ultra econômico, econômico, equilibrado, desempenho, estação de trabalho e jogos. O padrão será equilibrado, com eficiência permanente em todos os modos; nenhum modo autoriza trabalho desnecessário. O descarte deve ser conservador: conteúdo não salvo, chamadas, áudio e downloads devem ser protegidos, e o usuário poderá fixar exceções. Não se presume que qualquer estado arbitrário de JavaScript seja restaurável após descarte.
 
 ## Privacidade e publicidade
 
@@ -215,17 +217,19 @@ Manifest V3, Chrome Web Store, DRM, codecs licenciados, serviços Google, WebRTC
 
 | Plataforma | Prioridade |
 | --- | --- |
-| Windows x64 | Inicial; versão de Windows e requisitos a validar |
-| Linux x64 | Posterior |
-| macOS | Posterior |
-| Android | Posterior |
-| iOS | Em avaliação técnica e regulatória |
+| Windows x64 | Único alvo ativo; versão de Windows e requisitos a validar |
+| Linux x64 | Suspenso nesta fase |
+| macOS | Suspenso nesta fase |
+| Android | Suspenso nesta fase |
+| iOS | Suspenso nesta fase |
 
 Perfil de referência inicial: Intel Core i3-2120, 8 GB RAM, SSD e Intel HD 2000. O caminho de renderização por software deverá ser avaliado para GPUs antigas. A distribuição não deve prometer suporte a um Windows fora de manutenção sem uma política de segurança específica.
 
 ## Metas e metodologia de desempenho
 
-| Cenário | Meta aspiracional, não medida |
+Os valores abaixo são referências iniciais não medidas, não objetivos finais nem permissões de gasto. Buscar menor consumo total e melhor resposta verificável em qualquer hardware, preservando as garantias do produto. Medir também GPU/VRAM, I/O e rede quando aplicável.
+
+| Cenário | Referência inicial, não medida |
 | --- | ---: |
 | Navegador em repouso | Até 100 MiB |
 | Cinco abas leves | Até 300 MiB |
@@ -304,7 +308,7 @@ Esta árvore descreve a organização pretendida; apenas o workspace e a crate n
 | 11 | Correções em massa, refinamento visual e otimização comprovada |
 | 12 | Auditoria independente, atualização assinada e alpha público condicionado aos gates |
 | 13 | Beta, estabilidade, manutenção de segurança e distribuição estável |
-| 14 | Expansão multiplataforma |
+| 14 | Expansão multiplataforma (suspensa; fora do escopo ativo) |
 
 Cada etapa deverá ter critérios de aceite, testes automatizados, registro de decisões arquiteturais e evidências reproduzíveis. Nenhuma release deve ser promovida apenas por concluir uma lista de tarefas.
 
