@@ -730,7 +730,9 @@ mod win {
             IsWindowEnabled(clear) != 0 {
             return Err("Native clear-history did not keep only the current page".into());
         }
-        check_address("nimbo://documents")?;
+        if read_address(edit).as_deref() != Some("nimbo://documents") {
+            return Err("Native clear-history changed the unsubmitted address".into());
+        }
         SendMessageW(hwnd, WM_COMMAND, TOGGLE_HISTORY, history);
         if !native_page().starts_with("About Nimbo") {
             return Err("Native history did not restore page text".into());
