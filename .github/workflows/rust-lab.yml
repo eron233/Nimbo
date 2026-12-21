@@ -6,6 +6,7 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'crates/**'
+      - 'tools/bench_desktop_script.py'
       - '.github/workflows/rust-lab.yml'
   workflow_dispatch:
 permissions:
@@ -80,5 +81,37 @@ jobs:
           if ($dlls -notcontains 'user32.dll') { throw 'Expected native Win32 imports not found; unverified report.' }
           $lines += "PE import names reported: $($dlls -join ', ')."
           $lines += 'PE imports do not enumerate statically linked code or every runtime DLL. No claim of final notices or licensing clearance.'
+          $lines | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          $lines | ForEach-Object { Write-Host $_ }
+
+      - name: Measure Windows offline CLI baseline
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $binary = Get-Item -LiteralPath 'target/release/nimbo-lab.exe'
+          $pythonVersion = & python --version
+          if ($LASTEXITCODE -ne 0) { throw 'No usable Python on the hosted runner.' }
+          $json = @(& python tools/bench_desktop_script.py $binary.FullName --samples 30)
+          if ($LASTEXITCODE -ne 0) { throw 'Offline workload validation failed; no timing evidence.' }
+          $r = ($json -join "`n") | ConvertFrom-Json
+          $tabs = @($r.cases | ForEach-Object { $_.tabs }) -join ','
+          if ($r.os -ne 'Windows' -or $r.arch -ne 'AMD64' -or
+              $r.discarded_warmups_per_case -ne 3 -or $tabs -ne '1,10,30' -or
+              @($r.cases | Where-Object { $_.samples -ne 30 -or -not ($_.p95_ms -gt 0) }).Count -ne 0) {
+            throw 'Incomplete Windows timing evidence.'
+          }
+          $os = [Environment]::OSVersion.Version
+          $lines = @(
+            '## Windows x64 hosted runner: offline CLI baseline',
+            'Process start + synthetic commands + pipe capture, not desktop frame timing or reference hardware.',
+            "Commit: $env:GITHUB_SHA; Windows: $os; runner image: $env:ImageVersion; $pythonVersion.",
+            "nimbo-lab.exe SHA-256: $((Get-FileHash -LiteralPath $binary.FullName -Algorithm SHA256).Hash).",
+            '30 validated samples per workload after 3 discarded warmups. Shared VM; no CPU/RAM/GPU or regression conclusion.',
+            ''
+          )
+          $lines += @($r.cases | ForEach-Object {
+            "tabs=$($_.tabs); commands=$($_.commands); n=$($_.samples); median_ms=$($_.median_ms); p95_ms=$($_.p95_ms)."
+          })
           $lines | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
           $lines | ForEach-Object { Write-Host $_ }
