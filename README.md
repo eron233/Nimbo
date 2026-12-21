@@ -339,3 +339,11 @@ Nimbo é um projeto independente, sem afiliação, patrocínio ou endosso da Goo
 ---
 
 **Nimbo — Seu navegador. Seus recursos. Seus dados.**
+
+### Roteiros offline de abas pelo terminal
+
+Envie comandos sintéticos, um por linha, para `cargo run --locked --offline --bin nimbo-lab -- --desktop-script`.
+Comandos: `new`, `close`, `reopen`, `next`, `prev`, `back`, `forward`, `documents`, `about`.
+A saída registra número de abas, seleção (a partir de 1), ID e endereço interno.
+O modo usa o mesmo modelo da janela, sem abrir sites, instalar dependências ou acessar perfis.
+O teste de processo não comprova teclado na janela gráfica.
