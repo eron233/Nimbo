@@ -1835,3 +1835,17 @@ Tempos observados do início do processo até a resposta: **73,789 / 60,340 / 68
 Na [execução Windows do commit `717e0df`](https://github.com/eron233/Nimbo/actions/runs/50786579197/job/156726076500), a etapa de auditoria concluiu com sucesso independentemente do teste de isolamento. A resolução do Cargo, filtrada para Windows x64 MSVC e calculada sem rede a partir do lockfile, identificou 133 pacotes (131 de registro). Para o lockfile completo, foram conferidos 135 arquivos de pacotes por checksum e declaração de licença. O inventário encontrou dez pacotes sem arquivo de aviso com nome reconhecido; essa indicação não prova ausência de licença e precisa de revisão de conteúdo e das obrigações de redistribuição.
 
 Os testes offline de JavaScript passaram. A etapa de restrições do AppContainer falhou; nenhum acesso a sites externos foi liberado. Esse resultado se refere ao laboratório JavaScript, não às dependências do executável Win32 de §43, à distribuição final nem ao grafo do Chromium. O critério de auditoria completa continua aberto (Lista 1: 10/15).
+
+## 46. CPU e memória da janela offline em Windows hospedado
+
+Na [execução Windows do commit `f6ae1e8`](https://github.com/eron233/Nimbo/actions/runs/50796085335/job/156758192639), cinco lançamentos do `nimbo-desktop.exe` Release confirmaram a janela responsiva em `nimbo://newtab` e encerraram normalmente. Os contadores são do processo próprio. O intervalo começou depois de verificar a janela; não houve sondagem de controles durante a espera.
+
+| Execução | CPU acumulada ao responder (ms) | Repouso observado (ms) | CPU no intervalo (ms) | Memória residente (bytes) | Memória privada (bytes) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 46.875 | 1004.729 | 0 | 15130624 | 2674688 |
+| 2 | 15.625 | 1001.591 | 0 | 15147008 | 2695168 |
+| 3 | 31.25 | 1006.196 | 0 | 15151104 | 2686976 |
+| 4 | 31.25 | 999.906 | 15.625 | 15151104 | 2678784 |
+| 5 | 15.625 | 1000.223 | 0 | 15142912 | 2666496 |
+
+Residente na amostra: aproximadamente 14,43–14,45 MiB; privado: 2,54–2,57 MiB. CPU zero significa nenhuma variação observada nessa resolução, não ausência garantida de trabalho. Testes Rust no mesmo job: 103 aprovados. Não cobre picos de RAM, mais abas, GPU, I/O, energia, motor JavaScript, hardware de referência nem comparação com Chrome. O critério de benchmark reproduzível na máquina-alvo permanece aberto; Lista 1: 10/15.
