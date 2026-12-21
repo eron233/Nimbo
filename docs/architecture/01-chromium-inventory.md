@@ -1823,3 +1823,9 @@ Esta seção completa, com os 23 IDs restantes, os 27 IDs da seção 41. Para ca
 | 30 | 119 | 30 | 5,781 | 6,227 |
 
 A medição inclui início do processo, comandos em memória e pipes. Não mede primeiro quadro, foco, RAM/CPU/GPU/energia ou uso na máquina de referência; não comparar como regressão com Linux ou outra VM. Nenhum novo critério do §8 é fechado por essas duas evidências; Lista 1 em 10/15.
+
+## 44. Prova de arranque da janela Win32: Windows hospedado
+
+Na [execução de `94bad1b`](https://github.com/eron233/Nimbo/actions/runs/50786014017/job/156724165556), a pré-condição de desktop interativo passou. O binário Release foi lançado normalmente cinco vezes, sem opção de teste oculto, e atingiu em cada tentativa uma janela com estilo visível, área cliente e resposta limitada no campo interno `nimbo://newtab`. O script confere classe, PID e identidade do desktop antes de operar somente a janela que criou; não há captura, teclado sintético, nem URL externa. As cinco instâncias foram encerradas pelo caminho de fechamento normal.
+
+Tempos observados do início do processo até a resposta: **73,789 / 60,340 / 68,179 / 67,168 / 71,779 ms**; mediana **68,179 ms**. O intervalo de sondagem e a VM afetam a medida. Cinco observações não sustentam p95, comparação de desempenho, primeiro quadro ou resultado perceptual. A prova também não cobre janelas do Chromium de referência, foco, Narrador ou hardware de referência. Continua parcial nos critérios visual e de desempenho; a Lista 1 fica em 10/15.
