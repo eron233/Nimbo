@@ -116,11 +116,12 @@ mod windows {
             let session = Owned::new(WinHttpOpen(agent.as_ptr(), NO_PROXY, ptr::null(),
                 ptr::null(), 0), "session")?;
             option(&session, SECURE_PROTOCOLS, TLS12 | TLS13, "TLS versions")?;
-            option(&session, AUTOLOGON_POLICY, AUTOLOGON_HIGH, "autologon policy")?;
             check(WinHttpSetTimeouts(session.0, 5000, 5000, 5000, 5000), "timeouts")?;
             let connection = Owned::new(WinHttpConnect(session.0, host.as_ptr(), 443, 0), "connection")?;
             let request = Owned::new(WinHttpOpenRequest(connection.0, verb.as_ptr(), path.as_ptr(),
                 ptr::null(), ptr::null(), ptr::null(), SECURE), "request")?;
+            // AUTOLOGON_POLICY is valid only on request handles.
+            option(&request, AUTOLOGON_POLICY, AUTOLOGON_HIGH, "autologon policy")?;
             option(&request, DISABLE_FEATURE, DISABLE_COOKIES | DISABLE_REDIRECTS |
                 DISABLE_AUTHENTICATION, "request policy")?;
             option(&request, MAX_RESPONSE_HEADER_SIZE, 32 * 1024, "header limit")?;
@@ -159,7 +160,7 @@ mod tests {
     use super::*;
     #[test]
     fn explicit_fixed_probe_only() {
-        let parse = |args: &[&str]| requested(args.iter().map(OsString::from));
+        let parse = |args: &[&str]| requested(args.iter().copied().map(OsString::from));
         assert!(parse(&["--probe-example"]));
         assert!(!parse(&[]));
         assert!(!parse(&["https://example.com"]));
