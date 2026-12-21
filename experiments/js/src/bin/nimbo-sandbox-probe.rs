@@ -157,12 +157,12 @@ mod windows {
         }
     }
 
-    fn launch(profile:&Profile, exe:&Path, private:&Path, address:SocketAddr, cwd:&Path)->Result<u32,String> {
+    fn launch(profile:&Profile, exe:&Path, private:&Path, address:SocketAddr, cwd:&Path)->Result<(u32,u32),String> {
         let mut cmd=OsString::from("\""); cmd.push(exe); cmd.push("\" --child \""); cmd.push(private); cmd.push("\" "); cmd.push(address.to_string());
         launch_command(profile,exe,cmd,cwd)
     }
 
-    fn launch_command(profile:&Profile, exe:&Path, cmd:OsString, cwd:&Path)->Result<u32,String> {
+    fn launch_command(profile:&Profile, exe:&Path, cmd:OsString, cwd:&Path)->Result<(u32,u32),String> {
         let mut attrs=Attributes::new()?;
         let mut caps=Capabilities{sid:profile.sid,capabilities:ptr::null_mut(),count:0,reserved:0};
         if unsafe { UpdateProcThreadAttribute(attrs.ptr(),0,SECURITY_CAPABILITIES,(&mut caps as *mut Capabilities).cast(),size_of::<Capabilities>(),ptr::null_mut(),ptr::null_mut()) }==0 {
@@ -190,7 +190,7 @@ mod windows {
         }
         let mut code=0;
         if unsafe{GetExitCodeProcess(process.0,&mut code)}==0{return Err(fail("GetExitCodeProcess"));}
-        Ok(code)
+        Ok((code,info.pid))
     }
 
     fn denied<T>(r:io::Result<T>)->bool { matches!(r,Err(e) if e.kind()==io::ErrorKind::PermissionDenied) }
@@ -284,7 +284,7 @@ mod windows {
         // The sentinel is outside that grant. Never change a user directory or network policy.
         let result=Command::new(icacls).arg(&public).arg("/grant:r").arg(format!("*{sid}:(OI)(CI)(RX)")).arg("/T").output().map_err(|e|e.to_string())?;
         if !result.status.success(){return Err("Temporary executable ACL failed".into());}
-        let code=launch(&profile,&exe,&private,address,&public)?;
+        let (code,child_pid)=launch(&profile,&exe,&private,address,&public)?;
         // The listener remains alive, with the initial control connection drained.
         // A queued child connection is an explicit failure even if the child reports denial.
         listener.set_nonblocking(true).map_err(|e|e.to_string())?;
@@ -304,7 +304,10 @@ mod windows {
             0 => println!("Nimbo AppContainer: local TCP permission denial passed"),
             19 => println!("Nimbo AppContainer: loopback blocked; Windows diagnosed a missing capability after timeout"),
             15 => return Err("AppContainer TCP failure: child connected".into()),
-            16 => return Err("AppContainer TCP inconclusive: connection timed out; listener controls passed".into()),
+            16 => {
+                println!("Nimbo WFP correlation pid={child_pid} port={}",address.port());
+                return Err("AppContainer TCP inconclusive: connection timed out; listener controls passed".into());
+            },
             17 => return Err("AppContainer TCP inconclusive: connection refused; listener controls passed".into()),
             18 => return Err("AppContainer TCP inconclusive: unexpected socket error".into()),
             _ => return Err(format!("AppContainer child failed check {code}")),
@@ -330,7 +333,7 @@ mod windows {
         let result=Command::new(icacls).arg(&public).arg("/grant:r").arg(format!("*{sid}:(OI)(CI)(RX)")).arg("/T").output().map_err(|e|e.to_string())?;
         if !result.status.success() { return Err("Temporary worker executable ACL failed".into()); }
         let mut cmd=OsString::from("\""); cmd.push(&exe); cmd.push("\" --isolated-fixture-smoke");
-        let code=launch_command(&profile,&exe,cmd,&public)?;
+        let (code,_)=launch_command(&profile,&exe,cmd,&public)?;
         if code != 0 { return Err(format!("Isolated worker fixture rejected or failed ({code})")); }
         println!("Nimbo real AppContainer worker: trusted fixture passed");
         Ok(())
