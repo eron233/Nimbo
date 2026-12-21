@@ -41,6 +41,9 @@ mod windows {
     #[link(name="kernel32")]
     unsafe extern "system" {
         fn LocalFree(p:*mut c_void)->*mut c_void;
+        fn LoadLibraryExW(name:*const u16, file:Handle, flags:u32)->Handle;
+        fn GetProcAddress(module:Handle, name:*const u8)->*mut c_void;
+        fn FreeLibrary(module:Handle)->i32;
         fn CloseHandle(h:Handle)->i32;
         fn GetCurrentProcess()->Handle;
         fn InitializeProcThreadAttributeList(list:*mut c_void,count:u32,flags:u32,size:*mut usize)->i32;
@@ -203,12 +206,56 @@ mod windows {
         }
     }
 
+    fn classify_timeout_with_diagnosis(outcome:u8, status:u32, reason:i32)->u8 {
+        // ERROR_SUCCESS + an explicitly documented missing-capability reason.
+        if outcome==16 && status==0 && matches!(reason,1..=3) { 19 } else { outcome }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn only_a_successful_missing_capability_diagnosis_corroborates_timeout() {
+        assert_eq!(classify_timeout_with_diagnosis(16,0,1),19);
+        assert_eq!(classify_timeout_with_diagnosis(16,0,2),19);
+        assert_eq!(classify_timeout_with_diagnosis(16,0,3),19);
+        for reason in [-1,0,4,5] {
+            assert_eq!(classify_timeout_with_diagnosis(16,0,reason),16);
+        }
+        assert_eq!(classify_timeout_with_diagnosis(16,5,1),16);
+        assert_eq!(classify_timeout_with_diagnosis(15,0,1),15);
+        assert_eq!(classify_timeout_with_diagnosis(17,0,1),17);
+    }
+
+    fn diagnose_loopback_timeout(address:SocketAddr)->Option<(u32,i32)> {
+        if !address.ip().is_loopback() { return None; }
+        const LOAD_LIBRARY_SEARCH_SYSTEM32:u32=0x800;
+        type Diagnose=unsafe extern "system" fn(*const u16,*mut i32)->u32;
+        let name=wide("FirewallAPI.dll");
+        let literal=wide(address.ip().to_string());
+        unsafe {
+            let module=LoadLibraryExW(name.as_ptr(),ptr::null_mut(),LOAD_LIBRARY_SEARCH_SYSTEM32);
+            if module.is_null() { return None; }
+            let symbol=GetProcAddress(module,b"NetworkIsolationDiagnoseConnectFailureAndGetInfo\0".as_ptr());
+            if symbol.is_null() { FreeLibrary(module); return None; }
+            let diagnose:Diagnose=std::mem::transmute(symbol);
+            let mut reason=-1;
+            let status=diagnose(literal.as_ptr(),&mut reason);
+            FreeLibrary(module);
+            Some((status,reason))
+        }
+    }
+
     fn child(private:&Path,address:SocketAddr)->u8 {
         if !matches!(is_appcontainer(),Ok(true)){return 11;}
         if !denied(fs::read(private)){return 12;}
         if !denied(fs::OpenOptions::new().write(true).open(private)){return 13;}
         if !address.ip().is_loopback(){return 14;}
-        network_result(TcpStream::connect_timeout(&address,Duration::from_secs(2)))
+        let outcome=network_result(TcpStream::connect_timeout(&address,Duration::from_secs(2)));
+        if outcome==16 {
+            if let Some((status,reason))=diagnose_loopback_timeout(address) {
+                return classify_timeout_with_diagnosis(outcome,status,reason);
+            }
+        }
+        outcome
     }
 
     fn parent()->Result<(),String> {
@@ -250,11 +297,12 @@ mod windows {
         let control=TcpStream::connect_timeout(&address,Duration::from_secs(2)).map_err(|e|e.to_string())?;
         let (accepted,_)=listener.accept().map_err(|e|e.to_string())?;
         drop((control,accepted));
-        if matches!(code,0|15..=18) {
+        if matches!(code,0|15..=19) {
             println!("Nimbo AppContainer: token and private file read/write denial passed");
         }
         match code {
             0 => println!("Nimbo AppContainer: local TCP permission denial passed"),
+            19 => println!("Nimbo AppContainer: loopback blocked; Windows diagnosed a missing capability after timeout"),
             15 => return Err("AppContainer TCP failure: child connected".into()),
             16 => return Err("AppContainer TCP inconclusive: connection timed out; listener controls passed".into()),
             17 => return Err("AppContainer TCP inconclusive: connection refused; listener controls passed".into()),
