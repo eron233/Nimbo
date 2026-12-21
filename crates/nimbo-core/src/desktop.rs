@@ -152,6 +152,23 @@ impl DesktopModel {
         self.session.active().and_then(|id| self.session.tab(id).ok()).map(|tab| tab.page())
     }
 
+    pub fn history_preview(&self) -> String {
+        let Some(tab) = self.session.active().and_then(|id| self.session.tab(id).ok()) else {
+            return String::new();
+        };
+        let Some(cursor) = tab.history_entries().position(|(_, current)| current) else {
+            return String::new();
+        };
+        let total = tab.history_len();
+        let start = cursor.saturating_sub(2).min(total.saturating_sub(5));
+        let mut preview = format!("Tab history | {}/{total}", cursor + 1);
+        for (page, current) in tab.history_entries().skip(start).take(5) {
+            preview.push_str(if current { "\r\n> " } else { "\r\n  " });
+            preview.push_str(address(page));
+        }
+        preview
+    }
+
     pub fn can_go_back(&self) -> bool {
         self.session.active().and_then(|id| self.session.tab(id).ok()).is_some_and(|tab| tab.can_go_back())
     }
@@ -302,5 +319,28 @@ mod tests {
         let page = Page::Fixture("documents".into());
         assert_eq!(body(&page), "Documents\r\nSynthetic local page. No files or websites are opened.\r\nTry Back, Forward, or opening another tab.");
         assert_eq!(body(&page), crate::dom::fixture_document(&page).unwrap().display_text());
+    }
+}
+
+#[cfg(test)]
+mod history_preview_tests {
+    use super::*;
+
+    #[test]
+    fn preview_is_bounded_and_keeps_the_current_entry_visible() {
+        let mut model = DesktopModel::new().unwrap();
+        for _ in 0..8 {
+            model.execute(Command::Documents).unwrap();
+            model.execute(Command::About).unwrap();
+        }
+        for _ in 0..5 {
+            model.execute(Command::Back).unwrap();
+        }
+        let preview = model.history_preview();
+        assert_eq!(preview.lines().count(), 6);
+        assert!(preview.lines().any(|line| line == "> nimbo://documents"));
+        assert!(preview.starts_with("Tab history | 12/17\r\n"));
+        model.execute(Command::NewTab).unwrap();
+        assert_eq!(model.history_preview(), "Tab history | 1/1\r\n> nimbo://newtab");
     }
 }

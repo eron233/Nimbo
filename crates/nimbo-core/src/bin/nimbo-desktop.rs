@@ -158,6 +158,7 @@ mod win {
     const EM_SETLIMITTEXT: u32 = 0x00c5;
     const ADDRESS_LIMIT: usize = 127;
     const GO: usize = 113;
+    const TOGGLE_HISTORY: usize = 118;
     const TOGGLE_FAVORITE: usize = 114;
     const FAVORITE_BUTTONS: [(usize, LocalDestination, &str); 3] = [
         (115, LocalDestination::NewTab, "New tab"),
@@ -191,6 +192,8 @@ mod win {
         address: Handle,
         go: Handle,
         favorite_toggle: Handle,
+        history_button: Handle,
+        history_visible: bool,
         favorite_buttons: [Handle; 3],
         page: Handle,
         status: Handle,
@@ -230,6 +233,7 @@ mod win {
         for (index, control) in state.favorite_buttons.iter().enumerate() {
             MoveWindow(*control, 144 + index as i32 * 92, 112, 86, 25, 1);
         }
+        MoveWindow(state.history_button, 420, 112, 120, 25, 1);
         MoveWindow(state.page, 20, 154, (w - 40).max(0), 100.min((h - 192).max(0)), 1);
         MoveWindow(state.status, 8, (h - 27).max(0), (w - 16).max(0), 20, 1);
         InvalidateRect(parent, ptr::null(), 1);
@@ -262,7 +266,7 @@ mod win {
         if dc != 0 {
             with_state(|state| {
                 let mut rect = Rect::default();
-                if GetClientRect(hwnd, &mut rect) != 0 {
+                if !state.history_visible && GetClientRect(hwnd, &mut rect) != 0 {
                     let width = (rect.right - 40).clamp(0, 1920) as u32;
                     let height = (rect.bottom - 298).clamp(0, 1080) as u32;
                     if let Some(page) = state.model.active_page() {
@@ -296,7 +300,7 @@ mod win {
         }
         if let Some(page) = state.model.active_page() {
             set_text(state.address, address(page));
-            set_text(state.page, &body(page));
+            refresh_page(state);
         }
         let current = state.model.active_page().map(address).and_then(LocalDestination::from_address);
         let marked = current.is_some_and(|page| is_favorite(&state.model, page));
@@ -310,6 +314,14 @@ mod win {
         EnableWindow(state.buttons[6], state.model.can_reopen_tab() as i32);
         set_text(state.status, "OFFLINE | Ctrl+T/W: open/close | Ctrl+Shift+T: reopen | Ctrl+Tab: switch");
         Ok(())
+    }
+
+    unsafe fn refresh_page(state: &Window) {
+        if state.history_visible {
+            set_text(state.page, &state.model.history_preview());
+        } else if let Some(page) = state.model.active_page() {
+            set_text(state.page, &body(page));
+        }
     }
 
     fn is_favorite(model: &DesktopModel, page: LocalDestination) -> bool {
@@ -395,6 +407,17 @@ mod win {
                     InvalidateRect(hwnd, ptr::null(), 1);
                     return 0;
                 }
+                if id == TOGGLE_HISTORY {
+                    with_state(|state| {
+                        if source == 0 && lp == state.history_button {
+                            state.history_visible = !state.history_visible;
+                            set_text(state.history_button, if state.history_visible { "Close history" } else { "History" });
+                            refresh_page(state);
+                        }
+                    });
+                    InvalidateRect(hwnd, ptr::null(), 1);
+                    return 0;
+                }
                 if id == TOGGLE_FAVORITE || FAVORITE_BUTTONS.iter().any(|(cmd, _, _)| *cmd == id) {
                     with_state(|state| {
                         if source != 0 { return; }
@@ -462,9 +485,10 @@ mod win {
         for (index, (id, _, label)) in FAVORITE_BUTTONS.iter().enumerate() {
             favorite_buttons[index] = child(hwnd, instance, "BUTTON", label, WS_TABSTOP, *id)?;
         }
+        let history_button = child(hwnd, instance, "BUTTON", "History", WS_TABSTOP, TOGGLE_HISTORY)?;
         let page = child(hwnd, instance, "STATIC", "", 0, 111)?;
         let status = child(hwnd, instance, "STATIC", "", 0, 112)?;
-        Ok(Window { model, tab, buttons, address, go, favorite_toggle, favorite_buttons, page, status })
+        Ok(Window { model, tab, buttons, address, go, favorite_toggle, favorite_buttons, history_button, history_visible: false, page, status })
     }
 
     unsafe fn raster_smoke() -> Result<(), String> {
@@ -619,6 +643,34 @@ mod win {
         SendMessageW(hwnd, WM_COMMAND, 116, documents);
         check_address("nimbo://about")?;
         println!("Nimbo native session favorites: passed");
+        let (history, page) = WINDOW.with(|slot| {
+            let borrow = slot.borrow();
+            let state = borrow.as_ref().ok_or("Missing native state")?;
+            Ok::<_, String>((state.history_button, state.page))
+        })?;
+        let native_page = || {
+            let mut text = [0u16; 512];
+            let len = GetWindowTextW(page, text.as_mut_ptr(), text.len() as i32);
+            String::from_utf16_lossy(&text[..len.max(0) as usize])
+        };
+        SendMessageW(hwnd, WM_COMMAND, TOGGLE_HISTORY, history);
+        if !native_page().contains("> nimbo://about") {
+            return Err("Native history did not show current About".into());
+        }
+        SendMessageW(hwnd, WM_COMMAND, NEW, 0);
+        if native_page() != "Tab history | 1/1\r\n> nimbo://newtab" {
+            return Err("Native history did not switch to the new tab".into());
+        }
+        SendMessageW(hwnd, WM_COMMAND, CLOSE, 0);
+        check_address("nimbo://about")?;
+        if !native_page().contains("> nimbo://about") {
+            return Err("Native history did not return to the previous tab".into());
+        }
+        SendMessageW(hwnd, WM_COMMAND, TOGGLE_HISTORY, history);
+        if !native_page().starts_with("About Nimbo") {
+            return Err("Native history did not restore page text".into());
+        }
+        println!("Nimbo native history preview: passed");
         Ok(())
     }
 
