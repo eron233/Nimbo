@@ -26,6 +26,9 @@ mod windows {
     #[repr(C)]
     struct Capabilities { sid:*mut c_void, capabilities:*mut c_void, count:u32, reserved:u32 }
 
+    #[repr(C)]
+    struct SidAttributes { sid: *mut c_void, attributes: u32 }
+
     #[link(name="userenv")]
     unsafe extern "system" {
         fn CreateAppContainerProfile(name:*const u16, display:*const u16, description:*const u16, capabilities:*const c_void, count:u32, sid:*mut *mut c_void)->i32;
@@ -33,6 +36,7 @@ mod windows {
     }
     #[link(name="advapi32")]
     unsafe extern "system" {
+        fn EqualSid(first:*const c_void,second:*const c_void)->i32;
         fn FreeSid(sid:*mut c_void)->*mut c_void;
         fn ConvertSidToStringSidW(sid:*const c_void,text:*mut *mut u16)->i32;
         fn OpenProcessToken(process:Handle,access:u32,token:*mut Handle)->i32;
@@ -40,6 +44,8 @@ mod windows {
     }
     #[link(name="kernel32")]
     unsafe extern "system" {
+        fn GetProcessHeap()->Handle;
+        fn HeapFree(heap:Handle,flags:u32,memory:*mut c_void)->i32;
         fn LocalFree(p:*mut c_void)->*mut c_void;
         fn LoadLibraryExW(name:*const u16, file:Handle, flags:u32)->Handle;
         fn GetProcAddress(module:Handle, name:*const u8)->*mut c_void;
@@ -315,6 +321,44 @@ mod windows {
         Ok(())
     }
 
+    // Read-only observation: absence of a loopback exemption is not a packet-level denial.
+    fn require_no_loopback_exemption(profile:&Profile)->Result<(),String> {
+        type Query=unsafe extern "system" fn(*mut u32,*mut *mut SidAttributes)->u32;
+        unsafe {
+            let heap=GetProcessHeap();
+            if heap.is_null() { return Err(fail("GetProcessHeap")); }
+            let module=LoadLibraryExW(wide("FirewallAPI.dll").as_ptr(),ptr::null_mut(),0x800);
+            if module.is_null() { return Err(fail("Load FirewallAPI from System32")); }
+            let symbol=GetProcAddress(module,b"NetworkIsolationGetAppContainerConfig\0".as_ptr());
+            if symbol.is_null() {
+                let error=fail("Read Windows loopback exemptions");
+                FreeLibrary(module);
+                return Err(error);
+            }
+            let query:Query=std::mem::transmute(symbol);
+            let mut count=0u32;
+            let mut rows=ptr::null_mut();
+            let result=query(&mut count,&mut rows);
+            // Windows documents process-heap ownership of the array and each SID.
+            let mut invalid=count!=0 && rows.is_null();
+            let mut exempt=false;
+            if !rows.is_null() {
+                for i in 0..count as usize {
+                    let sid=(*rows.add(i)).sid;
+                    if sid.is_null() { invalid=true; continue; }
+                    if result==0 && EqualSid(profile.sid,sid)!=0 { exempt=true; }
+                    if HeapFree(heap,0,sid)==0 { invalid=true; }
+                }
+                if HeapFree(heap,0,rows.cast())==0 { invalid=true; }
+            }
+            FreeLibrary(module);
+            if result!=0 { return Err(format!("Unable to attest Windows loopback exemptions (code {result})")); }
+            if invalid { return Err("Invalid Windows loopback exemption result".into()); }
+            if exempt { return Err("The exact worker profile is exempt from Windows loopback isolation".into()); }
+            Ok(())
+        }
+    }
+
     fn worker_positive()->Result<(),String> {
         if is_appcontainer()? { return Err("Parent unexpectedly sandboxed".into()); }
         let nonce=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e|e.to_string())?.as_nanos();
@@ -340,6 +384,8 @@ mod windows {
         let (code,_)=launch_command(&profile,&exe,cmd,&public)?;
         if code != 0 { return Err(format!("Isolated worker fixture rejected or failed ({code})")); }
         println!("Nimbo real AppContainer worker: trusted fixture passed");
+        require_no_loopback_exemption(&profile)?;
+        println!("Nimbo real AppContainer worker: no Windows loopback exemption for exact profile");
         Ok(())
     }
 
