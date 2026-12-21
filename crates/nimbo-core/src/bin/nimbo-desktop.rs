@@ -148,6 +148,7 @@ mod win {
     const FORWARD: usize = 104;
     const DOCS: usize = 105;
     const ABOUT: usize = 106;
+    const REOPEN: usize = 107;
 
     fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().chain(Some(0)).collect()
@@ -160,7 +161,7 @@ mod win {
     struct Window {
         model: DesktopModel,
         tab: Handle,
-        buttons: [Handle; 6],
+        buttons: [Handle; 7],
         address: Handle,
         page: Handle,
         status: Handle,
@@ -192,7 +193,7 @@ mod win {
         let h = rect.bottom.max(0);
         MoveWindow(state.tab, 8, 8, (w - 16).max(0), 30, 1);
         for (i, button) in state.buttons.iter().enumerate() {
-            MoveWindow(*button, 8 + i as i32 * 88, 46, 82, 29, 1);
+            MoveWindow(*button, 8 + i as i32 * 78, 46, 72, 29, 1);
         }
         MoveWindow(state.address, 8, 83, (w - 16).max(0), 25, 1);
         MoveWindow(state.page, 20, 126, (w - 40).max(0), 100.min((h - 164).max(0)), 1);
@@ -265,6 +266,7 @@ mod win {
         }
         EnableWindow(state.buttons[2], state.model.can_go_back() as i32);
         EnableWindow(state.buttons[3], state.model.can_go_forward() as i32);
+        EnableWindow(state.buttons[6], state.model.can_reopen_tab() as i32);
         set_text(state.status, "OFFLINE LABORATORY - no web engine or Internet access");
         Ok(())
     }
@@ -301,6 +303,7 @@ mod win {
                     NEW => Command::NewTab, CLOSE => Command::CloseTab,
                     BACK => Command::Back, FORWARD => Command::Forward,
                     DOCS => Command::Documents, ABOUT => Command::About,
+                    REOPEN => Command::ReopenTab,
                     _ => return DefWindowProcW(hwnd, msg, wp, lp),
                 };
                 with_state(|state| execute(state, cmd));
@@ -327,9 +330,9 @@ mod win {
     unsafe fn create_controls(hwnd: Handle, instance: Handle) -> Result<Window, String> {
         let model = DesktopModel::new().map_err(|e| e.to_string())?;
         let tab = child(hwnd, instance, "SysTabControl32", "", WS_TABSTOP, 100)?;
-        let mut buttons = [0; 6];
+        let mut buttons = [0; 7];
         for (i, (id, label)) in [(NEW, "New +"), (CLOSE, "Close"), (BACK, "Back"),
-                                  (FORWARD, "Forward"), (DOCS, "Documents"), (ABOUT, "About")]
+                                  (FORWARD, "Forward"), (DOCS, "Documents"), (ABOUT, "About"), (REOPEN, "Reopen")]
             .into_iter().enumerate() {
             buttons[i] = child(hwnd, instance, "BUTTON", label, WS_TABSTOP, id)?;
         }
@@ -398,6 +401,20 @@ mod win {
                 return Err("Native document text projection failed".into());
             }
             println!("Nimbo DOM to native text: passed");
+            Ok::<(), String>(())
+        })?;
+        SendMessageW(hwnd, WM_COMMAND, REOPEN, 0);
+        WINDOW.with(|slot| {
+            let borrow = slot.borrow();
+            let s = borrow.as_ref().ok_or("Missing native state")?;
+            let count = SendMessageW(s.tab, TCM_GETITEMCOUNT, 0, 0);
+            let mut text = [0u16; 128];
+            let len = GetWindowTextW(s.address, text.as_mut_ptr(), text.len() as i32);
+            if count != 2 || s.model.can_reopen_tab() ||
+                String::from_utf16_lossy(&text[..len.max(0) as usize]) != "nimbo://about" {
+                return Err("Native reopen command smoke check failed".into());
+            }
+            println!("Nimbo last closed tab restored: passed");
             Ok(())
         })
     }

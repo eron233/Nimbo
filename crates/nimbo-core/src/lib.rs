@@ -175,6 +175,12 @@ impl Tab {
     }
 }
 
+#[derive(Debug)]
+struct ClosedTab {
+    history: Vec<Page>,
+    cursor: usize,
+}
+
 /// In-memory window model for a single logical context.
 /// The caller must provide real profile/origin isolation in later phases.
 #[derive(Debug)]
@@ -183,6 +189,7 @@ pub struct Session {
     active: Option<TabId>,
     next_id: u64,
     next_navigation_id: u64,
+    last_closed: Option<ClosedTab>,
 }
 
 impl Default for Session {
@@ -198,6 +205,7 @@ impl Session {
             active: None,
             next_id: 1,
             next_navigation_id: 1,
+            last_closed: None,
         }
     }
 
@@ -239,11 +247,39 @@ impl Session {
     /// Returns an error without modifying the session if the id is unknown.
     pub fn close(&mut self, id: TabId) -> Result<(), CoreError> {
         let index = self.tabs.iter().position(|tab| tab.id == id).ok_or(CoreError::UnknownTab)?;
-        self.tabs.remove(index);
+        let closed = self.tabs.remove(index);
+        self.last_closed = Some(ClosedTab { history: closed.history, cursor: closed.cursor });
         if self.active == Some(id) {
             self.active = self.tabs.get(index).or_else(|| self.tabs.last()).map(Tab::id);
         }
         Ok(())
+    }
+
+    pub fn can_reopen_last_closed(&self) -> bool {
+        self.last_closed.is_some() && self.tabs.len() < MAX_TABS && self.next_id < u64::MAX
+    }
+
+    /// Restore committed history, without reusing the closed tab's identity or live state.
+    pub fn reopen_last_closed(&mut self) -> Result<Option<TabId>, CoreError> {
+        if self.last_closed.is_none() {
+            return Ok(None);
+        }
+        if self.tabs.len() >= MAX_TABS {
+            return Err(CoreError::TabLimit);
+        }
+        let id = TabId(self.next_id);
+        self.next_id = self.next_id.checked_add(1).ok_or(CoreError::IdExhausted)?;
+        let closed = self.last_closed.take().expect("closed history checked above");
+        self.tabs.push(Tab {
+            id,
+            history: closed.history,
+            cursor: closed.cursor,
+            pinned: false,
+            activity: Activity::default(),
+            pending: None,
+        });
+        self.active = Some(id);
+        Ok(Some(id))
     }
 
     /// Start a local navigation; replaces any earlier pending request on the tab.
@@ -637,5 +673,64 @@ mod tests {
         assert!(!s.eligible_for_discard(id).unwrap());
         s.cancel_navigation(id, n).unwrap();
         assert!(s.eligible_for_discard(id).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod reopen_tests {
+    use super::*;
+
+    #[test]
+    fn restores_only_committed_history_under_a_new_identity() {
+        let mut s = Session::new();
+        let other = s.open(Page::NewTab).unwrap();
+        let tab = s.open(Page::Fixture("documents".into())).unwrap();
+        let nav = s.start_navigation(tab, Page::Fixture("about".into())).unwrap();
+        s.finish_navigation(tab, nav).unwrap();
+        assert!(s.back(tab).unwrap());
+        let pending = s.start_navigation(tab, Page::Fixture("pending".into())).unwrap();
+        s.set_activity(tab, Activity { audio: true, ..Activity::default() }).unwrap();
+        s.close(tab).unwrap();
+        assert_eq!(s.active(), Some(other));
+        let restored = s.reopen_last_closed().unwrap().unwrap();
+        assert_ne!(restored, tab);
+        assert_eq!(s.active(), Some(restored));
+        assert_eq!(s.tab(restored).unwrap().page(), &Page::Fixture("documents".into()));
+        assert!(s.tab(restored).unwrap().pending_navigation().is_none());
+        assert_eq!(s.tab(restored).unwrap().activity(), Activity::default());
+        assert_eq!(s.finish_navigation(tab, pending), Err(CoreError::UnknownTab));
+        assert!(s.forward(restored).unwrap());
+        assert_eq!(s.tab(restored).unwrap().page(), &Page::Fixture("about".into()));
+        assert_eq!(s.tab(other).unwrap().page(), &Page::NewTab);
+        assert_eq!(s.reopen_last_closed().unwrap(), None);
+    }
+
+    #[test]
+    fn latest_closed_replaces_the_older_slot_and_stays_in_its_session() {
+        let mut s = Session::new();
+        assert_eq!(s.reopen_last_closed().unwrap(), None);
+        let a = s.open(Page::Fixture("a".into())).unwrap();
+        let b = s.open(Page::Fixture("b".into())).unwrap();
+        s.close(a).unwrap();
+        s.close(b).unwrap();
+        assert_eq!(Session::new().reopen_last_closed().unwrap(), None);
+        let restored = s.reopen_last_closed().unwrap().unwrap();
+        assert_eq!(s.tab(restored).unwrap().page(), &Page::Fixture("b".into()));
+        assert_eq!(s.reopen_last_closed().unwrap(), None);
+    }
+
+    #[test]
+    fn tab_limit_does_not_consume_the_pending_reopen() {
+        let mut s = Session::new();
+        let closed = s.open(Page::Fixture("documents".into())).unwrap();
+        s.close(closed).unwrap();
+        for _ in 0..MAX_TABS {
+            s.open(Page::NewTab).unwrap();
+        }
+        let active = s.active();
+        assert_eq!(s.reopen_last_closed(), Err(CoreError::TabLimit));
+        assert_eq!(s.active(), active);
+        assert_eq!(s.tabs().len(), MAX_TABS);
+        assert_eq!(s.last_closed.as_ref().unwrap().history, [Page::Fixture("documents".into())]);
     }
 }

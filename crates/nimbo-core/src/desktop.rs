@@ -5,6 +5,7 @@ use crate::{CoreError, Page, Session};
 pub enum Command {
     NewTab,
     CloseTab,
+    ReopenTab,
     Select(usize),
     Back,
     Forward,
@@ -32,6 +33,10 @@ impl DesktopModel {
             self.session.open(Page::NewTab)?;
             return Ok(());
         }
+        if let Command::ReopenTab = command {
+            self.session.reopen_last_closed()?;
+            return Ok(());
+        }
         if let Command::Select(index) = command {
             let id = self.session.tabs().get(index).ok_or(CoreError::UnknownTab)?.id();
             return self.session.activate(id);
@@ -57,9 +62,13 @@ impl DesktopModel {
                     self.session.finish_navigation(id, nav)?;
                 }
             }
-            Command::NewTab | Command::Select(_) => unreachable!(),
+            Command::NewTab | Command::ReopenTab | Command::Select(_) => unreachable!(),
         }
         Ok(())
+    }
+
+    pub fn can_reopen_tab(&self) -> bool {
+        self.session.can_reopen_last_closed()
     }
 
     pub fn selected_index(&self) -> Option<usize> {
@@ -147,6 +156,23 @@ mod tests {
         model.execute(Command::CloseTab).unwrap();
         assert_eq!(model.session().tabs().len(), 1);
         assert_eq!(model.active_page(), Some(&Page::NewTab));
+    }
+
+    #[test]
+    fn desktop_can_reopen_after_closing_its_last_tab() {
+        let mut model = DesktopModel::new().unwrap();
+        assert!(!model.can_reopen_tab());
+        model.execute(Command::Documents).unwrap();
+        model.execute(Command::About).unwrap();
+        model.execute(Command::Back).unwrap();
+        model.execute(Command::CloseTab).unwrap();
+        assert_eq!(model.active_page(), Some(&Page::NewTab));
+        assert!(model.can_reopen_tab());
+        model.execute(Command::ReopenTab).unwrap();
+        assert!(!model.can_reopen_tab());
+        assert_eq!(model.active_page().map(address), Some("nimbo://documents"));
+        model.execute(Command::Forward).unwrap();
+        assert_eq!(model.active_page().map(address), Some("nimbo://about"));
     }
 
     #[test]

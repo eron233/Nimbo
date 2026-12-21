@@ -5,6 +5,8 @@
 [![Status](https://img.shields.io/badge/status-design%20%2F%20pre--alpha-orange)](#estado-do-projeto) [![Language](https://img.shields.io/badge/language-Rust-dea584)](https://www.rust-lang.org/) [![Platform](https://img.shields.io/badge/initial%20platform-Windows%20x64-blue)](#plataformas)
 
 > **Estado atual (dev):** primeiro núcleo experimental Rust, com modelo de abas, histórico e navegação pendente em memória e 85 testes unitários do núcleo aprovados em Windows e Linux, mais smoke de janela nativa, projeção de texto DOM e transferência de pixels por CPU aprovados no Windows. Não há navegador funcional, executável distribuído, instalação ou benchmark. O restante das funcionalidades permanece planejado.
+>
+> **Novo no laboratório:** reabrir a última aba fechada recupera o histórico confirmado da sessão, sem salvar em disco ou retomar pedidos pendentes. O núcleo passou com 89 testes no Linux; o botão Reopen foi ligado no código Win32, ainda sem execução nativa desta revisão. Isso não fecha a auditoria nem prova restauração após reinício.
 
 **English summary:** Nimbo is a proposed free, open-source, Rust-first web browser designed to reproduce the familiar Chrome workflow without advertising, commercial profiling or behavioral telemetry. Its long-term goal is an independent Rust web engine, with strong sandboxing, broad web compatibility, native ad blocking and adaptive resource management. Windows x64 is the initial target. No binary is currently available.
 
