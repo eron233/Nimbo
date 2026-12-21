@@ -1809,3 +1809,17 @@ Esta seção completa, com os 23 IDs restantes, os 27 IDs da seção 41. Para ca
 | C49 | [content_translate_driver.cc](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/components/translate/content/browser/content_translate_driver.cc#L279-L319): Despacha tradução aos frames da página e agrega retornos. | Ação explícita, fixture sintético e sem envio de texto pessoal. |
 
 **Próximo critério.** O grafo efetivo precisa de um Windows descartável com a [versão exata do SDK](https://learn.microsoft.com/en-us/windows/apps/windows-sdk/downloads#windows-11--28000-versions), os bins fixados, os scripts/DEPS revisados e os [100 GB livres em NTFS](https://github.com/chromium/chromium/blob/2fe4d01c2b1463720aaf85e6b76f5176ef3bffd8/docs/windows_build_instructions.md#L13-L20) indicados no guia. O runner padrão usado tem evidência de SDK 26100, não 28000, e sua [especificação pública](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#standard-github-hosted-runners-for-public-repositories) não garante espaço suficiente. Sem provisionar ou instalar nesta etapa. Os critérios de visual de referência, licenças transitivas, benchmarks de referência e reconciliação final também permanecem abertos. A Lista 2 não foi iniciada.
+
+## 43. Evidência direta do laboratório Windows: binário e latência do CLI
+
+**Dependências do executável, não da distribuição.** No [build Windows x64 da revisão `45561f3`](https://github.com/eron233/Nimbo/actions/runs/50783137359/job/156714357280), o Release MSVC/Rust 1.85.1 passou no teste de controles nativos. O Cargo resolveu somente o pacote local `nimbo-core 0.1.0`, sem crates externos nesse workspace. O `nimbo-desktop.exe` mediu 251.904 bytes, SHA-256 `195989a44d30469832cf25cfa968c1a243f38f1392084391f8883e1e284dd84a`. O relatório PE lista APIs UCRT, `COMCTL32`, `GDI32`, `KERNEL32`, `NTDLL`, `USER32` e `VCRUNTIME140`. São nomes importados; não são arquivos empacotados, composição transitiva em tempo de execução nem prova de avisos distribuídos. O manifesto Cargo não declara licença; existe texto Apache-2.0 na raiz, enquanto o README propõe dupla licença ainda sujeita a confirmação. Não tratar proposta como licença definitiva. Esta prova não inclui o laboratório Boa nem Chromium.
+
+**Medição executada no Windows.** No [runner da revisão `c4f60c4`](https://github.com/eron233/Nimbo/actions/runs/50783910672/job/156717011673), Windows `10.0.26100.0`, imagem `20261213.340.1`, Python `3.12.10`, o teste executou `nimbo-lab.exe` Release em 99 processos sintéticos: 3 aquecimentos descartados e 30 resultados conferidos para cada caso. O hash do executável medido foi `d5abd3ae20164b9bc469e2a1b4e5831d7e1d0be3f942ac3e56e9031dbf48db39`.
+
+| Abas internas | Comandos | Amostras válidas | Mediana (ms) | p95 (ms) |
+|---:|---:|---:|---:|---:|
+| 1 | 61 | 30 | 5,571 | 5,821 |
+| 10 | 79 | 30 | 5,651 | 5,875 |
+| 30 | 119 | 30 | 5,781 | 6,227 |
+
+A medição inclui início do processo, comandos em memória e pipes. Não mede primeiro quadro, foco, RAM/CPU/GPU/energia ou uso na máquina de referência; não comparar como regressão com Linux ou outra VM. Nenhum novo critério do §8 é fechado por essas duas evidências; Lista 1 em 10/15.
