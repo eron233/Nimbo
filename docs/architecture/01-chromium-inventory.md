@@ -1849,3 +1849,14 @@ Na [execução Windows do commit `f6ae1e8`](https://github.com/eron233/Nimbo/act
 | 5 | 15.625 | 1000.223 | 0 | 15142912 | 2666496 |
 
 Residente na amostra: aproximadamente 14,43–14,45 MiB; privado: 2,54–2,57 MiB. CPU zero significa nenhuma variação observada nessa resolução, não ausência garantida de trabalho. Testes Rust no mesmo job: 103 aprovados. Não cobre picos de RAM, mais abas, GPU, I/O, energia, motor JavaScript, hardware de referência nem comparação com Chrome. O critério de benchmark reproduzível na máquina-alvo permanece aberto; Lista 1: 10/15.
+
+## 47. Origem dos avisos dos pacotes Boa
+
+O lockfile de `experiments/js` da revisão `3fadef1` foi comparado integralmente com a cópia local. Nove arquivos de pacote no cache passaram na verificação de checksum desse lockfile; nenhum contém um arquivo de licença/aviso reconhecido. Cada manifesto declara `Unlicense OR MIT` e aponta ao repositório Boa. Os metadados de origem incluídos nos arquivos permitiram localizar as duas revisões de publicação:
+
+| Pacotes do lockfile | Revisão upstream indicada pelo pacote | Arquivos verificados na árvore upstream |
+| --- | --- | --- |
+| `boa_ast`, `boa_engine`, `boa_gc`, `boa_interner`, `boa_macros`, `boa_parser`, `boa_string` 0.22.0 | [337a366](https://github.com/boa-dev/boa/tree/337a3668a0dc86dd401ea20906e782249a64a228) | `LICENSE-MIT`, `LICENSE-UNLICENSE` |
+| `small_btree` e `tag_ptr` 0.1.0 | [ad8739f](https://github.com/boa-dev/boa/tree/ad8739f5e0b51d20faf7a2cce98afa5c40121438) | mesmos caminhos e blobs |
+
+Blobs: `LICENSE-MIT` = `d87a9e81ddc8b3e77715796fa28b983c3f9ee4b1`; `LICENSE-UNLICENSE` = `cf1ab25da0349f84a3fdd40032f0ce99db813b8b`. Isso identifica fontes para a revisão de avisos, não uma escolha de licença nem aprovação de redistribuição. O décimo pacote apontado no §45, `r-efi 7.2.0`, não estava no cache consultado nesta rodada; o arquivo não foi verificado aqui. A auditoria completa continua aberta; Lista 1: 10/15.
