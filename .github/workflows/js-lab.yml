@@ -54,6 +54,21 @@ jobs:
             throw 'Real worker did not attest AppContainer and complete the trusted fixture.'
           }
 
+      - name: Verify the real renderer under AppContainer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo +1.100.1 build --locked --offline --manifest-path ../../Cargo.toml --bin nimbo-render-worker
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to build native renderer.' }
+          Copy-Item -LiteralPath ../../target/debug/nimbo-render-worker.exe -Destination ./target/debug/nimbo-render-worker.exe
+          & ./target/debug/nimbo-render-worker.exe --isolated-fixture-smoke S-1-15-2-1
+          if ($LASTEXITCODE -eq 0) { throw 'Uncontained renderer accepted isolation-only fixture.' }
+          $output = & ./target/debug/nimbo-sandbox-probe.exe --renderer-positive
+          $output | Write-Host
+          if ($LASTEXITCODE -ne 0 -or $output -notcontains 'Nimbo real AppContainer renderer: trusted fixture passed' -or $output -notcontains 'Nimbo real AppContainer renderer: no Windows loopback exemption for exact profile') {
+            throw 'Renderer AppContainer fixture evidence missing.'
+          }
+
       - name: Check fixed HTTPS origin from Windows CI only
         if: runner.os == 'Windows' && !cancelled() && steps.archive-fetch.outcome == 'success'
         shell: pwsh
