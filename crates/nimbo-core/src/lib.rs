@@ -164,6 +164,11 @@ impl Tab {
         self.history.len()
     }
 
+    /// Committed pages in order; the flag marks the entry at the current cursor.
+    pub fn history_entries(&self) -> impl Iterator<Item = (&Page, bool)> + '_ {
+        self.history.iter().enumerate().map(move |(index, page)| (page, index == self.cursor))
+    }
+
     fn commit(&mut self, page: Page) {
         self.pending = None;
         self.history.truncate(self.cursor + 1);

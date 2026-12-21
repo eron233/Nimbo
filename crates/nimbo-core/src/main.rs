@@ -40,7 +40,7 @@ fn desktop_script(input: impl Read, mut output: impl Write) -> Result<(), Box<dy
     if source.len() > MAX_BYTES {
         return Err("desktop script exceeds 8192 bytes".into());
     }
-    enum Step { Command(Command), ListMarks }
+    enum Step { Command(Command), ListMarks, History }
     let mut commands = Vec::new();
     for (index, line) in source.lines().enumerate() {
         let line = line.trim();
@@ -48,6 +48,8 @@ fn desktop_script(input: impl Read, mut output: impl Write) -> Result<(), Box<dy
             .ok_or_else(|| format!("unknown local address at line {}", index + 1));
         let step = if line == "list-marks" {
             Step::ListMarks
+        } else if line == "history" {
+            Step::History
         } else {
             Step::Command(match line {
                 "" => continue,
@@ -79,6 +81,17 @@ fn desktop_script(input: impl Read, mut output: impl Write) -> Result<(), Box<dy
             Some(Step::ListMarks) => {
                 let pages = model.favorites().map(LocalDestination::address).collect::<Vec<_>>();
                 writeln!(output, "favorites={}", pages.join(","))?;
+            }
+            Some(Step::History) => {
+                let session = model.session();
+                let tab = session.tab(session.active().ok_or("missing tab identity")?)?;
+                write!(output, "history=")?;
+                for (index, (page, current)) in tab.history_entries().enumerate() {
+                    let separator = if index == 0 { "" } else { "," };
+                    let marker = if current { "*" } else { "" };
+                    write!(output, "{separator}{marker}{}", address(page))?;
+                }
+                writeln!(output)?;
             }
             None => {}
         }

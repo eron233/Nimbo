@@ -349,6 +349,8 @@ Use `go nimbo://documents`, `go nimbo://about` ou `go nimbo://newtab` para mudar
 a remoção dos espaços externos da linha. Destinos desconhecidos invalidam todo o roteiro antes da execução.
 A saída registra número de abas, seleção (a partir de 1), ID e endereço interno.
 O modo usa o mesmo modelo da janela, sem abrir sites, instalar dependências ou acessar perfis.
+O comando `history` exibe apenas páginas confirmadas da aba atual em memória. O asterisco indica
+a página selecionada; consultar não muda o cursor nem salva dados.
 O teste de processo não comprova teclado na janela gráfica.
 Na janela experimental, os mesmos três endereços podem ser digitados na barra e enviados pelo botão **Go** ou com Enter no campo.
 A navegação é na aba atual; outros endereços não abrem nada. O smoke de janela oculta exercita a

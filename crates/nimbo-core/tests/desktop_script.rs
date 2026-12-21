@@ -118,3 +118,25 @@ fn favorites_refuse_unknown_urls_before_executing_the_script() {
         assert!(output.stdout.is_empty());
     }
 }
+
+#[test]
+fn history_reads_only_the_active_tab_and_keeps_forward_until_a_new_commit() {
+    let output = run(b"documents\nabout\nback\nhistory\nforward\nback\nnew\nabout\nhistory\nprev\nhistory\nback\nabout\nforward\nhistory\n");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(stdout.lines().filter(|line| line.starts_with("history=")).collect::<Vec<_>>(), [
+        "history=nimbo://newtab,*nimbo://documents,nimbo://about",
+        "history=nimbo://newtab,*nimbo://about",
+        "history=nimbo://newtab,*nimbo://documents,nimbo://about",
+        "history=nimbo://newtab,*nimbo://about",
+    ]);
+    assert!(stdout.contains("id=1 address=nimbo://documents\ntabs=1 selected=1 id=1 address=nimbo://about\ntabs=1 selected=1 id=1 address=nimbo://documents"));
+    assert_eq!(stdout.lines().last(), Some("tabs=2 selected=1 id=1 address=nimbo://about"));
+}
+
+#[test]
+fn invalid_history_syntax_stops_the_whole_script() {
+    let output = run(b"documents\nhistory extra\n");
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+}
