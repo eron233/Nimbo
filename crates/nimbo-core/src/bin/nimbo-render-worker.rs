@@ -1,6 +1,16 @@
 //! Offline renderer process prototype. Only a trusted, compiled-in fixture is accepted.
 //! This executable is NOT an OS sandbox or a general-purpose HTML renderer.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
+
+// Reuse the laboratory's audited-in-CI Windows adapters; no new OS bindings here.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+#[path = "../../../../experiments/js/src/windows_identity.rs"]
+mod windows_identity;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+#[path = "../../../../experiments/js/src/windows_limits.rs"]
+mod windows_limits;
 
 use nimbo_core::{dom, raster, style::Sheet};
 use std::io::{self, Read, Write};
@@ -37,7 +47,33 @@ fn write_pixels(surface: &raster::Surface, mut out: impl Write) -> io::Result<()
     out.flush()
 }
 
+#[cfg(windows)]
+fn isolated_fixture(expected_sid: &str) -> Result<(), String> {
+    windows_identity::require_capability_free_appcontainer(expected_sid)
+        .map_err(|_| "AppContainer identity was not confirmed")?;
+    let _job = windows_limits::install().map_err(|e| e.to_string())?;
+    let mut frame = b"NHT1".to_vec();
+    frame.extend_from_slice(&(FIXTURE.len() as u32).to_le_bytes());
+    frame.extend_from_slice(FIXTURE);
+    let surface = render(&frame)?;
+    if surface.width() != WIDTH || surface.height() != HEIGHT ||
+        !surface.pixels().contains(&0xff0000) {
+        return Err("Isolated renderer fixture did not produce expected pixels".into());
+    }
+    // Exit status is the only output: no inherited handles or external content.
+    Ok(())
+}
+
 fn main() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let mut args = std::env::args_os().skip(1);
+        if args.next().is_some_and(|arg| arg == "--isolated-fixture-smoke") {
+            let sid = args.next().ok_or("Missing expected identity")?;
+            if args.next().is_some() { return Err("Unexpected argument".into()); }
+            return isolated_fixture(sid.to_str().ok_or("Invalid identity encoding")?);
+        }
+    }
     let mut args = std::env::args_os().skip(1);
     if !args.next().is_some_and(|a| a == "--offline-fixture") || args.next().is_some() {
         return Err("usage: nimbo-render-worker --offline-fixture".into());
