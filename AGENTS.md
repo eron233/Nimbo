@@ -46,6 +46,14 @@ O mantenedor direcionou seis agentes ao Nimbo, com foco exclusivo no Windows. Es
 
 Regras de coordenação: usar a branch dev e worktrees locais quando necessário, sem criar uma branch por agente. Consultar o inventário e as entregas existentes antes de implementar; dividir alterações em escopos pequenos e coordenar arquivos compartilhados. Após terminar uma tarefa e validar seus critérios, assumir a próxima tarefa funcional desbloqueada da fila; não ocupar tempo com melhorias opcionais enquanto houver objetivos pendentes. Quando um bloqueio impedir avanço, registrá-lo e seguir para outra tarefa independente. Não marcar tarefas como concluídas sem evidência. A6 coordena a integração e os gates; cada frente continua responsável pelos próprios testes. Não promover a main sem cumprir o fluxo de validação vigente. A atividade real depende de executores disponíveis e não pode ser inferida deste documento.
 
+## Prioridade operacional de 21/12/2026
+
+- Concentrar as seis frentes no Nimbo em 21/12/2026 (horário de Brasília). Meta: concluir hoje tudo o que for tecnicamente possível, partindo do trabalho existente e sem reiniciar a arquitetura.
+- Priorizar implementação funcional e testes, depois correções, refinamento visual e otimizações finais. Segurança, conformidade e integridade não são dispensáveis para cumprir prazo.
+- Manter a fila em andamento enquanto houver executores disponíveis: tarefa concluída ou bloqueada deve liberar a frente para outra tarefa independente. Registrar por área o que foi implementado, testado, pendente ou bloqueado, com evidências.
+- A partir de 22/12, a prioridade geral do mantenedor passa à correção e homologação do Fudmix para o lançamento planejado de 26/12/2026. Pendências do Nimbo permanecem registradas e não devem ser declaradas concluídas por causa do prazo.
+- Nenhum lançamento público do Nimbo é autorizado por esta meta diária; os critérios de distribuição e segurança anteriores continuam obrigatórios.
+
 ## Localização do trabalho
 
 - [README](README.md): visão, requisitos e roadmap.
