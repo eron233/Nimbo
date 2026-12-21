@@ -9,11 +9,14 @@ fn main() {
 fn main() -> Result<(), String> {
     let mut smoke = false;
     let mut local_page_lab = false;
+    let mut transport_fixture = false;
     for arg in std::env::args_os().skip(1) {
         if arg == "--smoke" { smoke = true; }
         if arg == "--local-page-lab" { local_page_lab = true; }
+        if arg == "--transport-fixture-smoke" { transport_fixture = true; }
     }
-    win::run(smoke, local_page_lab)
+    if transport_fixture && (!smoke || local_page_lab) { return Err("Transport fixture requires --smoke alone".into()); }
+    win::run(smoke, local_page_lab, transport_fixture)
 }
 
 // None leaves the message to normal dispatch; Some(false) consumes auto-repeat.
@@ -652,8 +655,8 @@ mod win {
             }
             let mut page_text = [0u16; 512];
             let len = GetWindowTextW(s.page, page_text.as_mut_ptr(), page_text.len() as i32);
-            let marker = if s.local_document.is_some() { local_page::MARKER } else { "Synthetic local page." };
-            if !String::from_utf16_lossy(&page_text[..len.max(0) as usize]).contains(marker) {
+            let marker = s.local_document.as_ref().and_then(|doc| doc.simple_text("status").ok()).unwrap_or_else(|| "Synthetic local page.".into());
+            if !String::from_utf16_lossy(&page_text[..len.max(0) as usize]).contains(marker.as_str()) {
                 return Err("Native document text projection failed".into());
             }
             println!("Nimbo DOM to native text: passed");
@@ -697,10 +700,11 @@ mod win {
         let check_lab_marker = |visible: bool| WINDOW.with(|slot| {
             let borrow = slot.borrow();
             let state = borrow.as_ref().ok_or("Missing native state")?;
-            if state.local_document.is_some() {
+            if let Some(doc) = state.local_document.as_ref() {
+                let marker = doc.simple_text("status").map_err(|e| format!("Fixture marker: {e:?}"))?;
                 let mut text = [0u16; 512];
                 let len = GetWindowTextW(state.page, text.as_mut_ptr(), text.len() as i32);
-                if String::from_utf16_lossy(&text[..len.max(0) as usize]).contains(local_page::MARKER) != visible {
+                if String::from_utf16_lossy(&text[..len.max(0) as usize]).contains(marker.as_str()) != visible {
                     return Err("Native local HTTP page marker mismatch".into());
                 }
             }
@@ -820,8 +824,8 @@ mod win {
         Ok(())
     }
 
-    pub fn run(smoke_only: bool, local_page_lab: bool) -> Result<(), String> {
-        let local_document = if local_page_lab { Some(local_page::load()?) } else { None };
+    pub fn run(smoke_only: bool, local_page_lab: bool, transport_fixture: bool) -> Result<(), String> {
+        let local_document = if transport_fixture { Some(local_page::load_transport_fixture()?) } else if local_page_lab { Some(local_page::load()?) } else { None };
         // All FFI is in this module. No external input or untrusted page content.
         unsafe {
             let instance = GetModuleHandleW(ptr::null());
@@ -847,7 +851,7 @@ mod win {
             if let Err(e) = refresh(&state) { DestroyWindow(hwnd); return Err(e); }
             WINDOW.with(|slot| *slot.borrow_mut() = Some(state));
             if smoke_only {
-                if local_page_lab {
+                if local_page_lab || transport_fixture {
                     ShowWindow(hwnd, 5);
                     UpdateWindow(hwnd);
                     if IsWindowVisible(hwnd) == 0 {
@@ -860,6 +864,7 @@ mod win {
                 if result.is_ok() {
                     println!("Nimbo native Windows smoke: passed");
                     if local_page_lab { println!("Nimbo local HTTP page via Win32 address: passed"); }
+                    if transport_fixture { println!("Nimbo transport fixture via Win32 address: passed"); }
                 }
                 return result;
             }
