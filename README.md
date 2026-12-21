@@ -353,3 +353,9 @@ O teste de processo não comprova teclado na janela gráfica.
 Na janela experimental, os mesmos três endereços podem ser digitados na barra e enviados pelo botão **Go** ou com Enter no campo.
 A navegação é na aba atual; outros endereços não abrem nada. O smoke de janela oculta exercita a
 mensagem do botão, eventos de tecla sintéticos e os controles, não foco real, digitação física ou desempenho.
+
+
+Favoritos de laboratório pelo terminal: `mark` marca a página atual, `list-marks` mostra os favoritos,
+`open-mark <endereço>` abre um favorito na aba atual e `unmark <endereço>` o remove.
+Só as três páginas internas são aceitas. Abrir um favorito ausente não navega.
+As abas compartilham a lista durante a execução; nada é salvo em disco nem importado.

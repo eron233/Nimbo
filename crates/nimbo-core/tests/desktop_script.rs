@@ -94,3 +94,27 @@ fn go_rejects_every_noncanonical_destination_before_execution() {
         assert!(output.stdout.is_empty(), "{address:?}");
     }
 }
+
+#[test]
+fn favorites_are_unique_shared_and_only_live_for_one_script() {
+    let output = run(b"go nimbo://about\nmark\nmark\ngo nimbo://documents\nmark\nlist-marks\nnew\nopen-mark nimbo://about\nback\nprev\nunmark nimbo://about\nopen-mark nimbo://about\nlist-marks\n");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("tabs=2 selected=2 id=2 address=nimbo://about\ntabs=2 selected=2 id=2 address=nimbo://newtab"));
+    assert_eq!(stdout.lines().filter(|line| line.starts_with("favorites=")).collect::<Vec<_>>(),
+        ["favorites=nimbo://documents,nimbo://about", "favorites=nimbo://documents"]);
+    assert!(stdout.lines().last().unwrap().ends_with("id=1 address=nimbo://documents"));
+    let fresh = run(b"list-marks\n");
+    assert!(fresh.status.success());
+    assert!(String::from_utf8(fresh.stdout).unwrap().contains("\nfavorites=\n"));
+}
+
+#[test]
+fn favorites_refuse_unknown_urls_before_executing_the_script() {
+    for command in ["open-mark https://example.invalid", "open-mark file:///tmp/x",
+                    "open-mark nimbo://fixture", "unmark nimbo://about?x=1"] {
+        let output = run(format!("mark\n{command}\n").as_bytes());
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+    }
+}

@@ -40,34 +40,47 @@ fn desktop_script(input: impl Read, mut output: impl Write) -> Result<(), Box<dy
     if source.len() > MAX_BYTES {
         return Err("desktop script exceeds 8192 bytes".into());
     }
+    enum Step { Command(Command), ListMarks }
     let mut commands = Vec::new();
     for (index, line) in source.lines().enumerate() {
-        let command = match line.trim() {
-            "" => continue,
-            "new" => Command::NewTab,
-            "close" => Command::CloseTab,
-            "reopen" => Command::ReopenTab,
-            "next" => Command::CycleTab { backwards: false },
-            "prev" => Command::CycleTab { backwards: true },
-            "back" => Command::Back,
-            "forward" => Command::Forward,
-            "documents" => Command::Documents,
-            "about" => Command::About,
-            command if command.starts_with("go ") => Command::Navigate(
-                LocalDestination::from_address(&command[3..])
-                    .ok_or_else(|| format!("unknown local address at line {}", index + 1))?,
-            ),
-            _ => return Err(format!("unknown offline command at line {}", index + 1).into()),
+        let line = line.trim();
+        let destination = |input| LocalDestination::from_address(input)
+            .ok_or_else(|| format!("unknown local address at line {}", index + 1));
+        let step = if line == "list-marks" {
+            Step::ListMarks
+        } else {
+            Step::Command(match line {
+                "" => continue,
+                "new" => Command::NewTab,
+                "close" => Command::CloseTab,
+                "reopen" => Command::ReopenTab,
+                "next" => Command::CycleTab { backwards: false },
+                "prev" => Command::CycleTab { backwards: true },
+                "back" => Command::Back,
+                "forward" => Command::Forward,
+                "documents" => Command::Documents,
+                "about" => Command::About,
+                "mark" => Command::MarkCurrent,
+                command if command.starts_with("go ") => Command::Navigate(destination(&command[3..])?),
+                command if command.starts_with("unmark ") => Command::Unmark(destination(&command[7..])?),
+                command if command.starts_with("open-mark ") => Command::OpenMark(destination(&command[10..])?),
+                _ => return Err(format!("unknown offline command at line {}", index + 1).into()),
+            })
         };
         if commands.len() == MAX_COMMANDS {
             return Err("desktop script exceeds 128 commands".into());
         }
-        commands.push(command);
+        commands.push(step);
     }
     let mut model = DesktopModel::new()?;
     for step in std::iter::once(None).chain(commands.into_iter().map(Some)) {
-        if let Some(command) = step {
-            model.execute(command)?;
+        match step {
+            Some(Step::Command(command)) => model.execute(command)?,
+            Some(Step::ListMarks) => {
+                let pages = model.favorites().map(LocalDestination::address).collect::<Vec<_>>();
+                writeln!(output, "favorites={}", pages.join(","))?;
+            }
+            None => {}
         }
         let id = model.session().active().ok_or("missing tab identity")?;
         let selected = model.selected_index().ok_or("missing tab selection")? + 1;

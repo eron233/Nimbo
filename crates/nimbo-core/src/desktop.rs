@@ -9,6 +9,24 @@ pub enum LocalDestination {
 }
 
 impl LocalDestination {
+    const ALL: [Self; 3] = [Self::NewTab, Self::Documents, Self::About];
+
+    fn slot(self) -> usize {
+        match self {
+            Self::NewTab => 0,
+            Self::Documents => 1,
+            Self::About => 2,
+        }
+    }
+
+    pub fn address(self) -> &'static str {
+        match self {
+            Self::NewTab => "nimbo://newtab",
+            Self::Documents => "nimbo://documents",
+            Self::About => "nimbo://about",
+        }
+    }
+
     pub fn from_address(input: &str) -> Option<Self> {
         match input {
             "nimbo://newtab" => Some(Self::NewTab),
@@ -37,23 +55,31 @@ pub enum Command {
     Back,
     Forward,
     Navigate(LocalDestination),
+    MarkCurrent,
+    Unmark(LocalDestination),
+    OpenMark(LocalDestination),
     Documents,
     About,
 }
 
 pub struct DesktopModel {
     session: Session,
+    favorites: [bool; 3],
 }
 
 impl DesktopModel {
     pub fn new() -> Result<Self, CoreError> {
         let mut session = Session::new();
         session.open(Page::NewTab)?;
-        Ok(Self { session })
+        Ok(Self { session, favorites: [false; 3] })
     }
 
     pub fn session(&self) -> &Session {
         &self.session
+    }
+
+    pub fn favorites(&self) -> impl Iterator<Item = LocalDestination> + '_ {
+        LocalDestination::ALL.into_iter().filter(|page| self.favorites[page.slot()])
     }
 
     pub fn execute(&mut self, command: Command) -> Result<(), CoreError> {
@@ -81,6 +107,17 @@ impl DesktopModel {
             Command::Forward => { self.session.forward(id)?; }
             Command::Documents => return self.execute(Command::Navigate(LocalDestination::Documents)),
             Command::About => return self.execute(Command::Navigate(LocalDestination::About)),
+            Command::MarkCurrent => {
+                if let Some(page) = self.active_page().map(address).and_then(LocalDestination::from_address) {
+                    self.favorites[page.slot()] = true;
+                }
+            }
+            Command::Unmark(page) => self.favorites[page.slot()] = false,
+            Command::OpenMark(page) => {
+                if self.favorites[page.slot()] {
+                    return self.execute(Command::Navigate(page));
+                }
+            }
             Command::Navigate(destination) => {
                 let page = destination.page();
                 if self.session.tab(id)?.page() != &page {
@@ -135,9 +172,9 @@ pub fn title(page: &Page) -> &str {
 
 pub fn address(page: &Page) -> &str {
     match page {
-        Page::NewTab => "nimbo://newtab",
-        Page::Fixture(name) if name == "documents" => "nimbo://documents",
-        Page::Fixture(name) if name == "about" => "nimbo://about",
+        Page::NewTab => LocalDestination::NewTab.address(),
+        Page::Fixture(name) if name == "documents" => LocalDestination::Documents.address(),
+        Page::Fixture(name) if name == "about" => LocalDestination::About.address(),
         Page::Fixture(_) => "nimbo://fixture",
     }
 }
