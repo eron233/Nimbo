@@ -344,6 +344,9 @@ Nimbo é um projeto independente, sem afiliação, patrocínio ou endosso da Goo
 
 Envie comandos sintéticos, um por linha, para `cargo run --locked --offline --bin nimbo-lab -- --desktop-script`.
 Comandos: `new`, `close`, `reopen`, `next`, `prev`, `back`, `forward`, `documents`, `about`.
+Use `go nimbo://documents`, `go nimbo://about` ou `go nimbo://newtab` para mudar a página da aba atual;
+`new` abre outra aba. O destino deve corresponder exatamente a um desses três endereços após
+a remoção dos espaços externos da linha. Destinos desconhecidos invalidam todo o roteiro antes da execução.
 A saída registra número de abas, seleção (a partir de 1), ID e endereço interno.
 O modo usa o mesmo modelo da janela, sem abrir sites, instalar dependências ou acessar perfis.
 O teste de processo não comprova teclado na janela gráfica.

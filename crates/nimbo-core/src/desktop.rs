@@ -2,6 +2,32 @@
 use crate::{CoreError, Page, Session};
 
 #[derive(Debug, Clone, Copy)]
+pub enum LocalDestination {
+    NewTab,
+    Documents,
+    About,
+}
+
+impl LocalDestination {
+    pub fn from_address(input: &str) -> Option<Self> {
+        match input {
+            "nimbo://newtab" => Some(Self::NewTab),
+            "nimbo://documents" => Some(Self::Documents),
+            "nimbo://about" => Some(Self::About),
+            _ => None,
+        }
+    }
+
+    fn page(self) -> Page {
+        match self {
+            Self::NewTab => Page::NewTab,
+            Self::Documents => Page::Fixture("documents".into()),
+            Self::About => Page::Fixture("about".into()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
 pub enum Command {
     NewTab,
     CloseTab,
@@ -10,6 +36,7 @@ pub enum Command {
     CycleTab { backwards: bool },
     Back,
     Forward,
+    Navigate(LocalDestination),
     Documents,
     About,
 }
@@ -52,12 +79,10 @@ impl DesktopModel {
             }
             Command::Back => { self.session.back(id)?; }
             Command::Forward => { self.session.forward(id)?; }
-            Command::Documents | Command::About => {
-                let fixture = match command {
-                    Command::Documents => "documents",
-                    _ => "about",
-                };
-                let page = Page::Fixture(fixture.into());
+            Command::Documents => return self.execute(Command::Navigate(LocalDestination::Documents)),
+            Command::About => return self.execute(Command::Navigate(LocalDestination::About)),
+            Command::Navigate(destination) => {
+                let page = destination.page();
                 if self.session.tab(id)?.page() != &page {
                     let nav = self.session.start_navigation(id, page)?;
                     self.session.finish_navigation(id, nav)?;

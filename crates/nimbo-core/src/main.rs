@@ -1,7 +1,7 @@
 //! Offline smoke-test executable. This is not a web browser.
 #![forbid(unsafe_code)]
 
-use nimbo_core::desktop::{address, Command, DesktopModel};
+use nimbo_core::desktop::{address, Command, DesktopModel, LocalDestination};
 use nimbo_core::{Activity, Page, Session};
 use std::io::{self, Read, Write};
 
@@ -53,6 +53,10 @@ fn desktop_script(input: impl Read, mut output: impl Write) -> Result<(), Box<dy
             "forward" => Command::Forward,
             "documents" => Command::Documents,
             "about" => Command::About,
+            command if command.starts_with("go ") => Command::Navigate(
+                LocalDestination::from_address(&command[3..])
+                    .ok_or_else(|| format!("unknown local address at line {}", index + 1))?,
+            ),
             _ => return Err(format!("unknown offline command at line {}", index + 1).into()),
         };
         if commands.len() == MAX_COMMANDS {
