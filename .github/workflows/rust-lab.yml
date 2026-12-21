@@ -34,3 +34,51 @@ jobs:
       - name: Exercise native Windows controls
         if: runner.os == 'Windows'
         run: cargo +1.85.1 run --release --locked --offline --bin nimbo-desktop -- --smoke
+
+      - name: Record Windows desktop build dependency evidence
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $target = 'x86_64-pc-windows-msvc'
+          $rust = @(rustc +1.85.1 -vV)
+          if ($LASTEXITCODE -ne 0 -or $rust -notcontains "host: $target") {
+            throw 'This evidence applies only to the native Windows x64 MSVC build.'
+          }
+          $raw = cargo +1.85.1 metadata --locked --offline --format-version 1 --filter-platform $target
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve the locked Windows workspace.' }
+          $meta = ($raw -join "`n") | ConvertFrom-Json
+          $names = @($meta.resolve.nodes | ForEach-Object {
+            $id = $_.id
+            $meta.packages | Where-Object id -eq $id
+          })
+          if ($names.Count -eq 0) { throw 'Empty dependency evidence.' }
+          $binary = Get-Item -LiteralPath 'target/release/nimbo-desktop.exe'
+          $lines = @(
+            '## Windows desktop lab dependency evidence',
+            'Build artifact only: no installer or distribution inventory.',
+            "Commit: $env:GITHUB_SHA; target: $target; Rust: 1.85.1.",
+            "Desktop binary SHA-256: $((Get-FileHash -LiteralPath $binary.FullName -Algorithm SHA256).Hash); bytes: $($binary.Length)."
+          )
+          foreach ($pkg in $names | Sort-Object name, version) {
+            $source = if ($pkg.source) { 'external' } else { 'local' }
+            $license = if ($pkg.license) { $pkg.license } else { 'not declared' }
+            $lines += "Cargo package: $($pkg.name) $($pkg.version); source: $source; declared license: $license."
+          }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $vs) { throw 'Cannot locate installed MSVC tools.' }
+          $tool = Get-ChildItem -LiteralPath (Join-Path $vs 'VC\Tools\MSVC') -Directory |
+            Where-Object { $_.Name -match '^\d+(\.\d+){1,3}$' } |
+            Sort-Object { [version]$_.Name } -Descending |
+            ForEach-Object { Join-Path $_.FullName 'bin\Hostx64\x64\dumpbin.exe' } |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          if (-not $tool) { throw 'Cannot locate the installed x64 PE inspector.' }
+          $pe = @(& $tool /DEPENDENTS $binary.FullName)
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot inspect PE dependencies.' }
+          $dlls = @($pe | ForEach-Object { if ($_ -match '^\s+([A-Za-z0-9_.-]+\.dll)\s*$') { $Matches[1].ToLowerInvariant() } } | Sort-Object -Unique)
+          if ($dlls -notcontains 'user32.dll') { throw 'Expected native Win32 imports not found; unverified report.' }
+          $lines += "PE import names reported: $($dlls -join ', ')."
+          $lines += 'PE imports do not enumerate statically linked code or every runtime DLL. No claim of final notices or licensing clearance.'
+          $lines | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          $lines | ForEach-Object { Write-Host $_ }
