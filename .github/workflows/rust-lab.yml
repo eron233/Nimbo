@@ -138,6 +138,6 @@ jobs:
         run: |
           $output = & ./target/release/nimbo-desktop.exe --smoke --transport-fixture-smoke
           $output | Write-Host
-          if ($LASTEXITCODE -ne 0 -or $output -notcontains 'Nimbo transport fixture via Win32 address: passed') {
+          if ($LASTEXITCODE -ne 0 -or $output -notcontains 'Nimbo transport fixture via Win32 address: passed' -or $output -notcontains 'Nimbo separate renderer pixels in native state: passed') {
             throw 'Native transport fixture integration did not produce evidence.'
           }
