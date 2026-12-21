@@ -155,6 +155,11 @@ mod windows {
     }
 
     fn launch(profile:&Profile, exe:&Path, private:&Path, address:SocketAddr, cwd:&Path)->Result<u32,String> {
+        let mut cmd=OsString::from("\""); cmd.push(exe); cmd.push("\" --child \""); cmd.push(private); cmd.push("\" "); cmd.push(address.to_string());
+        launch_command(profile,exe,cmd,cwd)
+    }
+
+    fn launch_command(profile:&Profile, exe:&Path, cmd:OsString, cwd:&Path)->Result<u32,String> {
         let mut attrs=Attributes::new()?;
         let mut caps=Capabilities{sid:profile.sid,capabilities:ptr::null_mut(),count:0,reserved:0};
         if unsafe { UpdateProcThreadAttribute(attrs.ptr(),0,SECURITY_CAPABILITIES,(&mut caps as *mut Capabilities).cast(),size_of::<Capabilities>(),ptr::null_mut(),ptr::null_mut()) }==0 {
@@ -166,7 +171,6 @@ mod windows {
         let mut info:ProcessInfo=unsafe{std::mem::zeroed()};
         let app=wide(exe);
         let cwd=wide(cwd);
-        let mut cmd=OsString::from("\""); cmd.push(exe); cmd.push("\" --child \""); cmd.push(private); cmd.push("\" "); cmd.push(address.to_string());
         let mut cmd=wide(cmd);
         // Minimal allowlisted environment, not the inherited environment.
         // Windows needs profile location to resolve AppContainer storage.
@@ -260,10 +264,35 @@ mod windows {
         Ok(())
     }
 
+    fn worker_positive()->Result<(),String> {
+        if is_appcontainer()? { return Err("Parent unexpectedly sandboxed".into()); }
+        let nonce=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e|e.to_string())?.as_nanos();
+        let name=format!("Nimbo.WorkerProbe.{}.{}",std::process::id(),nonce);
+        let path=std::env::temp_dir().join(&name);
+        fs::create_dir(&path).map_err(|e|e.to_string())?;
+        let scratch=Scratch(path);
+        let public=scratch.0.join("launch");
+        fs::create_dir(&public).map_err(|e|e.to_string())?;
+        let source=std::env::current_exe().map_err(|e|e.to_string())?.with_file_name("nimbo-js-worker.exe");
+        let exe=public.join("nimbo-js-worker.exe");
+        fs::copy(source,&exe).map_err(|e|e.to_string())?;
+        let profile=Profile::new(&name)?;
+        let sid=profile.sid_string()?;
+        let icacls=PathBuf::from(std::env::var_os("SystemRoot").ok_or("SystemRoot missing")?).join("System32").join("icacls.exe");
+        let result=Command::new(icacls).arg(&public).arg("/grant:r").arg(format!("*{sid}:(OI)(CI)(RX)")).arg("/T").output().map_err(|e|e.to_string())?;
+        if !result.status.success() { return Err("Temporary worker executable ACL failed".into()); }
+        let mut cmd=OsString::from("\""); cmd.push(&exe); cmd.push("\" --isolated-fixture-smoke");
+        let code=launch_command(&profile,&exe,cmd,&public)?;
+        if code != 0 { return Err(format!("Isolated worker fixture rejected or failed ({code})")); }
+        println!("Nimbo real AppContainer worker: trusted fixture passed");
+        Ok(())
+    }
+
     pub fn run()->u8 {
         let args:Vec<_>=std::env::args_os().skip(1).collect();
         match args.as_slice() {
             []=>match parent(){Ok(())=>0,Err(e)=>{eprintln!("{e}");1}},
+            [mode] if mode=="--worker-positive"=>match worker_positive(){Ok(())=>0,Err(e)=>{eprintln!("{e}");1}},
             [mode,private,address] if mode=="--child"=>{
                 match address.to_str().and_then(|s|s.parse().ok()){Some(a)=>child(Path::new(private),a),None=>2}
             }

@@ -46,6 +46,8 @@ jobs:
         run: |
           cargo +1.100.1 build --locked --offline --bins
           if ($LASTEXITCODE -ne 0) { throw 'Unable to build the worker and its positive sandbox harness.' }
+          & ./target/debug/nimbo-js-worker.exe --isolated-fixture-smoke
+          if ($LASTEXITCODE -eq 0) { throw 'Uncontained worker unexpectedly accepted the isolation-only fixture.' }
           $output = & ./target/debug/nimbo-sandbox-probe.exe --worker-positive
           $output | Write-Host
           if ($LASTEXITCODE -ne 0 -or $output -notcontains 'Nimbo real AppContainer worker: trusted fixture passed') {
