@@ -18,11 +18,11 @@
 
 ## Tarefas
 
-- [ ] 1. `address.rs`: `resolve(input, engine) -> Destination`; testes de URL, pesquisa e esquemas proibidos.
-- [ ] 2. `gate.rs`: `check(url, public_web) -> Verdict`; testes de loopback, disfarces de host e esquemas.
-- [ ] 3. `shield.rs`: `Shield::blocks(url, source, kind) -> bool` com `adblock`; testes de bloqueio, exceção por site e primeira parte.
-- [ ] 4. `profile.rs`: ajustes, favoritos, histórico e sessão em JSON com gravação atômica; testes de ida e volta, corrupção e limites.
-- [ ] 5. `tabs.rs`: modelo de abas, reabertura e seleção de abas a suspender; testes.
-- [ ] 6. `browser.rs`, `input.rs`, `ui.rs`, `main.rs`: janela, delegado do Servo e atalhos do Chrome.
-- [ ] 7. Prova automática: servidor local, página com CSS e JavaScript, captura de tela, bloqueio de anúncio e de site externo.
-- [ ] 8. CI Windows e Linux, medição de memória e README atualizado.
+- [x] 1. `address.rs`: `resolve(input, engine) -> Destination`; testes de URL, pesquisa e esquemas proibidos.
+- [x] 2. `gate.rs`: `check(url, public_web) -> Verdict`; testes de loopback, disfarces de host e esquemas.
+- [x] 3. `shield.rs`: `Shield::blocks(url, source, kind) -> bool` com `adblock`; testes de bloqueio, exceção por site e primeira parte.
+- [x] 4. `profile.rs`: ajustes, favoritos, histórico e sessão em JSON com gravação atômica; testes de ida e volta, corrupção e limites.
+- [x] 5. `tabs.rs`: modelo de abas, reabertura e seleção de abas a suspender; testes.
+- [x] 6. `browser.rs`, `input.rs`, `ui.rs`, `main.rs`: janela, delegado do Servo e atalhos do Chrome.
+- [x] 7. Prova automática: servidor local, página com CSS e JavaScript, captura de tela, bloqueio de anúncio e de site externo.
+- [ ] 8. CI Windows e Linux, medição de memória e README atualizado. (README e primeira medição no Linux feitos; CI em validação.)

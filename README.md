@@ -4,7 +4,9 @@
 
 [![Status](https://img.shields.io/badge/status-design%20%2F%20pre--alpha-orange)](#estado-do-projeto) [![Language](https://img.shields.io/badge/language-Rust-dea584)](https://www.rust-lang.org/) [![Platform](https://img.shields.io/badge/initial%20platform-Windows%20x64-blue)](#plataformas)
 
-> **Estado atual (dev):** primeiro núcleo experimental Rust, com modelo de abas, histórico e navegação pendente em memória e 85 testes unitários do núcleo aprovados em Windows e Linux, mais smoke de janela nativa, projeção de texto DOM e transferência de pixels por CPU aprovados no Windows. Não há navegador funcional, executável distribuído, instalação ou benchmark. O restante das funcionalidades permanece planejado.
+> **Navegador com janela (dev):** [apps/nimbo-desktop](apps/nimbo-desktop) abre páginas reais com o motor Servo 0.9, com abas, favoritos, histórico, temas, bloqueador de anúncios e suspensão de abas. **Só abre páginas deste computador:** o Servo 0.9 não oferece isolamento de processos utilizável, e sites externos seguem bloqueados até haver isolamento validado no Windows. Verificado no Linux; Windows depende da [CI](.github/workflows/desktop.yml). Não use com contas ou dados pessoais.
+>
+> **Laboratório anterior:** primeiro núcleo experimental Rust, com modelo de abas, histórico e navegação pendente em memória e 85 testes unitários do núcleo aprovados em Windows e Linux, mais smoke de janela nativa, projeção de texto DOM e transferência de pixels por CPU aprovados no Windows. Não há executável distribuído nem instalação.
 >
 > **Novo no laboratório:** reabrir a última aba fechada recupera o histórico confirmado da sessão, sem salvar em disco ou retomar pedidos pendentes. O núcleo passou com 91 testes no Linux; o botão Reopen foi ligado no código Win32, ainda sem execução nativa desta revisão. Isso não fecha a auditoria nem prova restauração após reinício.
 > O código do laboratório Windows também mapeia Ctrl+T, Ctrl+W, Ctrl+Shift+T e Ctrl+[Shift+]Tab. A rotação mantém o histórico e passa nas duas pontas; a entrega de teclas e foco na janela real ainda não foi executada.
@@ -69,13 +71,15 @@ O Nimbo pretende otimizar a experiência completa do computador, não somente a 
 | JavaScript experimental | [Boa 0.22.0 em laboratório separado](experiments/js), 21 testes JS e oito integrações de processo aprovados em Windows/Linux; [CI dos limites Windows aprovada](https://github.com/eron233/Nimbo/actions/runs/50640816422). Lockfile versionado. |
 | Rede HTTPS (diagnóstico Windows) | Executável independente em Rust com WinHTTP temporário: [CI aprovada](https://github.com/eron233/Nimbo/actions/runs/50852866497), HTTP 200, 577 bytes recebidos de example.com, sem renderização nem armazenamento. Frame sintético entre processos, DOM/raster e integração com janela Win32 aprovados em [CI](https://github.com/eron233/Nimbo/actions/runs/50858741648). Não há navegação pública habilitada. |
 | Renderizador em processo separado | Novo protótipo [nimbo-render-worker](crates/nimbo-core/src/bin/nimbo-render-worker.rs): recebe exclusivamente fixture sintética e retorna pixels de geometria fixa por IPC; pipeline de dois subprocessos aprovado em [CI](https://github.com/eron233/Nimbo/actions/runs/50860435760) e transferência GDI aprovada em [CI](https://github.com/eron233/Nimbo/actions/runs/50861072433). Janela usa pixels do worker no smoke sintético; modo separado de atestação AppContainer implementado, [validação pendente](https://github.com/eron233/Nimbo/actions/runs/50861469953). IPC com sandbox ainda não integrado. |
-| Motor web completo | Em avaliação arquitetural |
+| Navegador com janela | [apps/nimbo-desktop](apps/nimbo-desktop): janela, abas, barra de endereço com pesquisa, favoritos, histórico, sessão, temas, janela privada e atalhos do Chrome; exercitado no Linux. Sem downloads, busca na página, senhas, importação, extensões, impressão ou atualização |
+| Motor web completo | Servo 0.9.0 adotado como peça substituível ([design](docs/superpowers/specs/2026-12-22-nimbo-servo-browser-design.md)); inclui SpiderMonkey em C++. Auditoria de 2026-12-22: 2 vulnerabilidades médias em dependências do Servo (`cookie` 0.16.2, RUSTSEC-2026-0594; `libsqlite3-sys` 0.36.0, RUSTSEC-2026-0459), que dependem de atualização do Servo, e 12 avisos de manutenção |
+| Bloqueio de sites externos | Ativo por padrão em duas camadas (pedido e conexão); [teste automático](apps/nimbo-desktop/tests/engine.rs) cobre navegação, redirecionamento, fetch, imagem e WebSocket |
 | Sandbox e isolamento | Supervisor e worker JavaScript separados em laboratório; Job Object Windows validado; AppContainer iniciou e negou leitura/escrita do arquivo sintético; teste TCP não passou; [diagnóstico em validação](https://github.com/eron233/Nimbo/actions/runs/50690131948). Worker JavaScript real com fixture embutida passou no AppContainer; [CI mais recente](https://github.com/eron233/Nimbo/actions/runs/50852866553) manteve TCP inconclusivo por timeout. Diagnóstico de auditoria WFP temporário restrito à VM descartável do GitHub Actions, com restauração da política após o teste; [CI](https://github.com/eron233/Nimbo/actions/runs/50859224295) confirmou auditoria ativa, mas não encontrou evento 5157 correlacionado; timeout permanece inconclusivo. Isolamento de rede e do renderizador completo ainda pendentes, pré-requisitos para navegação pública |
-| Bloqueio de anúncios | Planejado |
+| Bloqueio de anúncios | Integrado ao navegador, ligado por padrão, com exceção por site e lista própria inicial pequena; redirecionamentos para anúncios ainda escapam, pois o Servo informa só o endereço original |
 | Migração e sincronização | Planejadas |
 | Extensões e DevTools | Planejadas |
 | Instalador Windows | Não disponível |
-| Benchmarks | Não executados |
+| Benchmarks | Primeira medição, não conclusiva: páginas locais simples, Linux virtual sem GPU, PSS da árvore de processos, uma amostra. Nimbo: 121 MiB em nova aba, 241 MiB com 1 aba, 363 MiB com 10. Chromium: 455 MiB com 1 aba, 529 MiB com 10. CPU em repouso 0% nos dois. Falta medir no hardware de referência |
 
 ## Experiência de navegação
 
@@ -233,7 +237,7 @@ Os valores abaixo são referências iniciais não medidas, não objetivos finais
 
 | Cenário | Referência inicial, não medida |
 | --- | ---: |
-| Navegador em repouso | Até 100 MiB |
+| Navegador em repouso (medido 121 MiB, ainda acima) | Até 100 MiB |
 | Cinco abas leves | Até 300 MiB |
 | Dez abas leves | Até 500 MiB |
 | Vinte abas leves | Até 850 MiB |
@@ -288,7 +292,7 @@ Nimbo/
   Cargo.toml             # workspace experimental criado
 ```
 
-Esta árvore descreve a organização pretendida; apenas o workspace e a crate nimbo-core foram criados nesta branch.
+Esta árvore descreve a organização pretendida; foram criados o workspace, a crate `nimbo-core` e `apps/nimbo-desktop`, que tem workspace próprio.
 
 ## Roadmap
 
@@ -315,6 +319,8 @@ Esta árvore descreve a organização pretendida; apenas o workspace e a crate n
 Cada etapa deverá ter critérios de aceite, testes automatizados, registro de decisões arquiteturais e evidências reproduzíveis. Nenhuma release deve ser promovida apenas por concluir uma lista de tarefas.
 
 ## Instalação e compilação
+
+**Navegador com janela:** ver [apps/nimbo-desktop/README.md](apps/nimbo-desktop/README.md).
 
 **Homologação prática Windows:** [roteiro para Codex / Skydive](docs/architecture/windows-acceptance-handoff.md) e [script local](tools/test_windows_lab.ps1). O roteiro distingue testes executáveis dos bloqueios de implementação para navegação pública; não autoriza lançamento.
 
