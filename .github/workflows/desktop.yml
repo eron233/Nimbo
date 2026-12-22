@@ -10,13 +10,13 @@ permissions:
   contents: read
 concurrency:
   group: desktop-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     defaults:
@@ -35,7 +35,10 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libfontconfig-dev libfreetype-dev libglib2.0-dev libegl1 libgl1 libgles2 libgl1-mesa-dri libegl-mesa0
+          sudo apt-get install -y clang-18 libclang-18-dev libfontconfig-dev libfreetype-dev libglib2.0-dev libegl1 libgl1 libgles2 libgl1-mesa-dri libegl-mesa0
+          # bindgen must load the libclang that matches the headers it finds.
+          echo 'LIBCLANG_PATH=/usr/lib/llvm-18/lib' >> "$GITHUB_ENV"
+          echo 'CLANG_PATH=/usr/lib/llvm-18/bin/clang' >> "$GITHUB_ENV"
       - name: Build
         run: cargo +1.95.0 build --release --locked --all-targets
       - name: Test browser logic
