@@ -6,7 +6,7 @@
 //! Not used by the browser yet: see docs/superpowers/specs/2026-12-22-windows-page-isolation-design.md.
 #![cfg(windows)]
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::mem::{size_of, size_of_val, zeroed};
 use std::os::windows::ffi::OsStrExt;
@@ -15,22 +15,27 @@ use std::path::Path;
 use std::ptr::{from_ref, null, null_mut};
 
 use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
-use windows_sys::Win32::Security::Isolation::DeriveAppContainerSidFromAppContainerName;
+use windows_sys::Win32::Security::Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile};
 use windows_sys::Win32::Security::{FreeSid, PSID, SECURITY_CAPABILITIES};
 use windows_sys::Win32::System::JobObjects::{
     CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JobObjectExtendedLimitInformation, SetInformationJobObject,
+    JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, InitializeProcThreadAttributeList,
+    CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, InitializeProcThreadAttributeList,
     PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, STARTUPINFOEXW,
     UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
-/// A running page process. Dropping it ends the process.
+/// The only variables a page process receives; others may hold the user's secrets.
+/// Windows needs LOCALAPPDATA to find the storage of the container.
+const ENVIRONMENT: [&str; 2] = ["LOCALAPPDATA", "SystemRoot"];
+
+/// A running page process. Dropping it ends the process and removes its container.
 pub struct Page {
     process: OwnedHandle,
-    _job: OwnedHandle,
+    job: OwnedHandle,
+    _container: Container,
 }
 
 impl Page {
@@ -48,14 +53,29 @@ impl Page {
     }
 }
 
-/// `name` identifies the container. Processes with the same name can reach each other, so give
-/// every page process its own unpredictable one. Nothing is registered in the system.
+impl Drop for Page {
+    fn drop(&mut self) {
+        // SAFETY: both handles are owned and open. The container can only be removed once the
+        // process has ended.
+        unsafe {
+            TerminateJobObject(self.job.as_raw_handle(), 1);
+            WaitForSingleObject(self.process.as_raw_handle(), 5_000);
+        }
+    }
+}
+
+/// `name` identifies the container: at most 64 letters, digits, dots or dashes. Processes with
+/// the same name could reach each other, so an existing name is refused. Containers must be
+/// allowed to read `program`; `tests/attacks.rs` shows how.
 pub fn start(name: &str, program: &Path, arguments: &[&str]) -> io::Result<Page> {
     let mut command = command_line(program, arguments)?;
+    let program_folder = program.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let program = wide(program.as_os_str())?;
+    let folder = wide(program_folder.as_os_str())?;
+    let environment = environment(|name| std::env::var_os(name))?;
     let container = Container::new(name)?;
     let job = closed_job()?;
-    let capabilities = SECURITY_CAPABILITIES { AppContainerSid: container.0, Capabilities: null_mut(), CapabilityCount: 0, Reserved: 0 };
+    let capabilities = SECURITY_CAPABILITIES { AppContainerSid: container.sid, Capabilities: null_mut(), CapabilityCount: 0, Reserved: 0 };
     let jobs = [job.as_raw_handle()];
     let mut attributes = Attributes::new(2)?;
     // SAFETY: both values have the type their attribute expects and outlive `attributes`' use.
@@ -77,34 +97,56 @@ pub fn start(name: &str, program: &Path, arguments: &[&str]) -> io::Result<Page>
             null(),
             null(),
             0,
-            EXTENDED_STARTUPINFO_PRESENT,
-            null(),
-            null(),
+            // No console: its helper process would count against the limit of one.
+            EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | DETACHED_PROCESS,
+            environment.as_ptr().cast(),
+            folder.as_ptr(),
             from_ref(&startup).cast(),
             &mut started,
         ))?;
         drop(OwnedHandle::from_raw_handle(started.hThread));
-        Ok(Page { process: OwnedHandle::from_raw_handle(started.hProcess), _job: job })
+        Ok(Page { process: OwnedHandle::from_raw_handle(started.hProcess), job, _container: container })
     }
 }
 
-struct Container(PSID);
+struct Container {
+    name: Vec<u16>,
+    sid: PSID,
+}
 
 impl Container {
+    /// Windows only starts processes in containers registered for the user.
     fn new(name: &str) -> io::Result<Self> {
         let name = wide(OsStr::new(name))?;
         let mut sid = null_mut();
         // SAFETY: `name` ends in NUL; `sid` receives an allocation that `drop` frees.
-        let result = unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &mut sid) };
-        if result < 0 { Err(io::Error::from_raw_os_error(result)) } else { Ok(Self(sid)) }
+        let result = unsafe { CreateAppContainerProfile(name.as_ptr(), name.as_ptr(), name.as_ptr(), null(), 0, &mut sid) };
+        if result < 0 { Err(io::Error::from_raw_os_error(result)) } else { Ok(Self { name, sid }) }
     }
 }
 
 impl Drop for Container {
     fn drop(&mut self) {
-        // SAFETY: allocated by DeriveAppContainerSidFromAppContainerName, freed once.
-        unsafe { FreeSid(self.0) };
+        // SAFETY: created in `new`, released once.
+        unsafe {
+            FreeSid(self.sid);
+            DeleteAppContainerProfile(self.name.as_ptr());
+        }
     }
+}
+
+/// `NAME=value` entries in alphabetical order, each ending in NUL, with one more NUL at the end.
+fn environment(read: impl Fn(&str) -> Option<OsString>) -> io::Result<Vec<u16>> {
+    let mut block = Vec::new();
+    for name in ENVIRONMENT {
+        let value = read(name).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{name} is not set")))?;
+        let mut entry = OsString::from(name);
+        entry.push("=");
+        entry.push(value);
+        block.extend(wide(&entry)?);
+    }
+    block.push(0);
+    Ok(block)
 }
 
 /// A job for one process, which cannot start others and ends when the job is dropped.
@@ -177,7 +219,7 @@ fn wide(text: &OsStr) -> io::Result<Vec<u16>> {
 
 /// Quotes everything. Refuses what would need escaping: quotes and a final backslash.
 fn command_line(program: &Path, arguments: &[&str]) -> io::Result<Vec<u16>> {
-    let mut line = std::ffi::OsString::new();
+    let mut line = OsString::new();
     for part in std::iter::once(program.as_os_str()).chain(arguments.iter().map(OsStr::new)) {
         let bytes = part.as_encoded_bytes();
         if bytes.contains(&b'"') || bytes.ends_with(b"\\") {
