@@ -25,6 +25,8 @@ use winit::window::{Fullscreen, Window};
 use crate::input;
 use crate::ui::{self, Action};
 
+/// Initial size of the page and interface, in logical pixels.
+const WINDOW_SIZE: (f64, f64) = (1180.0, 760.0);
 /// Delay before writing the session after a change, to group bursts of changes.
 const SESSION_DELAY: Duration = Duration::from_secs(3);
 const LINE: f64 = 76.0;
@@ -91,6 +93,12 @@ pub struct Browser {
     select_opened: Option<(EmbedderControlId, Instant)>,
 }
 
+/// Whether the initial window fits a screen with space left for its frame and the taskbar.
+/// Otherwise its buttons could end up outside the screen.
+fn has_room(screen: winit::dpi::LogicalSize<f64>) -> bool {
+    screen.width >= WINDOW_SIZE.0 + 80.0 && screen.height >= WINDOW_SIZE.1 + 120.0
+}
+
 impl Browser {
     pub fn new(event_loop: &ActiveEventLoop, proxy: &EventLoopProxy<Wake>, profile: Profile, open: Vec<Destination>) -> Result<Self, Box<dyn Error>> {
         let title = if profile.is_private() { "Nimbo (privado)" } else { "Nimbo" };
@@ -99,7 +107,7 @@ impl Browser {
             Window::default_attributes()
                 .with_title(title)
                 .with_visible(false)
-                .with_inner_size(winit::dpi::LogicalSize::new(1180.0, 760.0))
+                .with_inner_size(winit::dpi::LogicalSize::new(WINDOW_SIZE.0, WINDOW_SIZE.1))
                 .with_min_inner_size(winit::dpi::LogicalSize::new(420.0, 320.0)),
         )?;
         let window_context = WindowRenderingContext::new(event_loop.display_handle()?, window.window_handle()?, window.inner_size())
@@ -162,6 +170,9 @@ impl Browser {
         browser.run_interface();
         browser.sync();
         browser.window.set_visible(true);
+        if browser.window.current_monitor().is_some_and(|m| !has_room(m.size().to_logical(m.scale_factor()))) {
+            browser.window.set_maximized(true);
+        }
         browser.window.request_redraw();
         Ok(browser)
     }
@@ -915,4 +926,18 @@ impl Drop for Browser {
 
 fn at_least_one(size: PhysicalSize<u32>) -> PhysicalSize<u32> {
     PhysicalSize::new(size.width.max(1), size.height.max(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_room;
+    use winit::dpi::LogicalSize;
+
+    #[test]
+    fn small_screens_get_a_maximized_window() {
+        for (width, height) in [(1024.0, 768.0), (1280.0, 800.0), (1366.0, 768.0)] {
+            assert!(!has_room(LogicalSize::new(width, height)), "{width}x{height}");
+        }
+        assert!(has_room(LogicalSize::new(1920.0, 1080.0)));
+    }
 }

@@ -7,6 +7,10 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+Add-Type -Namespace Nimbo -Name Native -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
+[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rect);
+'@
 New-Item -ItemType Directory -Force $Evidence | Out-Null
 $Evidence = (Resolve-Path $Evidence).Path
 $exe = (Resolve-Path "$Package/nimbo.exe").Path
@@ -67,7 +71,16 @@ try {
     $private = ($all | Measure-Object PrivateMemorySize64 -Sum).Sum / 1MB
     "ok: $($all.Count) processes, $([Math]::Round($private)) MiB private memory (hosted runner, not reference hardware)"
 
+    # The window buttons must be reachable. Maximized windows hide a frame of a few pixels.
     $nimbo.Refresh()
+    $rect = [Nimbo.Native+Rect]::new()
+    if (-not [Nimbo.Native]::GetWindowRect($nimbo.MainWindowHandle, [ref]$rect)) { throw 'The window has no position.' }
+    $screen = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $where = "window $($rect.Left),$($rect.Top) to $($rect.Right),$($rect.Bottom); screen $($screen.Width)x$($screen.Height)"
+    if ($rect.Left -lt $screen.Left - 12 -or $rect.Top -lt $screen.Top - 12 -or
+        $rect.Right -gt $screen.Right + 12 -or $rect.Bottom -gt $screen.Bottom + 12) { throw "Outside the screen: $where" }
+    "ok: fits the screen: $where"
+
     if (-not $nimbo.CloseMainWindow()) { throw 'Nimbo has no main window to close.' }
     if (-not $nimbo.WaitForExit(15000)) { throw 'Nimbo did not close when asked.' }
     if ($nimbo.ExitCode -ne 0) { throw "Nimbo closed with code $($nimbo.ExitCode)." }
