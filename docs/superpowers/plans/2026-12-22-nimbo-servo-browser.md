@@ -25,4 +25,4 @@
 - [x] 5. `tabs.rs`: modelo de abas, reabertura e seleção de abas a suspender; testes.
 - [x] 6. `browser.rs`, `input.rs`, `ui.rs`, `main.rs`: janela, delegado do Servo e atalhos do Chrome.
 - [x] 7. Prova automática: servidor local, página com CSS e JavaScript, captura de tela, bloqueio de anúncio e de site externo.
-- [ ] 8. CI Windows e Linux, medição de memória e README atualizado. (README e primeira medição no Linux feitos; CI em validação.)
+- [x] 8. CI no Windows com janela real, medição de memória e README atualizado. (O Linux passou no CI e saiu dele em seguida: o alvo ativo é o Windows.)

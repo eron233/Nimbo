@@ -53,6 +53,13 @@ try {
     }
     if ($nimbo.HasExited) { throw "Nimbo closed by itself with code $($nimbo.ExitCode)." }
     if ($share -le 0.25) { throw "The page did not reach the screen: green share $([Math]::Round($share, 3))." }
+    # A small copy in the log, for reviews without access to the artifact storage.
+    $full = [Drawing.Image]::FromFile((Join-Path $Evidence 'page.png'))
+    $small = [Drawing.Bitmap]::new($full, 640, [int](640 * $full.Height / $full.Width))
+    $bytes = [IO.MemoryStream]::new()
+    $small.Save($bytes, [Drawing.Imaging.ImageFormat]::Jpeg)
+    $full.Dispose(); $small.Dispose()
+    "screenshot: $([Convert]::ToBase64String($bytes.ToArray()))"
     "ok: page on screen after $([Math]::Round($clock.Elapsed.TotalSeconds, 1)) s; green share $([Math]::Round($share, 3))"
 
     Start-Sleep -Seconds 3
