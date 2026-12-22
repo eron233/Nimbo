@@ -1,0 +1,48 @@
+[package]
+name = "nimbo-desktop-app"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+description = "Nimbo: privacy-first desktop browser on the Servo engine"
+
+# Isolated from the root workspace: the laboratory core stays dependency-free and offline.
+[workspace]
+
+[lib]
+name = "nimbo"
+path = "src/lib.rs"
+
+[[bin]]
+name = "nimbo"
+path = "src/main.rs"
+
+[[test]]
+name = "engine"
+harness = false
+
+[features]
+# Opens public sites. Keep off until page isolation is proven on Windows (see src/gate.rs).
+public-web = []
+
+[dependencies]
+adblock = { version = "0.13.11", default-features = false, features = ["embedded-domain-resolver", "single-thread"] }
+egui = { version = "0.38.1", default-features = false, features = ["monochrome_emoji_fonts"] }
+egui-winit = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "x11", "wayland"] }
+egui_glow = { version = "0.38.1", default-features = false }
+euclid = "0.22"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+servo = { version = "=0.9.0", default-features = false, features = ["bundled", "aws-lc-rs", "clipboard", "js_jit", "multiprocess", "harfrust", "webgl", "subtlecrypto", "brotli-compression-stream"] }
+url = "2"
+winit = "0.30.13"
+
+[profile.release]
+strip = "debuginfo"
+
+[profile.dist]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+strip = true

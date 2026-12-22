@@ -1,0 +1,328 @@
+//! Tab strip state. Generic over the engine view so that it can be tested without one.
+use std::time::{Duration, Instant};
+
+use crate::address::{Destination, Page};
+use crate::profile::{SavedSession, SavedTab};
+
+const MAX_CLOSED: usize = 25;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TabId(u64);
+
+pub struct Tab<V> {
+    pub id: TabId,
+    pub destination: Destination,
+    pub title: String,
+    /// The live engine view. `None` for internal pages and suspended tabs.
+    pub view: Option<V>,
+    pub pinned: bool,
+    pub loading: bool,
+    /// A page was requested and has not replaced the current one yet.
+    pub navigating: bool,
+    pub playing: bool,
+    /// The user typed into the page: suspending it could lose a form.
+    pub edited: bool,
+    pub crashed: bool,
+    pub blocked: u32,
+    pub last_active: Instant,
+}
+
+impl<V> Tab<V> {
+    pub fn is_suspended(&self) -> bool {
+        self.view.is_none() && matches!(self.destination, Destination::Web(_))
+    }
+
+    pub fn label(&self) -> &str {
+        match (&self.destination, self.title.is_empty()) {
+            (Destination::Page(page), _) => page.title(),
+            (Destination::Web(url), true) => url.host_str().unwrap_or(url.as_str()),
+            (_, false) => &self.title,
+        }
+    }
+}
+
+struct Closed {
+    index: usize,
+    saved: SavedTab,
+}
+
+pub struct Tabs<V> {
+    list: Vec<Tab<V>>,
+    active: usize,
+    next: u64,
+    closed: Vec<Closed>,
+}
+
+impl<V> Default for Tabs<V> {
+    fn default() -> Self {
+        Self { list: Vec::new(), active: 0, next: 1, closed: Vec::new() }
+    }
+}
+
+impl<V> Tabs<V> {
+    pub fn iter(&self) -> impl Iterator<Item = &Tab<V>> {
+        self.list.iter()
+    }
+
+    pub fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    pub fn active(&self) -> Option<&Tab<V>> {
+        self.list.get(self.active)
+    }
+
+    pub fn active_mut(&mut self) -> Option<&mut Tab<V>> {
+        self.list.get_mut(self.active)
+    }
+
+    pub fn active_index(&self) -> usize {
+        self.active
+    }
+
+    pub fn get_mut(&mut self, id: TabId) -> Option<&mut Tab<V>> {
+        self.list.iter_mut().find(|t| t.id == id)
+    }
+
+    pub fn find_mut(&mut self, matches: impl Fn(&V) -> bool) -> Option<&mut Tab<V>> {
+        self.list.iter_mut().find(|t| t.view.as_ref().is_some_and(&matches))
+    }
+
+    pub fn open(&mut self, destination: Destination, activate: bool) -> TabId {
+        let index = if self.list.is_empty() { 0 } else { self.active + 1 };
+        self.insert(index, destination, String::new(), false, activate)
+    }
+
+    fn insert(&mut self, index: usize, destination: Destination, title: String, pinned: bool, activate: bool) -> TabId {
+        let id = TabId(self.next);
+        self.next += 1;
+        // Pinned tabs stay together at the start of the strip.
+        let first_unpinned = self.list.iter().take_while(|t| t.pinned).count();
+        let index = if pinned { index.min(first_unpinned) } else { index.clamp(first_unpinned, self.list.len()) };
+        let was_empty = self.list.is_empty();
+        self.list.insert(index, Tab {
+            id, destination, title, view: None, pinned, loading: false, navigating: false, playing: false,
+            edited: false, crashed: false, blocked: 0, last_active: Instant::now(),
+        });
+        if activate {
+            self.leave();
+            self.active = index;
+        } else if !was_empty && index <= self.active {
+            self.active += 1;
+        }
+        id
+    }
+
+    /// Idle time counts from the moment a tab stops being the visible one.
+    fn leave(&mut self) {
+        if let Some(tab) = self.active_mut() {
+            tab.last_active = Instant::now();
+        }
+    }
+
+    pub fn activate(&mut self, id: TabId) {
+        if let Some(index) = self.list.iter().position(|t| t.id == id) {
+            self.leave();
+            self.active = index;
+        }
+    }
+
+    pub fn activate_index(&mut self, index: usize) {
+        if let Some(id) = self.list.get(index).map(|t| t.id) {
+            self.activate(id);
+        }
+    }
+
+    /// Move the selection, wrapping at both ends.
+    pub fn cycle(&mut self, forward: bool) {
+        let n = self.list.len();
+        if n > 0 {
+            self.activate_index((self.active + if forward { 1 } else { n - 1 }) % n);
+        }
+    }
+
+    pub fn close(&mut self, id: TabId) {
+        let Some(index) = self.list.iter().position(|t| t.id == id) else { return };
+        let tab = self.list.remove(index);
+        if index < self.active || self.active >= self.list.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        if !matches!(tab.destination, Destination::Page(Page::NewTab)) {
+            self.closed.push(Closed { index, saved: save(&tab) });
+            if self.closed.len() > MAX_CLOSED {
+                self.closed.remove(0);
+            }
+        }
+    }
+
+    pub fn reopen(&mut self) -> Option<TabId> {
+        let Closed { index, saved } = self.closed.pop()?;
+        let destination = Destination::parse(&saved.address)?;
+        Some(self.insert(index, destination, saved.title, saved.pinned, true))
+    }
+
+    pub fn toggle_pin(&mut self, id: TabId) {
+        let Some(from) = self.list.iter().position(|t| t.id == id) else { return };
+        let active = self.active().map(|t| t.id);
+        let mut tab = self.list.remove(from);
+        tab.pinned = !tab.pinned;
+        let to = self.list.iter().take_while(|t| t.pinned).count();
+        self.list.insert(to, tab);
+        self.active = self.list.iter().position(|t| Some(t.id) == active).unwrap_or(0);
+    }
+
+    /// Background tabs whose engine view can be released without losing user work.
+    pub fn idle(&self, now: Instant, limit: Duration) -> Vec<TabId> {
+        self.list
+            .iter()
+            .enumerate()
+            .filter(|(i, t)| {
+                *i != self.active && t.view.is_some() && !t.pinned && !t.playing && !t.edited && !t.loading
+                    && now.saturating_duration_since(t.last_active) >= limit
+            })
+            .map(|(_, t)| t.id)
+            .collect()
+    }
+
+    pub fn save(&self) -> SavedSession {
+        SavedSession { tabs: self.list.iter().map(save).collect(), active: self.active }
+    }
+
+    /// Restored tabs start suspended; only the active one will be loaded.
+    pub fn restore(&mut self, session: &SavedSession) {
+        let mut active = None;
+        for (i, tab) in session.tabs.iter().enumerate() {
+            if let Some(destination) = Destination::parse(&tab.address) {
+                let id = self.insert(self.list.len(), destination, tab.title.clone(), tab.pinned, false);
+                if i == session.active {
+                    active = Some(id);
+                }
+            }
+        }
+        if let Some(id) = active {
+            self.activate(id);
+        }
+    }
+}
+
+fn save<V>(tab: &Tab<V>) -> SavedTab {
+    SavedTab { address: tab.destination.address().to_owned(), title: tab.title.clone(), pinned: tab.pinned }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn web(name: &str) -> Destination {
+        Destination::parse(&format!("https://{name}.example/")).unwrap()
+    }
+    fn strip(tabs: &Tabs<()>) -> Vec<String> {
+        tabs.iter().map(|t| t.label().trim_end_matches(".example").to_owned()).collect()
+    }
+    fn three() -> (Tabs<()>, [TabId; 3]) {
+        let mut tabs = Tabs::default();
+        let ids = ["a", "b", "c"].map(|n| tabs.open(web(n), true));
+        (tabs, ids)
+    }
+
+    #[test]
+    fn new_tab_opens_beside_the_active_one() {
+        let (mut tabs, [a, ..]) = three();
+        tabs.activate(a);
+        tabs.open(web("d"), false);
+        assert_eq!(strip(&tabs), ["a", "d", "b", "c"]);
+        assert_eq!(tabs.active().unwrap().id, a);
+    }
+
+    #[test]
+    fn closing_keeps_a_sensible_selection() {
+        let (mut tabs, [a, b, c]) = three();
+        tabs.activate(b);
+        tabs.close(b);
+        assert_eq!(tabs.active().unwrap().id, c);
+        tabs.close(c);
+        assert_eq!(tabs.active().unwrap().id, a);
+        tabs.close(a);
+        assert!(tabs.active().is_none());
+    }
+
+    #[test]
+    fn closing_a_tab_on_the_left_keeps_the_active_tab() {
+        let (mut tabs, [a, _, c]) = three();
+        tabs.close(a);
+        assert_eq!(tabs.active().unwrap().id, c);
+    }
+
+    #[test]
+    fn last_closed_tab_reopens_in_place_even_from_empty() {
+        let (mut tabs, [a, b, c]) = three();
+        tabs.close(b);
+        tabs.reopen().unwrap();
+        assert_eq!(strip(&tabs), ["a", "b", "c"]);
+        assert_eq!(tabs.active().unwrap().label(), "b.example");
+        let b = tabs.active().unwrap().id;
+        for id in [a, b, c] {
+            tabs.close(id);
+        }
+        tabs.reopen().unwrap();
+        assert_eq!(strip(&tabs), ["c"]);
+        assert!(tabs.active().is_some());
+    }
+
+    #[test]
+    fn cycling_wraps_both_ways() {
+        let (mut tabs, [a, _, c]) = three();
+        tabs.cycle(true);
+        assert_eq!(tabs.active().unwrap().id, a);
+        tabs.cycle(false);
+        assert_eq!(tabs.active().unwrap().id, c);
+    }
+
+    #[test]
+    fn pinned_tabs_lead_and_selection_follows() {
+        let (mut tabs, [_, _, c]) = three();
+        tabs.toggle_pin(c);
+        assert_eq!(strip(&tabs), ["c", "a", "b"]);
+        assert_eq!(tabs.active().unwrap().id, c);
+        tabs.toggle_pin(c);
+        assert_eq!(strip(&tabs), ["c", "a", "b"]);
+    }
+
+    #[test]
+    fn only_safe_background_tabs_are_idle() {
+        let mut tabs = Tabs::default();
+        let ids: Vec<_> = (0..7).map(|i| tabs.open(web(&format!("t{i}")), true)).collect();
+        for id in &ids {
+            tabs.get_mut(*id).unwrap().view = Some(());
+        }
+        tabs.get_mut(ids[1]).unwrap().playing = true;
+        tabs.get_mut(ids[2]).unwrap().edited = true;
+        tabs.get_mut(ids[3]).unwrap().loading = true;
+        tabs.get_mut(ids[4]).unwrap().view = None;
+        tabs.get_mut(ids[5]).unwrap().pinned = true;
+        let limit = Duration::from_secs(60);
+        assert!(tabs.idle(Instant::now(), limit).is_empty());
+        assert_eq!(tabs.idle(Instant::now() + limit, limit), [ids[0]]);
+    }
+
+    #[test]
+    fn session_round_trips_and_skips_invalid_entries() {
+        let (mut tabs, [_, b, _]) = three();
+        tabs.activate(b);
+        let mut saved = tabs.save();
+        let mut copy: Tabs<()> = Tabs::default();
+        copy.restore(&saved);
+        assert_eq!(copy.save(), saved);
+        assert!(copy.iter().all(|t| t.is_suspended()));
+
+        saved.tabs[0].address = "javascript:alert(1)".into();
+        let mut copy: Tabs<()> = Tabs::default();
+        copy.restore(&saved);
+        assert_eq!(strip(&copy), ["b", "c"]);
+        assert_eq!(copy.active().unwrap().label(), "b.example");
+    }
+}

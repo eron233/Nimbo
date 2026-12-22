@@ -5,3 +5,4 @@
 .env
 .env.*
 /experiments/js/target/
+/apps/nimbo-desktop/target/

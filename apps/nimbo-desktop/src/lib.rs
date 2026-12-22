@@ -1,0 +1,9 @@
+//! Nimbo desktop browser: policy, storage and state shared by the application and its tests.
+#![deny(unsafe_code)]
+
+pub mod address;
+pub mod engine;
+pub mod gate;
+pub mod profile;
+pub mod shield;
+pub mod tabs;
