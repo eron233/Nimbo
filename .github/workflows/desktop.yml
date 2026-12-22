@@ -1,0 +1,44 @@
+name: Nimbo desktop (Servo)
+on:
+  push:
+    branches: [dev, validation, main]
+    paths:
+      - 'apps/nimbo-desktop/**'
+      - '.github/workflows/desktop.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        working-directory: apps/nimbo-desktop
+    env:
+      # Assembled by the aws-lc project; avoids requiring NASM on the runner.
+      AWS_LC_SYS_PREBUILT_NASM: 1
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.95.0 --profile minimal
+      - name: Install Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig-dev libfreetype-dev libglib2.0-dev libegl1 libgl1 libgles2 libgl1-mesa-dri libegl-mesa0
+      - name: Build
+        run: cargo +1.95.0 build --release --locked --all-targets
+      - name: Test browser logic
+        run: cargo +1.95.0 test --release --locked --lib --bins
+      - name: Prove rendering, blocking and the network gate with the real engine
+        run: cargo +1.95.0 test --release --locked --test engine
