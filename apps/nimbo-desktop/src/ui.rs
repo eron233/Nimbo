@@ -1,0 +1,868 @@
+//! The browser interface. Draws from state and returns what the user asked for.
+use egui::{Align, Color32, CornerRadius, Frame, Key, Layout, Margin, Panel, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2};
+use nimbo::address::{self, Destination, Page, SearchEngine};
+use nimbo::gate::Verdict;
+use nimbo::profile::{Bookmark, Profile, Theme};
+use nimbo::tabs::{Tab, TabId, Tabs};
+use servo::{ContextMenuAction, ContextMenuItem, EmbedderControl, PermissionFeature, PermissionRequest, RgbColor, SelectElementOptionOrOptgroup, SimpleDialog, WebView, WebViewId};
+
+pub enum Action {
+    Go(Destination),
+    OpenTab(Destination),
+    Activate(TabId),
+    Close(TabId),
+    Pin(TabId),
+    Back,
+    Forward,
+    Reload,
+    Reopen,
+    ToggleBookmark,
+    RemoveBookmark(String),
+    ToggleShield(String),
+    SettingsChanged,
+    ClearHistory,
+    ClearSiteData,
+    /// The user answered a page control; counts as interaction with the page.
+    Answered,
+}
+
+#[derive(Default)]
+pub struct State {
+    pub address: String,
+    pub address_edited: bool,
+    /// Give the address bar the keyboard on the next pass.
+    pub focus_address: bool,
+    pub notice: Option<String>,
+    pub status: Option<String>,
+    pub controls: Vec<(WebViewId, EmbedderControl)>,
+    pub permissions: Vec<(WebViewId, PermissionRequest)>,
+    pub search: String,
+    pub filter: String,
+    pub file_path: String,
+}
+
+impl State {
+    /// Show the address of the active tab, discarding any edit.
+    pub fn show_address(&mut self, destination: Option<&Destination>) {
+        self.address = match destination {
+            Some(Destination::Web(url)) => url.to_string(),
+            Some(Destination::Page(Page::NewTab)) | None => String::new(),
+            Some(Destination::Page(page)) => page.address().to_owned(),
+        };
+        self.address_edited = false;
+    }
+}
+
+pub struct Model<'a> {
+    pub tabs: &'a Tabs<WebView>,
+    pub profile: &'a mut Profile,
+    pub fullscreen: bool,
+    pub verdict: Option<Verdict>,
+}
+
+pub fn address_id() -> egui::Id {
+    egui::Id::unique("nimbo-address")
+}
+
+pub fn apply_theme(ctx: &egui::Context, theme: Theme, accent: [u8; 3]) {
+    ctx.set_theme(match theme {
+        Theme::System => egui::ThemePreference::System,
+        Theme::Light => egui::ThemePreference::Light,
+        Theme::Dark => egui::ThemePreference::Dark,
+    });
+    let accent = Color32::from_rgb(accent[0], accent[1], accent[2]);
+    for (theme, mut visuals, strip, bar, text) in [
+        (egui::Theme::Light, egui::Visuals::light(), Color32::from_rgb(222, 227, 235), Color32::WHITE, Color32::from_gray(35)),
+        (egui::Theme::Dark, egui::Visuals::dark(), Color32::from_rgb(24, 26, 31), Color32::from_rgb(41, 44, 51), Color32::from_gray(225)),
+    ] {
+        visuals.panel_fill = bar;
+        visuals.window_fill = bar;
+        visuals.faint_bg_color = strip;
+        visuals.selection.bg_fill = accent.gamma_multiply(0.45);
+        visuals.selection.stroke = Stroke::new(1.0, visuals.strong_text_color());
+        visuals.hyperlink_color = accent;
+        visuals.widgets.noninteractive.fg_stroke.color = text;
+        visuals.widgets.inactive.fg_stroke.color = text;
+        for widget in [&mut visuals.widgets.inactive, &mut visuals.widgets.hovered, &mut visuals.widgets.active, &mut visuals.widgets.open] {
+            widget.corner_radius = CornerRadius::same(8);
+        }
+        ctx.set_visuals_of(theme, visuals);
+    }
+}
+
+/// Draw one pass. Returns the area left for the page, in points.
+pub fn draw(ui: &mut Ui, state: &mut State, mut model: Model<'_>, actions: &mut Vec<Action>) -> Rect {
+    if !model.fullscreen {
+        tab_strip(ui, model.tabs, actions);
+        toolbar(ui, state, &model, actions);
+        if model.profile.settings.show_bookmarks_bar && !model.profile.bookmarks.is_empty() {
+            bookmarks_bar(ui, &model.profile.bookmarks, actions);
+        }
+    }
+    notices(ui, state);
+    permission(ui, state, model.tabs, actions);
+    let content = ui.available_rect_before_wrap();
+    if let Some(tab) = model.tabs.active() {
+        match &tab.destination {
+            Destination::Page(page) => {
+                let fill = ui.visuals().panel_fill;
+                egui::CentralPanel::default().frame(Frame::new().fill(fill).inner_margin(Margin::same(24))).show(ui, |ui| match page {
+                    Page::NewTab => new_tab(ui, state, &model, actions),
+                    Page::History => history(ui, state, &model, actions),
+                    Page::Bookmarks => bookmarks(ui, &model, actions),
+                    Page::Settings => settings(ui, &mut model, actions),
+                });
+            },
+            Destination::Web(url) if tab.view.is_none() => {
+                let fill = ui.visuals().panel_fill;
+                egui::CentralPanel::default().frame(Frame::new().fill(fill).inner_margin(Margin::same(24))).show(ui, |ui| {
+                    unavailable(ui, tab, url.host_str().unwrap_or(url.as_str()), model.verdict, actions);
+                });
+            },
+            Destination::Web(_) => {},
+        }
+        controls(ui, state, tab, content, actions);
+    }
+    if let Some(status) = state.status.as_deref().filter(|s| !s.is_empty()) {
+        egui::Area::new(egui::Id::unique("status")).order(egui::Order::Tooltip).interactable(false).anchor(egui::Align2::LEFT_BOTTOM, Vec2::ZERO).show(ui.ctx(), |ui| {
+            Frame::popup(ui.style()).show(ui, |ui| ui.label(shorten(status, 100)));
+        });
+    }
+    content
+}
+
+fn shorten(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_owned(),
+    }
+}
+
+fn tab_strip(ui: &mut Ui, tabs: &Tabs<WebView>, actions: &mut Vec<Action>) {
+    let frame = Frame::new().fill(ui.visuals().faint_bg_color).inner_margin(Margin { left: 8, right: 8, top: 6, bottom: 0 });
+    Panel::top("tabs").frame(frame).show_separator_line(false).show(ui, |ui| {
+        ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let pinned = tabs.iter().filter(|t| t.pinned).count();
+                let room = ui.available_width() - 40.0 - pinned as f32 * 44.0;
+                let width = (room / (tabs.len() - pinned).max(1) as f32 - 2.0).clamp(72.0, 230.0);
+                for (index, tab) in tabs.iter().enumerate() {
+                    tab_button(ui, tab, index == tabs.active_index(), if tab.pinned { 42.0 } else { width }, actions);
+                }
+                if ui.button("+").on_hover_text("Nova aba (Ctrl+T)").clicked() {
+                    actions.push(Action::OpenTab(Destination::Page(Page::NewTab)));
+                }
+            });
+        });
+    });
+}
+
+fn tab_button(ui: &mut Ui, tab: &Tab<WebView>, active: bool, width: f32, actions: &mut Vec<Action>) {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, active, tab.label()));
+    let visuals = ui.visuals().clone();
+    let radius = CornerRadius { nw: 9, ne: 9, sw: 0, se: 0 };
+    if active {
+        ui.painter().rect_filled(rect, radius, visuals.panel_fill);
+    } else if response.hovered() {
+        ui.painter().rect_filled(rect, radius, visuals.panel_fill.gamma_multiply(0.5));
+    }
+    let mark = if tab.loading {
+        "⟳"
+    } else if tab.playing {
+        "🔊"
+    } else if tab.crashed {
+        "⚠"
+    } else {
+        ""
+    };
+    let initial: String = tab.label().chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+    let text = match (tab.pinned, mark) {
+        (true, "") => initial,
+        (true, mark) => mark.to_owned(),
+        (false, "") => tab.label().to_owned(),
+        (false, mark) => format!("{mark} {}", tab.label()),
+    };
+    let color = if tab.is_suspended() && !active { visuals.weak_text_color() } else { visuals.text_color() };
+    let close_width = if tab.pinned { 0.0 } else { 26.0 };
+    let mut inner = rect.shrink2(Vec2::new(10.0, 4.0));
+    inner.max.x -= close_width - 6.0_f32.min(close_width);
+    let layout = if tab.pinned { Layout::centered_and_justified(egui::Direction::LeftToRight) } else { Layout::left_to_right(Align::Center) };
+    ui.scope_builder(egui::UiBuilder::new().max_rect(inner).layout(layout), |ui| {
+        ui.add(egui::Label::new(RichText::new(text).color(color)).truncate().selectable(false));
+    });
+    let mut closed = false;
+    if !tab.pinned {
+        let area = Rect::from_center_size(rect.right_center() - Vec2::new(15.0, 0.0), Vec2::splat(20.0));
+        let close = ui.put(area, egui::Button::new(RichText::new("×").size(15.0)).frame(active || response.hovered()).frame_when_inactive(false));
+        closed = close.on_hover_text("Fechar (Ctrl+W)").clicked();
+    }
+    if closed || response.middle_clicked() {
+        actions.push(Action::Close(tab.id));
+    } else if response.clicked() {
+        actions.push(Action::Activate(tab.id));
+    }
+    let state = if tab.is_suspended() { "\n(suspensa para poupar memória)" } else { "" };
+    let response = response.on_hover_text(format!("{}\n{}{state}", tab.label(), shorten(tab.destination.address(), 90)));
+    response.context_menu(|ui| {
+        if ui.button(if tab.pinned { "Desafixar aba" } else { "Fixar aba" }).clicked() {
+            actions.push(Action::Pin(tab.id));
+        }
+        if ui.button("Duplicar aba").clicked() {
+            actions.push(Action::Activate(tab.id));
+            actions.push(Action::OpenTab(tab.destination.clone()));
+        }
+        if ui.button("Reabrir aba fechada").clicked() {
+            actions.push(Action::Reopen);
+        }
+        ui.separator();
+        if ui.button("Fechar aba").clicked() {
+            actions.push(Action::Close(tab.id));
+        }
+    });
+}
+
+fn toolbar(ui: &mut Ui, state: &mut State, model: &Model<'_>, actions: &mut Vec<Action>) {
+    let Some(tab) = model.tabs.active() else { return };
+    let frame = Frame::new().fill(ui.visuals().panel_fill).inner_margin(Margin::symmetric(8, 6));
+    Panel::top("toolbar").frame(frame).show_separator_line(false).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            let view = tab.view.as_ref();
+            for (icon, hint, enabled, action) in [
+                ("⏴", "Voltar (Alt+←)", view.is_some_and(|v| v.can_go_back()), Action::Back),
+                ("⏵", "Avançar (Alt+→)", view.is_some_and(|v| v.can_go_forward()), Action::Forward),
+                ("⟳", "Recarregar (Ctrl+R)", matches!(tab.destination, Destination::Web(_)), Action::Reload),
+            ] {
+                if ui.add_enabled(enabled, egui::Button::new(icon).min_size(Vec2::splat(28.0)).frame_when_inactive(false)).on_hover_text(hint).clicked() {
+                    actions.push(action);
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                menu(ui, model, actions);
+                shield_button(ui, tab, model, actions);
+                bookmark_button(ui, tab, model, actions);
+                address_bar(ui, state, tab, model, actions);
+            });
+        });
+    });
+}
+
+fn address_bar(ui: &mut Ui, state: &mut State, tab: &Tab<WebView>, model: &Model<'_>, actions: &mut Vec<Action>) {
+    let secure = match &tab.destination {
+        Destination::Web(url) if url.scheme() == "https" => "🔒",
+        Destination::Web(url) if url.scheme() == "http" => "⚠",
+        _ => "🔍",
+    };
+    let hint = format!("Pesquise no {} ou digite um endereço", model.profile.settings.search.name());
+    let response = ui.add(
+        TextEdit::singleline(&mut state.address)
+            .id(address_id())
+            .hint_text(hint)
+            .prefix(secure)
+            .margin(Margin::symmetric(12, 6))
+            .desired_width(f32::INFINITY),
+    );
+    if state.focus_address {
+        response.request_focus();
+        state.focus_address = false;
+    }
+    if response.gained_focus()
+        && let Some(mut edit) = egui::TextEdit::load_state(ui.ctx(), response.id)
+    {
+        let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(state.address.chars().count()));
+        edit.cursor.set_char_range(Some(all));
+        edit.store(ui.ctx(), response.id);
+    }
+    state.address_edited |= response.changed();
+    if response.lost_focus() {
+        if ui.input(|i| i.key_pressed(Key::Enter)) {
+            if let Some(destination) = address::resolve(&state.address, model.profile.settings.search) {
+                actions.push(Action::Go(destination));
+            }
+        } else if ui.input(|i| i.key_pressed(Key::Escape)) {
+            state.show_address(Some(&tab.destination));
+        }
+    }
+    if response.has_focus() && state.address_edited {
+        suggestions(ui, state, &response, model.profile, actions);
+    }
+}
+
+fn suggestions(ui: &mut Ui, state: &State, anchor: &egui::Response, profile: &Profile, actions: &mut Vec<Action>) {
+    let typed = state.address.trim().to_lowercase();
+    if typed.len() < 2 {
+        return;
+    }
+    let matches = |title: &str, address: &str| address.to_lowercase().contains(&typed) || title.to_lowercase().contains(&typed);
+    let mut found: Vec<(&str, &str)> = Vec::new();
+    let bookmarks = profile.bookmarks.iter().map(|b| (b.title.as_str(), b.address.as_str()));
+    let visits = profile.history.iter().rev().map(|v| (v.title.as_str(), v.address.as_str()));
+    for (title, address) in bookmarks.chain(visits) {
+        if found.len() == 6 {
+            break;
+        }
+        if matches(title, address) && !found.iter().any(|(_, a)| *a == address) {
+            found.push((title, address));
+        }
+    }
+    if found.is_empty() {
+        return;
+    }
+    egui::Area::new(egui::Id::unique("suggestions")).order(egui::Order::Foreground).fixed_pos(anchor.rect.left_bottom() + Vec2::new(0.0, 4.0)).show(ui.ctx(), |ui| {
+        Frame::popup(ui.style()).show(ui, |ui| {
+            ui.set_width(anchor.rect.width() - 16.0);
+            for (title, address) in found {
+                let text = format!("{}  —  {}", shorten(title, 60), shorten(address, 80));
+                // React on press: the click itself would first take focus from the address bar.
+                if ui.selectable_label(false, text).is_pointer_button_down_on()
+                    && let Some(destination) = Destination::parse(address)
+                {
+                    actions.push(Action::Go(destination));
+                }
+            }
+        });
+    });
+}
+
+fn bookmark_button(ui: &mut Ui, tab: &Tab<WebView>, model: &Model<'_>, actions: &mut Vec<Action>) {
+    let marked = model.profile.is_bookmarked(tab.destination.address());
+    let button = egui::Button::new(if marked { "★" } else { "☆" }).min_size(Vec2::splat(28.0)).frame_when_inactive(false);
+    let enabled = matches!(tab.destination, Destination::Web(_));
+    if ui.add_enabled(enabled, button).on_hover_text("Favorito (Ctrl+D)").clicked() {
+        actions.push(Action::ToggleBookmark);
+    }
+}
+
+fn shield_button(ui: &mut Ui, tab: &Tab<WebView>, model: &Model<'_>, actions: &mut Vec<Action>) {
+    let settings = &model.profile.settings;
+    let host = match &tab.destination {
+        Destination::Web(url) => url.host_str(),
+        Destination::Page(_) => None,
+    };
+    let active = settings.block_ads && host.is_some_and(|h| !settings.shield_exceptions.contains(h));
+    let label = if active && tab.blocked > 0 { format!("🛡 {}", tab.blocked) } else { "🛡".to_owned() };
+    let color = if active { ui.visuals().hyperlink_color } else { ui.visuals().weak_text_color() };
+    ui.menu_button(RichText::new(label).color(color), |ui| {
+        ui.set_min_width(220.0);
+        match host {
+            Some(host) if settings.block_ads => {
+                ui.strong(host);
+                ui.label(format!("{} anúncios e rastreadores bloqueados", tab.blocked));
+                if ui.button(if active { "Desativar neste site" } else { "Ativar neste site" }).clicked() {
+                    actions.push(Action::ToggleShield(host.to_owned()));
+                }
+            },
+            Some(_) => {
+                ui.label("O bloqueador está desligado nas configurações.");
+            },
+            None => {
+                ui.label("Nada a bloquear nesta página.");
+            },
+        }
+    });
+}
+
+fn menu(ui: &mut Ui, model: &Model<'_>, actions: &mut Vec<Action>) {
+    ui.menu_button("☰", |ui| {
+        ui.set_min_width(230.0);
+        if model.profile.is_private() {
+            ui.weak("Janela privada");
+            ui.separator();
+        }
+        if ui.add(egui::Button::new("Nova aba").shortcut_text("Ctrl+T")).clicked() {
+            actions.push(Action::OpenTab(Destination::Page(Page::NewTab)));
+        }
+        if ui.add(egui::Button::new("Reabrir aba fechada").shortcut_text("Ctrl+Shift+T")).clicked() {
+            actions.push(Action::Reopen);
+        }
+        ui.separator();
+        for (page, shortcut) in [(Page::History, "Ctrl+H"), (Page::Bookmarks, "Ctrl+Shift+O"), (Page::Settings, "")] {
+            if ui.add(egui::Button::new(page.title()).shortcut_text(shortcut)).clicked() {
+                actions.push(Action::OpenTab(Destination::Page(page)));
+            }
+        }
+    });
+}
+
+fn bookmarks_bar(ui: &mut Ui, bookmarks: &[Bookmark], actions: &mut Vec<Action>) {
+    let frame = Frame::new().fill(ui.visuals().panel_fill).inner_margin(Margin { left: 8, right: 8, top: 0, bottom: 5 });
+    Panel::top("bookmarks").frame(frame).show(ui, |ui| {
+        ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for bookmark in bookmarks {
+                    bookmark_link(ui, bookmark, 24, actions);
+                }
+            });
+        });
+    });
+}
+
+fn bookmark_link(ui: &mut Ui, bookmark: &Bookmark, max: usize, actions: &mut Vec<Action>) {
+    let name = if bookmark.title.is_empty() { &bookmark.address } else { &bookmark.title };
+    let response = ui.add(egui::Button::new(shorten(name, max)).frame_when_inactive(false)).on_hover_text(&bookmark.address);
+    let Some(destination) = Destination::parse(&bookmark.address) else { return };
+    if response.middle_clicked() {
+        actions.push(Action::OpenTab(destination));
+    } else if response.clicked() {
+        actions.push(Action::Go(destination));
+    }
+    response.context_menu(|ui| {
+        if ui.button("Remover favorito").clicked() {
+            actions.push(Action::RemoveBookmark(bookmark.address.clone()));
+        }
+    });
+}
+
+fn notices(ui: &mut Ui, state: &mut State) {
+    let Some(text) = state.notice.clone() else { return };
+    let frame = Frame::new().fill(ui.visuals().faint_bg_color).inner_margin(Margin::symmetric(12, 6));
+    Panel::top("notice").frame(frame).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Fechar").clicked() {
+                    state.notice = None;
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(text).truncate()));
+            });
+        });
+    });
+}
+
+fn permission(ui: &mut Ui, state: &mut State, tabs: &Tabs<WebView>, actions: &mut Vec<Action>) {
+    let Some(tab) = tabs.active() else { return };
+    let Some(view) = tab.view.as_ref().map(|v| v.id()) else { return };
+    let Some(index) = state.permissions.iter().position(|(id, _)| *id == view) else { return };
+    let what = match state.permissions[index].1.feature() {
+        PermissionFeature::Geolocation => "saber sua localização",
+        PermissionFeature::Notifications | PermissionFeature::Push => "enviar notificações",
+        PermissionFeature::Camera => "usar a câmera",
+        PermissionFeature::Microphone => "usar o microfone",
+        PermissionFeature::Midi => "usar dispositivos MIDI",
+        PermissionFeature::Bluetooth => "usar o Bluetooth",
+        PermissionFeature::PersistentStorage => "guardar dados permanentemente",
+        PermissionFeature::ScreenWakeLock(_) => "manter a tela ligada",
+        _ => "usar um recurso do dispositivo",
+    };
+    let mut answer = None;
+    Panel::top("permission").frame(Frame::new().fill(ui.visuals().faint_bg_color).inner_margin(Margin::symmetric(12, 8))).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(format!("{} quer {what}.", tab.destination.address().split('/').nth(2).unwrap_or("Esta página")));
+            if ui.button("Permitir").clicked() {
+                answer = Some(true);
+            }
+            if ui.button("Negar").clicked() {
+                answer = Some(false);
+            }
+        });
+    });
+    if let Some(allow) = answer {
+        let (_, request) = state.permissions.remove(index);
+        if allow { request.allow() } else { request.deny() }
+        actions.push(Action::Answered);
+    }
+}
+
+fn unavailable(ui: &mut Ui, tab: &Tab<WebView>, host: &str, verdict: Option<Verdict>, actions: &mut Vec<Action>) {
+    ui.vertical_centered(|ui| {
+        ui.add_space(ui.available_height() * 0.25);
+        ui.set_max_width(560.0);
+        if tab.crashed {
+            ui.heading("Esta página parou de funcionar");
+            ui.label("As outras abas não foram afetadas.");
+            ui.add_space(12.0);
+            if ui.button("Recarregar").clicked() {
+                actions.push(Action::Reload);
+            }
+            return;
+        }
+        match verdict {
+            Some(Verdict::Locked) => {
+                ui.heading("Sites externos ainda estão bloqueados");
+                ui.add_space(8.0);
+                ui.label(format!("{host} não foi aberto e nenhum dado foi enviado."));
+                ui.label("Esta versão de testes só abre páginas deste computador. A internet será liberada quando o isolamento de segurança das páginas for validado no Windows.");
+            },
+            Some(Verdict::Forbidden) => {
+                ui.heading("O Nimbo não abre este tipo de endereço");
+            },
+            _ => {
+                ui.spinner();
+            },
+        }
+    });
+}
+
+fn new_tab(ui: &mut Ui, state: &mut State, model: &Model<'_>, actions: &mut Vec<Action>) {
+    ui.vertical_centered(|ui| {
+        ui.add_space(ui.available_height() * 0.18);
+        ui.label(RichText::new("Nimbo").size(52.0).strong().color(ui.visuals().hyperlink_color));
+        ui.weak(if model.profile.is_private() { "Janela privada: nada fica salvo ao fechar." } else { "Seu navegador. Seus recursos. Seus dados." });
+        ui.add_space(22.0);
+        let width = 560.0_f32.min(ui.available_width());
+        let search = ui.add(
+            TextEdit::singleline(&mut state.search)
+                .hint_text(format!("Pesquise no {} ou digite um endereço", model.profile.settings.search.name()))
+                .margin(Margin::symmetric(16, 11))
+                .desired_width(width),
+        );
+        if search.lost_focus()
+            && ui.input(|i| i.key_pressed(Key::Enter))
+            && let Some(destination) = address::resolve(&state.search, model.profile.settings.search)
+        {
+            state.search.clear();
+            actions.push(Action::Go(destination));
+        }
+        ui.add_space(22.0);
+        ui.set_max_width(width);
+        ui.horizontal_wrapped(|ui| {
+            for bookmark in model.profile.bookmarks.iter().take(12) {
+                bookmark_link(ui, bookmark, 28, actions);
+            }
+        });
+    });
+}
+
+fn history(ui: &mut Ui, state: &mut State, model: &Model<'_>, actions: &mut Vec<Action>) {
+    ui.horizontal(|ui| {
+        ui.heading("Histórico");
+        ui.add(TextEdit::singleline(&mut state.filter).hint_text("Buscar no histórico"));
+        if ui.button("Limpar histórico").clicked() {
+            actions.push(Action::ClearHistory);
+        }
+    });
+    ui.separator();
+    let filter = state.filter.to_lowercase();
+    let visits: Vec<_> = model
+        .profile
+        .history
+        .iter()
+        .rev()
+        .filter(|v| filter.is_empty() || v.title.to_lowercase().contains(&filter) || v.address.to_lowercase().contains(&filter))
+        .collect();
+    if visits.is_empty() {
+        ui.weak("Nada por aqui.");
+    }
+    ScrollArea::vertical().auto_shrink(false).show_rows(ui, 22.0, visits.len(), |ui, rows| {
+        for visit in &visits[rows] {
+            ui.horizontal(|ui| {
+                let name = if visit.title.is_empty() { &visit.address } else { &visit.title };
+                if ui.link(shorten(name, 80)).clicked()
+                    && let Some(destination) = Destination::parse(&visit.address)
+                {
+                    actions.push(Action::Go(destination));
+                }
+                ui.weak(shorten(&visit.address, 90));
+            });
+        }
+    });
+}
+
+fn bookmarks(ui: &mut Ui, model: &Model<'_>, actions: &mut Vec<Action>) {
+    ui.heading("Favoritos");
+    ui.separator();
+    if model.profile.bookmarks.is_empty() {
+        ui.weak("Use a estrela ou Ctrl+D para guardar uma página aqui.");
+    }
+    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        for bookmark in &model.profile.bookmarks {
+            ui.horizontal(|ui| {
+                if ui.button("Remover").clicked() {
+                    actions.push(Action::RemoveBookmark(bookmark.address.clone()));
+                }
+                bookmark_link(ui, bookmark, 80, actions);
+                ui.weak(shorten(&bookmark.address, 90));
+            });
+        }
+    });
+}
+
+fn settings(ui: &mut Ui, model: &mut Model<'_>, actions: &mut Vec<Action>) {
+    let before = model.profile.settings.clone();
+    let settings = &mut model.profile.settings;
+    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        ui.heading("Configurações");
+        ui.add_space(12.0);
+        ui.strong("Aparência");
+        ui.horizontal(|ui| {
+            for (theme, name) in [(Theme::System, "Sistema"), (Theme::Light, "Claro"), (Theme::Dark, "Escuro")] {
+                ui.selectable_value(&mut settings.theme, theme, name);
+            }
+            ui.label("Cor:");
+            ui.color_edit_button_srgb(&mut settings.accent);
+        });
+        ui.checkbox(&mut settings.show_bookmarks_bar, "Mostrar barra de favoritos");
+        ui.add_space(12.0);
+        ui.strong("Pesquisa");
+        ui.horizontal(|ui| {
+            for engine in SearchEngine::ALL {
+                ui.selectable_value(&mut settings.search, engine, engine.name());
+            }
+        });
+        ui.add_space(12.0);
+        ui.strong("Privacidade");
+        ui.checkbox(&mut settings.block_ads, "Bloquear anúncios e rastreadores");
+        let mut removed = None;
+        for host in &settings.shield_exceptions {
+            ui.horizontal(|ui| {
+                ui.label(format!("Desativado em {host}"));
+                if ui.button("Reativar").clicked() {
+                    removed = Some(host.clone());
+                }
+            });
+        }
+        if let Some(host) = removed {
+            settings.shield_exceptions.remove(&host);
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Limpar histórico").clicked() {
+                actions.push(Action::ClearHistory);
+            }
+            if ui.button("Limpar cookies e dados de sites").clicked() {
+                actions.push(Action::ClearSiteData);
+            }
+        });
+        ui.weak("O Nimbo não envia telemetria. Histórico, favoritos e ajustes ficam só neste computador.");
+        ui.add_space(12.0);
+        ui.strong("Desempenho");
+        ui.horizontal(|ui| {
+            ui.label("Suspender abas paradas após (minutos, 0 desliga):");
+            ui.add(egui::DragValue::new(&mut settings.suspend_after_minutes).range(0..=240));
+        });
+        ui.checkbox(&mut settings.restore_session, "Reabrir as abas da última sessão");
+    });
+    if *settings != before {
+        actions.push(Action::SettingsChanged);
+    }
+}
+
+/// Form controls, dialogs and menus requested by the active page.
+fn controls(ui: &mut Ui, state: &mut State, tab: &Tab<WebView>, content: Rect, actions: &mut Vec<Action>) {
+    let Some(view) = tab.view.as_ref().map(|v| v.id()) else { return };
+    let scale = ui.ctx().pixels_per_point();
+    let place = |rect: servo::DeviceIntRect| content.min + Vec2::new(rect.min.x as f32, rect.max.y as f32) / scale;
+    for (id, control) in std::mem::take(&mut state.controls) {
+        if id != view {
+            state.controls.push((id, control));
+            continue;
+        }
+        let kept = match control {
+            EmbedderControl::SimpleDialog(dialog) => simple_dialog(ui, tab.label(), dialog).map(EmbedderControl::SimpleDialog),
+            EmbedderControl::ContextMenu(menu) => {
+                let mut chosen = None;
+                let outside = popup(ui, "context-menu", place(menu.position()), |ui| {
+                    for item in menu.items() {
+                        match item {
+                            ContextMenuItem::Item { label, action, enabled } => {
+                                if ui.add_enabled(*enabled, egui::Button::new(context_label(*action).unwrap_or(label)).frame_when_inactive(false)).clicked() {
+                                    chosen = Some(*action);
+                                }
+                            },
+                            ContextMenuItem::Separator => {
+                                ui.separator();
+                            },
+                        }
+                    }
+                });
+                match chosen {
+                    Some(action) => {
+                        actions.push(Action::Answered);
+                        menu.select(action);
+                        None
+                    },
+                    None if outside => {
+                        menu.dismiss();
+                        None
+                    },
+                    None => Some(EmbedderControl::ContextMenu(menu)),
+                }
+            },
+            EmbedderControl::SelectElement(mut select) => {
+                let mut selected = select.selected_options();
+                let multiple = select.allow_select_multiple();
+                let mut done = false;
+                let outside = popup(ui, "select", place(select.position()), |ui| {
+                    ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                        let mut option = |ui: &mut Ui, o: &servo::SelectElementOption| {
+                            let on = selected.contains(&o.id);
+                            if ui.add_enabled(!o.is_disabled, egui::Button::selectable(on, &o.label)).clicked() {
+                                if !multiple {
+                                    selected = vec![o.id];
+                                    done = true;
+                                } else if on {
+                                    selected.retain(|id| *id != o.id);
+                                } else {
+                                    selected.push(o.id);
+                                }
+                            }
+                        };
+                        for entry in select.options() {
+                            match entry {
+                                SelectElementOptionOrOptgroup::Option(o) => option(ui, o),
+                                SelectElementOptionOrOptgroup::Optgroup { label, options } => {
+                                    ui.weak(label);
+                                    options.iter().for_each(|o| option(ui, o));
+                                },
+                            }
+                        }
+                    });
+                });
+                select.select(selected);
+                if done || outside {
+                    actions.push(Action::Answered);
+                    select.submit();
+                    None
+                } else {
+                    Some(EmbedderControl::SelectElement(select))
+                }
+            },
+            EmbedderControl::ColorPicker(mut picker) => {
+                let current = picker.current_color().map_or([0; 3], |c| [c.red, c.green, c.blue]);
+                let mut color = current;
+                let mut done = false;
+                let outside = popup(ui, "color", place(picker.position()), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.color_edit_button_srgb(&mut color);
+                        done = ui.button("OK").clicked();
+                    });
+                });
+                picker.select(Some(RgbColor { red: color[0], green: color[1], blue: color[2] }));
+                // The color panel opens outside this popup, so only close on an unchanged color.
+                if done || (outside && color == current && !egui::Popup::is_any_open(ui.ctx())) {
+                    picker.submit();
+                    None
+                } else {
+                    Some(EmbedderControl::ColorPicker(picker))
+                }
+            },
+            EmbedderControl::FilePicker(picker) => file_picker(ui, &mut state.file_path, picker).map(EmbedderControl::FilePicker),
+            EmbedderControl::Tooltip(tooltip) => {
+                egui::Area::new(egui::Id::unique("page-tooltip")).order(egui::Order::Tooltip).interactable(false).fixed_pos(ui.ctx().pointer_hover_pos().unwrap_or(content.min) + Vec2::splat(14.0)).show(ui.ctx(), |ui| {
+                    Frame::popup(ui.style()).show(ui, |ui| ui.label(shorten(&tooltip.text, 300)));
+                });
+                Some(EmbedderControl::Tooltip(tooltip))
+            },
+            EmbedderControl::InputMethod(input) => Some(EmbedderControl::InputMethod(input)),
+        };
+        if let Some(control) = kept {
+            state.controls.push((id, control));
+        }
+    }
+}
+
+/// Returns whether the user clicked elsewhere or pressed Escape.
+fn popup(ui: &Ui, name: &str, position: egui::Pos2, contents: impl FnOnce(&mut Ui)) -> bool {
+    let id = egui::Id::unique(name);
+    let (pass, now) = (ui.ctx().cumulative_pass_nr(), ui.input(|i| i.time));
+    // Time at which the popup appeared; a gap in passes means that it is a new one.
+    let opened = ui.ctx().data_mut(|d| {
+        let opened = match d.get_temp::<(u64, f64)>(id) {
+            Some((last, opened)) if pass <= last + 1 => opened,
+            _ => now,
+        };
+        d.insert_temp(id, (pass, opened));
+        opened
+    });
+    let area = egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(position).constrain(true).show(ui.ctx(), |ui| {
+        Frame::popup(ui.style()).show(ui, |ui| {
+            ui.set_min_width(140.0);
+            contents(ui);
+        });
+    });
+    // Presses, not clicks: releasing the button that opened the popup must not close it.
+    ui.input(|i| {
+        let new_press = i.pointer.any_pressed() && i.time > opened;
+        i.key_pressed(Key::Escape) || new_press && !area.response.contains_pointer()
+    })
+}
+
+fn simple_dialog(ui: &Ui, origin: &str, dialog: SimpleDialog) -> Option<SimpleDialog> {
+    let mut dialog = dialog;
+    let mut answer = None;
+    egui::Modal::new(egui::Id::unique("page-dialog")).show(ui.ctx(), |ui| {
+        ui.set_width(380.0);
+        ui.strong(shorten(origin, 60));
+        ui.add_space(6.0);
+        let message = match &dialog {
+            SimpleDialog::Alert(d) => d.message(),
+            SimpleDialog::Confirm(d) => d.message(),
+            SimpleDialog::Prompt(d) => d.message(),
+        };
+        ScrollArea::vertical().max_height(260.0).show(ui, |ui| ui.label(shorten(message, 4000)));
+        if let SimpleDialog::Prompt(prompt) = &mut dialog {
+            let mut value = prompt.current_value().to_owned();
+            let field = ui.text_edit_singleline(&mut value);
+            if ui.memory(|m| m.focused().is_none()) {
+                field.request_focus();
+            }
+            if field.changed() {
+                prompt.set_current_value(&value);
+            }
+        }
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            if ui.button("OK").clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+                answer = Some(true);
+            }
+            if !matches!(dialog, SimpleDialog::Alert(_)) && ui.button("Cancelar").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                answer = Some(false);
+            }
+        });
+    });
+    match (answer, dialog) {
+        (None, dialog) => return Some(dialog),
+        (Some(_), SimpleDialog::Alert(d)) => d.confirm(),
+        (Some(true), SimpleDialog::Confirm(d)) => d.confirm(),
+        (Some(false), SimpleDialog::Confirm(d)) => d.dismiss(),
+        (Some(true), SimpleDialog::Prompt(d)) => d.confirm(),
+        (Some(false), SimpleDialog::Prompt(d)) => d.dismiss(),
+    }
+    None
+}
+
+/// Typed path rather than a native dialog, to avoid another dependency for now.
+fn file_picker(ui: &Ui, path: &mut String, mut picker: servo::FilePicker) -> Option<servo::FilePicker> {
+    let mut answer = None;
+    egui::Modal::new(egui::Id::unique("file-picker")).show(ui.ctx(), |ui| {
+        ui.set_width(460.0);
+        ui.strong(if picker.select_directory() { "Enviar pasta" } else { "Enviar arquivo" });
+        ui.label("Cole o caminho completo. A página só recebe o que você escolher.");
+        ui.add(TextEdit::singleline(path).desired_width(f32::INFINITY));
+        let chosen = std::path::PathBuf::from(path.trim().trim_matches('"'));
+        let valid = if picker.select_directory() { chosen.is_dir() } else { chosen.is_file() };
+        ui.horizontal(|ui| {
+            if ui.add_enabled(valid, egui::Button::new("Enviar")).clicked() {
+                answer = Some(Some(chosen));
+            }
+            if ui.button("Cancelar").clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                answer = Some(None);
+            }
+        });
+    });
+    match answer {
+        None => return Some(picker),
+        Some(Some(chosen)) => {
+            picker.select(&[chosen]);
+            picker.submit();
+        },
+        Some(None) => picker.dismiss(),
+    }
+    path.clear();
+    None
+}
+
+fn context_label(action: ContextMenuAction) -> Option<&'static str> {
+    Some(match action {
+        ContextMenuAction::GoBack => "Voltar",
+        ContextMenuAction::GoForward => "Avançar",
+        ContextMenuAction::Reload => "Recarregar",
+        ContextMenuAction::CopyLink => "Copiar endereço do link",
+        ContextMenuAction::OpenLinkInNewWebView => "Abrir link em nova aba",
+        ContextMenuAction::CopyImageLink => "Copiar endereço da imagem",
+        ContextMenuAction::OpenImageInNewView => "Abrir imagem em nova aba",
+        ContextMenuAction::Cut => "Recortar",
+        ContextMenuAction::Copy => "Copiar",
+        ContextMenuAction::Paste => "Colar",
+        ContextMenuAction::SelectAll => "Selecionar tudo",
+    })
+}
