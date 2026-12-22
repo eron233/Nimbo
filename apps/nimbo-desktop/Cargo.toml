@@ -38,6 +38,12 @@ servo = { version = "=0.9.0", default-features = false, features = ["bundled", "
 url = "2"
 winit = "0.30.13"
 
+[target.'cfg(windows)'.dependencies]
+# Draw through ANGLE on Direct3D 11. The default needs an OpenGL 3.2 driver, which old Intel
+# graphics (HD 2000) do not have. libEGL.dll and libGLESv2.dll must ship next to nimbo.exe.
+servo = { version = "=0.9.0", default-features = false, features = ["no-wgl"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
+
 [profile.release]
 strip = "debuginfo"
 

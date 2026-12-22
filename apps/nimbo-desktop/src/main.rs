@@ -2,11 +2,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![deny(unsafe_code)]
 
+mod alert;
 mod browser;
 mod input;
 mod ui;
 
+use std::any::Any;
 use std::error::Error;
+use std::panic::catch_unwind;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -19,6 +22,8 @@ use winit::window::WindowId;
 
 use browser::{Browser, Wake};
 
+/// First argument of the processes that Servo starts to run pages.
+const CONTENT_PROCESS: &str = "--content-process";
 const USAGE: &str = "Uso: nimbo [--private] [--profile PASTA] [ENDEREÇO...]";
 
 #[derive(Default)]
@@ -84,11 +89,10 @@ impl ApplicationHandler<Wake> for App {
     }
 }
 
-fn run() -> Result<(), Box<dyn Error>> {
+fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
     rustls::crypto::aws_lc_rs::default_provider().install_default().map_err(|_| "não foi possível iniciar a criptografia")?;
-    let args: Vec<String> = std::env::args().skip(1).collect();
     if let [flag, token] = args.as_slice()
-        && flag == "--content-process"
+        && flag == CONTENT_PROCESS
     {
         servo::run_content_process(token.clone());
         return Ok(());
@@ -108,13 +112,21 @@ fn run() -> Result<(), Box<dyn Error>> {
 }
 
 fn main() -> ExitCode {
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("Nimbo: {error}");
-            ExitCode::FAILURE
-        },
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let is_page = args.first().is_some_and(|a| a == CONTENT_PROCESS);
+    // The engine panics on some start failures, such as missing graphics libraries.
+    let result = catch_unwind(|| run(args)).unwrap_or_else(|panic| Err(panic_message(&*panic).into()));
+    let Err(error) = result else { return ExitCode::SUCCESS };
+    eprintln!("Nimbo: {error}");
+    if !is_page {
+        alert::show(&format!("O Nimbo precisou fechar.\n\n{error}"));
     }
+    ExitCode::FAILURE
+}
+
+fn panic_message(panic: &(dyn Any + Send)) -> String {
+    let text = panic.downcast_ref::<String>().map(String::as_str).or_else(|| panic.downcast_ref::<&str>().copied());
+    text.unwrap_or("falha interna").to_owned()
 }
 
 #[cfg(test)]
@@ -131,6 +143,13 @@ mod tests {
         assert!(args.private);
         assert_eq!(args.profile, Some("/tmp/x".into()));
         assert_eq!(args.open, ["a.example", "b.example"]);
+    }
+
+    #[test]
+    fn panics_keep_their_message() {
+        assert_eq!(panic_message(&"fixed"), "fixed");
+        assert_eq!(panic_message(&String::from("built")), "built");
+        assert_eq!(panic_message(&7), "falha interna");
     }
 
     #[test]

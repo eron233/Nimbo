@@ -1,0 +1,74 @@
+# Opens the packaged browser on a real Windows desktop and checks what reaches the screen.
+# The page starts red and its script paints it green, so green proves layout, script and drawing.
+param(
+    [string]$Package = "$PSScriptRoot/../target/nimbo-windows",
+    [string]$Evidence = "$PSScriptRoot/../target/smoke",
+    [int]$TimeoutSeconds = 60
+)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+New-Item -ItemType Directory -Force $Evidence | Out-Null
+$Evidence = (Resolve-Path $Evidence).Path
+$exe = (Resolve-Path "$Package/nimbo.exe").Path
+$scratch = Join-Path ([IO.Path]::GetTempPath()) "nimbo-smoke-$PID"
+New-Item -ItemType Directory $scratch | Out-Null
+$page = Join-Path $scratch 'page.html'
+Set-Content -LiteralPath $page -Encoding utf8 @'
+<!doctype html><meta charset="utf-8"><title>Nimbo no Windows</title>
+<body style="margin:0;background:#ff0000;font:48px sans-serif">
+<p>Nimbo no Windows</p><script>document.body.style.background = "#00c853"</script>
+'@
+
+# Saves the screen and returns the share of it that has the page's final colour.
+function Save-Screen([string]$Name) {
+    $area = [Windows.Forms.SystemInformation]::VirtualScreen
+    $image = [Drawing.Bitmap]::new($area.Width, $area.Height)
+    $graphics = [Drawing.Graphics]::FromImage($image)
+    try {
+        $graphics.CopyFromScreen($area.Location, [Drawing.Point]::Empty, $area.Size)
+        $image.Save((Join-Path $Evidence $Name))
+        $green = 0; $total = 0
+        for ($y = 0; $y -lt $image.Height; $y += 8) {
+            for ($x = 0; $x -lt $image.Width; $x += 8) {
+                $total++
+                $pixel = $image.GetPixel($x, $y)
+                if ($pixel.R -lt 12 -and [Math]::Abs($pixel.G - 200) -lt 12 -and [Math]::Abs($pixel.B - 83) -lt 12) { $green++ }
+            }
+        }
+        return $green / $total
+    } finally { $graphics.Dispose(); $image.Dispose() }
+}
+
+$clock = [Diagnostics.Stopwatch]::StartNew()
+$errors = Join-Path $Evidence 'stderr.txt'
+$url = ([Uri]$page).AbsoluteUri
+$nimbo = Start-Process $exe -ArgumentList '--profile', "$scratch\profile", $url -PassThru -RedirectStandardError $errors
+$null = $nimbo.Handle # Keeps the exit code readable after the process ends.
+try {
+    $share = 0
+    while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds -and -not $nimbo.HasExited) {
+        $share = Save-Screen 'page.png'
+        if ($share -gt 0.25) { break }
+        Start-Sleep -Milliseconds 500
+    }
+    if ($nimbo.HasExited) { throw "Nimbo closed by itself with code $($nimbo.ExitCode)." }
+    if ($share -le 0.25) { throw "The page did not reach the screen: green share $([Math]::Round($share, 3))." }
+    "ok: page on screen after $([Math]::Round($clock.Elapsed.TotalSeconds, 1)) s; green share $([Math]::Round($share, 3))"
+
+    Start-Sleep -Seconds 3
+    $all = @(Get-Process nimbo)
+    $private = ($all | Measure-Object PrivateMemorySize64 -Sum).Sum / 1MB
+    "ok: $($all.Count) processes, $([Math]::Round($private)) MiB private memory (hosted runner, not reference hardware)"
+
+    $nimbo.Refresh()
+    if (-not $nimbo.CloseMainWindow()) { throw 'Nimbo has no main window to close.' }
+    if (-not $nimbo.WaitForExit(15000)) { throw 'Nimbo did not close when asked.' }
+    if ($nimbo.ExitCode -ne 0) { throw "Nimbo closed with code $($nimbo.ExitCode)." }
+    Start-Sleep -Seconds 2
+    if (Get-Process nimbo -ErrorAction SilentlyContinue) { throw 'Page processes outlived the browser.' }
+    'ok: closed cleanly, no process left behind'
+} finally {
+    if (Test-Path $errors) { Get-Content $errors -Tail 40 }
+    if (-not $nimbo.HasExited) { $nimbo.Kill($true) }
+    Remove-Item -Recurse -Force $scratch -ErrorAction SilentlyContinue
+}
