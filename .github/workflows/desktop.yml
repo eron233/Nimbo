@@ -35,7 +35,8 @@ jobs:
           path: |
             ~/.cargo/registry
             apps/nimbo-desktop/target/release
-          key: desktop-windows-2022-1.95.0-${{ hashFiles('apps/nimbo-desktop/Cargo.lock', 'apps/nimbo-desktop/Cargo.toml') }}
+          key: desktop-windows-2022-1.95.0-${{ hashFiles('apps/nimbo-desktop/Cargo.lock', 'apps/nimbo-desktop/Cargo.toml', 'apps/nimbo-desktop/vendor/**') }}
+          restore-keys: desktop-windows-2022-1.95.0-
       - name: Build
         run: cargo +1.95.0 build --release --locked --all-targets
       - name: Save compiled dependencies

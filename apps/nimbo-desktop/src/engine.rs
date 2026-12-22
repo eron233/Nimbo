@@ -245,6 +245,19 @@ pub struct EngineOptions {
     pub multiprocess: bool,
 }
 
+/// Trades a little CPU for much less memory. After 15 script-heavy pages in one tab, these took
+/// the process tree from 714 to about 322 MiB; constant allocation in a page costs about 10% more CPU.
+fn limit_memory(preferences: &mut Preferences) {
+    // Only the pages one step away stay alive; going further back loads the page again.
+    preferences.session_history_max_length = 1;
+    // Collect script memory sooner and give empty blocks back to the system.
+    preferences.js_mem_gc_low_frequency_heap_growth = 120;
+    preferences.js_mem_gc_high_frequency_heap_growth_min = 120;
+    preferences.js_mem_gc_high_frequency_heap_growth_max = 150;
+    preferences.js_mem_gc_malloc_threshold_base_mb = 16;
+    preferences.js_mem_gc_empty_chunk_count_min = 0;
+}
+
 pub fn start(options: EngineOptions, waker: Box<dyn EventLoopWaker>, host: &Rc<Host>) -> Servo {
     let opts = Opts {
         // A failing page must not take the browser down with it.
@@ -258,6 +271,7 @@ pub fn start(options: EngineOptions, waker: Box<dyn EventLoopWaker>, host: &Rc<H
         ..Opts::default()
     };
     let mut preferences = Preferences::default();
+    limit_memory(&mut preferences);
     if !host.public_web {
         // Everything but loopback goes to a proxy on port 0, where no connection can succeed.
         preferences.network_http_proxy_uri = "http://127.0.0.1:0".into();

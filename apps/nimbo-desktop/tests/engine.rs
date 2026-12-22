@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use nimbo::engine::{self, EngineOptions, Event, Host, ShieldRules};
 use nimbo::shield::Shield;
-use servo::{EventLoopWaker, JSValue, LoadStatus, RenderingContext, RgbaImage, Servo, SoftwareRenderingContext, WebView};
+use euclid::{Box2D, Point2D};
+use servo::{EventLoopWaker, JSValue, LoadStatus, RenderingContext, Servo, SoftwareRenderingContext, WebView};
 use url::Url;
 use winit::dpi::PhysicalSize;
 
@@ -58,6 +59,9 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<String>>) {
         "/" => ("200 OK", "text/html", PAGE),
         "/app.js" => ("200 OK", "text/javascript", "window.app = [1,2,3].map(x => x * 2).join();"),
         "/ads/tracker.js" => ("200 OK", "text/javascript", "window.tracked = true;"),
+        "/one" => ("200 OK", "text/html", "<title>one</title>"),
+        "/two" => ("200 OK", "text/html", "<title>two</title>"),
+        "/three" => ("200 OK", "text/html", "<title>three</title>"),
         "/popup" => ("200 OK", "text/html", "<title>p</title><script>window.open('/')</script>"),
         _ => ("404 Not Found", "text/plain", ""),
     };
@@ -118,12 +122,14 @@ impl Bench {
         result.take().unwrap().unwrap()
     }
 
-    fn screenshot(&self, view: &WebView) -> RgbaImage {
-        let result = Rc::new(RefCell::new(None));
-        let slot = result.clone();
-        view.take_screenshot(None, move |r| *slot.borrow_mut() = Some(r));
-        self.spin("screenshot", |_| result.borrow().is_some());
-        result.take().unwrap().unwrap()
+    /// Waits until the page area shows these colours, as the window would.
+    fn shows(&self, view: &WebView, context: &dyn RenderingContext, expected: &[(u32, u32, [u8; 3])]) {
+        let area = Box2D::from_origin_and_size(Point2D::zero(), context.size2d().to_i32());
+        self.spin("the expected pixels", |_| {
+            view.paint();
+            let Some(image) = context.read_to_image(area) else { return false };
+            expected.iter().all(|&(x, y, color)| image.get_pixel(x, y).0[..3] == color)
+        });
     }
 }
 
@@ -141,7 +147,7 @@ fn main() {
     let context = Rc::new(SoftwareRenderingContext::new(PhysicalSize::new(320, 240)).unwrap());
     context.make_current().unwrap();
     let rules = ShieldRules { enabled: true, exceptions: BTreeSet::new() };
-    let host = Host::new(context, Shield::new(["/ads/*$script".to_owned()]), rules, false);
+    let host = Host::new(context.clone(), Shield::new(["/ads/*$script".to_owned()]), rules, false);
     let servo = engine::start(EngineOptions { data: None, multiprocess: true }, Box::new(NoWaker), &host);
     let bench = Bench {
         servo,
@@ -158,9 +164,8 @@ fn main() {
     assert_eq!(view.page_title().as_deref(), Some("Olá"));
     println!("ok: page loads and reports its title");
 
-    let image = bench.screenshot(&view);
-    assert_eq!(&image.get_pixel(50, 50).0[..3], [0, 0, 255], "styled box");
-    assert_eq!(&image.get_pixel(200, 200).0[..3], [200, 30, 40], "page background");
+    // A blue box over the page background.
+    bench.shows(&view, &*context, &[(50, 50, [0, 0, 255]), (200, 200, [200, 30, 40])]);
     println!("ok: HTML and CSS produce the expected pixels");
 
     assert_eq!(bench.script(&view, "window.app"), JSValue::String("2,4,6".into()));
@@ -175,6 +180,17 @@ fn main() {
     bench.load(&view, &base);
     assert_eq!(bench.script(&view, "window.tracked"), JSValue::Boolean(true));
     println!("ok: per-site exception disables blocking");
+
+    // Pages further back than the engine keeps alive must still be reachable.
+    for page in ["one", "two", "three"] {
+        bench.load(&view, &format!("{base}/{page}"));
+    }
+    view.go_back(2);
+    bench.spin("discarded page after going back", |_| view.page_title().as_deref() == Some("one"));
+    assert_eq!(seen.lock().unwrap().iter().filter(|p| *p == "/one").count(), 2, "the page was kept in memory");
+    view.go_forward(1);
+    bench.spin("page after going forward", |_| view.page_title().as_deref() == Some("two"));
+    println!("ok: going back reaches pages that left memory");
 
     let direct = format!("{outside}/direct");
     bench.complete.set(false);

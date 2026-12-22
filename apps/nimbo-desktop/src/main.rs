@@ -2,9 +2,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![deny(unsafe_code)]
 
-mod alert;
 mod browser;
 mod input;
+mod system;
 mod ui;
 
 use std::any::Any;
@@ -98,6 +98,9 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     let args = arguments(args.into_iter())?;
+    if !system::end_pages_with_browser() {
+        eprintln!("Nimbo: as páginas podem continuar abertas se o navegador for encerrado à força");
+    }
     let profile = if args.private {
         Profile::private()
     } else {
@@ -119,7 +122,7 @@ fn main() -> ExitCode {
     let Err(error) = result else { return ExitCode::SUCCESS };
     eprintln!("Nimbo: {error}");
     if !is_page {
-        alert::show(&format!("O Nimbo precisou fechar.\n\n{error}"));
+        system::alert(&format!("O Nimbo precisou fechar.\n\n{error}"));
     }
     ExitCode::FAILURE
 }

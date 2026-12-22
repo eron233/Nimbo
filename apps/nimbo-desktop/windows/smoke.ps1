@@ -67,6 +67,18 @@ try {
     Start-Sleep -Seconds 2
     if (Get-Process nimbo -ErrorAction SilentlyContinue) { throw 'Page processes outlived the browser.' }
     'ok: closed cleanly, no process left behind'
+
+    # A browser that is killed must take its pages along.
+    $nimbo = Start-Process $exe -ArgumentList '--profile', "$scratch\profile", $url -PassThru
+    $clock.Restart()
+    while (@(Get-Process nimbo -ErrorAction SilentlyContinue).Count -lt 2) {
+        if ($clock.Elapsed.TotalSeconds -gt $TimeoutSeconds) { throw 'No page process started.' }
+        Start-Sleep -Milliseconds 200
+    }
+    $nimbo.Kill($false)
+    Start-Sleep -Seconds 2
+    if (Get-Process nimbo -ErrorAction SilentlyContinue) { throw 'Page processes survived a killed browser.' }
+    'ok: a killed browser takes its pages along'
 } finally {
     if (Test-Path $errors) { Get-Content $errors -Tail 40 }
     if (-not $nimbo.HasExited) { $nimbo.Kill($true) }
