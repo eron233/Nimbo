@@ -13,6 +13,15 @@ mod imp {
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW};
+    use winit::dpi::PhysicalSize;
+    use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
+    use winit::window::{Icon, WindowAttributes};
+
+    /// The icon that `build.rs` stores as resource 1, for the title bar and the taskbar.
+    pub fn with_icon(window: WindowAttributes) -> WindowAttributes {
+        let icon = |side| Icon::from_resource(1, Some(PhysicalSize::new(side, side))).ok();
+        window.with_window_icon(icon(16)).with_taskbar_icon(icon(32))
+    }
 
     pub fn alert(message: &str) {
         let wide = |text: &str| text.encode_utf16().filter(|&unit| unit != 0).chain([0]).collect::<Vec<u16>>();
@@ -47,6 +56,10 @@ mod imp {
 mod imp {
     pub fn alert(_: &str) {}
 
+    pub fn with_icon(window: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
+        window
+    }
+
     pub fn end_pages_with_browser() -> bool {
         true
     }
@@ -59,3 +72,6 @@ pub use imp::alert;
 /// Otherwise they stay forever, each holding its page's memory. `false` when Windows refuses,
 /// as Windows 7 does if Nimbo already runs inside another job.
 pub use imp::end_pages_with_browser;
+
+/// Gives the window the icon of Nimbo.
+pub use imp::with_icon;

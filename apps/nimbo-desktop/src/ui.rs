@@ -1,4 +1,6 @@
 //! The browser interface. Draws from state and returns what the user asked for.
+use std::collections::HashMap;
+
 use egui::{Align, Color32, CornerRadius, Frame, Key, Layout, Margin, Panel, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2};
 use nimbo::address::{self, Destination, Page, SearchEngine};
 use nimbo::gate::Verdict;
@@ -22,8 +24,21 @@ pub enum Action {
     SettingsChanged,
     ClearHistory,
     ClearSiteData,
+    ImportBookmarks,
+    /// Search the page again, moving by this many matches.
+    Find(i32),
+    CloseFind,
     /// The user answered a page control; counts as interaction with the page.
     Answered,
+}
+
+/// The search bar of the active page.
+#[derive(Default)]
+pub struct Find {
+    pub text: String,
+    /// The selected match, counted from 1, and how many there are.
+    pub found: Option<(usize, usize)>,
+    pub focus: bool,
 }
 
 #[derive(Default)]
@@ -39,6 +54,8 @@ pub struct State {
     pub search: String,
     pub filter: String,
     pub file_path: String,
+    pub find: Option<Find>,
+    pub icons: HashMap<TabId, egui::TextureHandle>,
 }
 
 impl State {
@@ -93,7 +110,7 @@ pub fn apply_theme(ctx: &egui::Context, theme: Theme, accent: [u8; 3]) {
 /// Draw one pass. Returns the area left for the page, in points.
 pub fn draw(ui: &mut Ui, state: &mut State, mut model: Model<'_>, actions: &mut Vec<Action>) -> Rect {
     if !model.fullscreen {
-        tab_strip(ui, model.tabs, actions);
+        tab_strip(ui, model.tabs, &state.icons, actions);
         toolbar(ui, state, &model, actions);
         if model.profile.settings.show_bookmarks_bar && !model.profile.bookmarks.is_empty() {
             bookmarks_bar(ui, &model.profile.bookmarks, actions);
@@ -101,6 +118,7 @@ pub fn draw(ui: &mut Ui, state: &mut State, mut model: Model<'_>, actions: &mut 
     }
     notices(ui, state);
     permission(ui, state, model.tabs, actions);
+    find_bar(ui, state, actions);
     let content = ui.available_rect_before_wrap();
     if let Some(tab) = model.tabs.active() {
         match &tab.destination {
@@ -138,7 +156,7 @@ fn shorten(text: &str, max: usize) -> String {
     }
 }
 
-fn tab_strip(ui: &mut Ui, tabs: &Tabs<WebView>, actions: &mut Vec<Action>) {
+fn tab_strip(ui: &mut Ui, tabs: &Tabs<WebView>, icons: &HashMap<TabId, egui::TextureHandle>, actions: &mut Vec<Action>) {
     let frame = Frame::new().fill(ui.visuals().faint_bg_color).inner_margin(Margin { left: 8, right: 8, top: 6, bottom: 0 });
     Panel::top("tabs").frame(frame).show_separator_line(false).show(ui, |ui| {
         ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
@@ -148,7 +166,7 @@ fn tab_strip(ui: &mut Ui, tabs: &Tabs<WebView>, actions: &mut Vec<Action>) {
                 let room = ui.available_width() - 40.0 - pinned as f32 * 44.0;
                 let width = (room / (tabs.len() - pinned).max(1) as f32 - 2.0).clamp(72.0, 230.0);
                 for (index, tab) in tabs.iter().enumerate() {
-                    tab_button(ui, tab, index == tabs.active_index(), if tab.pinned { 42.0 } else { width }, actions);
+                    tab_button(ui, tab, icons.get(&tab.id), index == tabs.active_index(), if tab.pinned { 42.0 } else { width }, actions);
                 }
                 if ui.button("+").on_hover_text("Nova aba (Ctrl+T)").clicked() {
                     actions.push(Action::OpenTab(Destination::Page(Page::NewTab)));
@@ -158,7 +176,7 @@ fn tab_strip(ui: &mut Ui, tabs: &Tabs<WebView>, actions: &mut Vec<Action>) {
     });
 }
 
-fn tab_button(ui: &mut Ui, tab: &Tab<WebView>, active: bool, width: f32, actions: &mut Vec<Action>) {
+fn tab_button(ui: &mut Ui, tab: &Tab<WebView>, icon: Option<&egui::TextureHandle>, active: bool, width: f32, actions: &mut Vec<Action>) {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, active, tab.label()));
     let visuals = ui.visuals().clone();
@@ -178,7 +196,9 @@ fn tab_button(ui: &mut Ui, tab: &Tab<WebView>, active: bool, width: f32, actions
         ""
     };
     let initial: String = tab.label().chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+    let icon = icon.filter(|_| mark.is_empty() && matches!(tab.destination, Destination::Web(_)));
     let text = match (tab.pinned, mark) {
+        (true, "") if icon.is_some() => String::new(),
         (true, "") => initial,
         (true, mark) => mark.to_owned(),
         (false, "") => tab.label().to_owned(),
@@ -188,6 +208,11 @@ fn tab_button(ui: &mut Ui, tab: &Tab<WebView>, active: bool, width: f32, actions
     let close_width = if tab.pinned { 0.0 } else { 26.0 };
     let mut inner = rect.shrink2(Vec2::new(10.0, 4.0));
     inner.max.x -= close_width - 6.0_f32.min(close_width);
+    if let Some(icon) = icon {
+        let center = if tab.pinned { rect.center() } else { inner.left_center() + Vec2::new(8.0, 0.0) };
+        egui::Image::new((icon.id(), Vec2::splat(16.0))).paint_at(ui, Rect::from_center_size(center, Vec2::splat(16.0)));
+        inner.min.x += 22.0;
+    }
     let layout = if tab.pinned { Layout::centered_and_justified(egui::Direction::LeftToRight) } else { Layout::left_to_right(Align::Center) };
     ui.scope_builder(egui::UiBuilder::new().max_rect(inner).layout(layout), |ui| {
         ui.add(egui::Label::new(RichText::new(text).color(color)).truncate().selectable(false));
@@ -429,6 +454,87 @@ fn notices(ui: &mut Ui, state: &mut State) {
     });
 }
 
+fn find_bar(ui: &mut Ui, state: &mut State, actions: &mut Vec<Action>) {
+    let Some(find) = &mut state.find else { return };
+    let frame = Frame::new().fill(ui.visuals().faint_bg_color).inner_margin(Margin::symmetric(12, 6));
+    Panel::top("find").frame(frame).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            let field = ui.add(TextEdit::singleline(&mut find.text).hint_text("Buscar na página").margin(Margin::symmetric(10, 5)).desired_width(260.0));
+            if std::mem::take(&mut find.focus) {
+                field.request_focus();
+            }
+            let (enter, shift) = ui.input(|i| (i.key_pressed(Key::Enter), i.modifiers.shift));
+            if field.changed() {
+                actions.push(Action::Find(0));
+            } else if field.lost_focus() && enter {
+                actions.push(Action::Find(if shift { -1 } else { 1 }));
+                find.focus = true;
+            }
+            for (label, hint, step) in [("⏶", "Anterior (Shift+F3)", -1), ("⏷", "Próxima (F3)", 1)] {
+                if ui.add_enabled(!find.text.is_empty(), egui::Button::new(label)).on_hover_text(hint).clicked() {
+                    actions.push(Action::Find(step));
+                }
+            }
+            match find.found {
+                Some((_, 0)) if !find.text.is_empty() => {
+                    ui.weak("Nada encontrado");
+                },
+                Some((current, total)) if !find.text.is_empty() => {
+                    ui.weak(format!("{current} de {total}"));
+                },
+                _ => {},
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Fechar").on_hover_text("Esc").clicked() {
+                    actions.push(Action::CloseFind);
+                }
+            });
+        });
+    });
+}
+
+/// Site icon reduced to what a tab shows, whatever size the site sent. `None` if malformed.
+pub fn tab_icon(image: &servo::Image) -> Option<egui::ColorImage> {
+    const SIDE: usize = 32;
+    let (width, height) = (image.width as usize, image.height as usize);
+    let (bytes, blue_first) = match image.format {
+        servo::PixelFormat::RGBA8 => (4, false),
+        servo::PixelFormat::BGRA8 => (4, true),
+        servo::PixelFormat::RGB8 => (3, false),
+        _ => return None,
+    };
+    let data = image.data();
+    if width == 0 || height == 0 || data.len() < width.checked_mul(height)?.checked_mul(bytes)? {
+        return None;
+    }
+    let (columns, rows) = (width.min(SIDE), height.min(SIDE));
+    let mut pixels = Vec::with_capacity(columns * rows);
+    for row in 0..rows {
+        for column in 0..columns {
+            // Average of the source pixels under this one, weighted by opacity.
+            let (mut sum, mut count) = ([0u64; 4], 0);
+            for y in row * height / rows..(row + 1) * height / rows {
+                for x in column * width / columns..(column + 1) * width / columns {
+                    let at = (y * width + x) * bytes;
+                    let alpha = if bytes == 4 { u64::from(data[at + 3]) } else { 255 };
+                    for channel in 0..3 {
+                        sum[channel] += u64::from(data[at + channel]) * alpha;
+                    }
+                    sum[3] += alpha;
+                    count += 1;
+                }
+            }
+            let opacity = sum[3].max(1);
+            let [mut red, green, mut blue] = [sum[0], sum[1], sum[2]].map(|c| (c / opacity) as u8);
+            if blue_first {
+                std::mem::swap(&mut red, &mut blue);
+            }
+            pixels.push(Color32::from_rgba_unmultiplied(red, green, blue, (sum[3] / count) as u8));
+        }
+    }
+    Some(egui::ColorImage::new([columns, rows], pixels))
+}
+
 fn permission(ui: &mut Ui, state: &mut State, tabs: &Tabs<WebView>, actions: &mut Vec<Action>) {
     let Some(tab) = tabs.active() else { return };
     let Some(view) = tab.view.as_ref().map(|v| v.id()) else { return };
@@ -592,6 +698,9 @@ fn settings(ui: &mut Ui, model: &mut Model<'_>, actions: &mut Vec<Action>) {
             ui.color_edit_button_srgb(&mut settings.accent);
         });
         ui.checkbox(&mut settings.show_bookmarks_bar, "Mostrar barra de favoritos");
+        if ui.button("Importar favoritos do Chrome e do Edge").clicked() {
+            actions.push(Action::ImportBookmarks);
+        }
         ui.add_space(12.0);
         ui.strong("Pesquisa");
         ui.horizontal(|ui| {

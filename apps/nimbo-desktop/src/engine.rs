@@ -6,7 +6,7 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use servo::{
-    CreateNewWebViewRequest, Cursor, EmbedderControl, EmbedderControlId, EventLoopWaker, LoadStatus,
+    CreateNewWebViewRequest, Cursor, EmbedderControl, EmbedderControlId, EventLoopWaker, JSValue, LoadStatus,
     MediaSessionEvent, MediaSessionPlaybackState, NavigationRequest, Opts, PermissionRequest, Preferences,
     RenderingContext, Servo, ServoBuilder, ServoDelegate, WebResourceLoad, WebResourceResponse, WebView,
     WebViewBuilder, WebViewDelegate,
@@ -38,6 +38,9 @@ pub enum Event {
     Control(WebView, EmbedderControl),
     HideControl(EmbedderControlId),
     Permission(WebView, PermissionRequest),
+    Icon(WebView),
+    /// Result of [`Host::find`]: the selected match, counted from 1, and how many there are.
+    Found(WebView, usize, usize),
     AdBlocked(WebView),
     PopupBlocked,
     /// A public address was refused while the isolation gate is closed.
@@ -95,6 +98,23 @@ impl Host {
         self.last_input.set(Some(Instant::now()));
     }
 
+    /// Select a match of `text` in the page: the current one, or `step` matches away. The script
+    /// runs inside the page, so a hostile page can see the text and lie about the result.
+    pub fn find(self: &Rc<Self>, view: &WebView, text: &str, step: i32) {
+        let text = serde_json::Value::from(text);
+        let (host, target) = (Rc::downgrade(self), view.clone());
+        view.evaluate_javascript(format!("{}({text}, {step})", FIND.trim_end()), move |result| {
+            let count = |value: &JSValue| if let JSValue::Number(n) = value { *n as usize } else { 0 };
+            let (current, total) = match result {
+                Ok(JSValue::Array(values)) if values.len() == 2 => (count(&values[0]), count(&values[1])),
+                _ => (0, 0),
+            };
+            if let Some(host) = host.upgrade() {
+                host.push(Event::Found(target, current, total));
+            }
+        });
+    }
+
     pub fn take_events(&self) -> Vec<Event> {
         self.events.take()
     }
@@ -133,6 +153,9 @@ impl WebViewDelegate for Host {
     }
     fn notify_cursor_changed(&self, view: WebView, cursor: Cursor) {
         self.push(Event::Cursor(view, cursor));
+    }
+    fn notify_favicon_changed(&self, view: WebView) {
+        self.push(Event::Icon(view));
     }
     fn notify_status_text_changed(&self, view: WebView, status: Option<String>) {
         self.push(Event::Status(view, status));
@@ -216,6 +239,8 @@ impl WebViewDelegate for Host {
         }
     }
 }
+
+const FIND: &str = include_str!("find.js");
 
 const REFUSED: &str = "<!doctype html><meta charset=utf-8><title>Bloqueado</title><p>O Nimbo não abriu este endereço.";
 

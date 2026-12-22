@@ -23,6 +23,10 @@ const PAGE: &str = r#"<!doctype html><meta charset=utf-8><title>Olá</title>
 <div id=box></div><script src="/ads/tracker.js"></script><script src="/app.js"></script>
 <img src="http://198.51.100.1/pixel.png">"#;
 
+/// "pão de" is split by an element, hidden, split by a block, and far below the window.
+const TEXT: &str = r#"<!doctype html><meta charset=utf-8><title>texto</title><p>PÃO <b>de</b> queijo</p>
+<p hidden>pão de forma</p><p>pão</p><p>de</p><script>"pão de"</script><p style="margin-top:3000px">Pão de mel</p><pre id=long></pre><script>long.textContent = "linha\n".repeat(400) + "fim"</script>"#;
+
 /// An address of this machine that the gate must treat as public. Sends no packets.
 fn outside_ip() -> std::net::IpAddr {
     let socket = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
@@ -62,6 +66,7 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<String>>) {
         "/one" => ("200 OK", "text/html", "<title>one</title>"),
         "/two" => ("200 OK", "text/html", "<title>two</title>"),
         "/three" => ("200 OK", "text/html", "<title>three</title>"),
+        "/text" => ("200 OK", "text/html", TEXT),
         "/popup" => ("200 OK", "text/html", "<title>p</title><script>window.open('/')</script>"),
         _ => ("404 Not Found", "text/plain", ""),
     };
@@ -82,6 +87,7 @@ struct Bench {
     host: Rc<Host>,
     blocked: Cell<u32>,
     popups: Cell<u32>,
+    found: Cell<Option<(usize, usize)>>,
     opened: RefCell<Vec<WebView>>,
     locked: RefCell<Vec<String>>,
     complete: Cell<bool>,
@@ -97,6 +103,7 @@ impl Bench {
                 match event {
                     Event::AdBlocked(_) => self.blocked.set(self.blocked.get() + 1),
                     Event::PopupBlocked => self.popups.set(self.popups.get() + 1),
+                    Event::Found(_, current, total) => self.found.set(Some((current, total))),
                     Event::Opened(view) => self.opened.borrow_mut().push(view),
                     Event::Locked(url) => self.locked.borrow_mut().push(url.to_string()),
                     Event::Load(_, LoadStatus::Complete) => self.complete.set(true),
@@ -154,6 +161,7 @@ fn main() {
         host,
         blocked: Cell::default(),
         popups: Cell::default(),
+        found: Cell::default(),
         opened: RefCell::default(),
         locked: RefCell::default(),
         complete: Cell::default(),
@@ -191,6 +199,28 @@ fn main() {
     view.go_forward(1);
     bench.spin("page after going forward", |_| view.page_title().as_deref() == Some("two"));
     println!("ok: going back reaches pages that left memory");
+
+    bench.load(&view, &format!("{base}/text"));
+    let find = |text: &str, step| {
+        bench.found.set(None);
+        bench.host.find(&view, text, step);
+        bench.spin("search result", |b| b.found.get().is_some());
+        let selected = bench.script(&view, "getSelection().toString()");
+        (bench.found.get().unwrap(), selected)
+    };
+    let selected = |text: &str| JSValue::String(text.into());
+    assert_eq!(find("p", 0), ((1, 3), selected("P")));
+    assert_eq!(find("pão de", 0), ((1, 2), selected("PÃO de")));
+    assert_eq!(find("pão de", 1), ((2, 2), selected("Pão de")));
+    assert_eq!(bench.script(&view, "scrollY > 2000"), JSValue::Boolean(true), "the match is out of sight");
+    assert_eq!(find("pão de", 1), ((1, 2), selected("PÃO de")));
+    assert_eq!(find("pão de", -1), ((2, 2), selected("Pão de")));
+    assert_eq!(find("fim", 0), ((1, 1), selected("fim")));
+    let bottom = "scrollY > document.documentElement.scrollHeight - 2 * innerHeight";
+    assert_eq!(bench.script(&view, bottom), JSValue::Boolean(true), "the end of a long text is out of sight");
+    assert_eq!(find("\"); window.x = 1; (\"", 0), ((0, 0), selected("")));
+    assert_eq!(bench.script(&view, "typeof window.x"), selected("undefined"));
+    println!("ok: search in page finds, counts and scrolls to text");
 
     let direct = format!("{outside}/direct");
     bench.complete.set(false);

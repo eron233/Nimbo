@@ -34,4 +34,5 @@ Só endereços deste computador abrem. O Servo 0.9 não oferece isolamento de pr
 - Uma página que cai em segundo plano só é percebida na interação seguinte.
 - Fora do Windows, encerrar o navegador à força deixa os processos das páginas abertos.
 - `take_screenshot` às vezes nunca responde; os testes leem os pixels desenhados.
-- Sem interface para downloads e para busca na página.
+- Sem downloads, gerenciador de senhas e extensões. Do Chrome e do Edge, só importa favoritos.
+- A busca na página roda dentro da própria página: um site malicioso pode ver o texto buscado e falsear a contagem. Não alcança quadros (`iframe`).

@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::address::SearchEngine;
+use crate::address::{Destination, SearchEngine};
 
 pub const MAX_HISTORY: usize = 5_000;
 
@@ -146,6 +146,36 @@ impl Profile {
         self.save("bookmarks.json", &self.bookmarks)
     }
 
+    /// Add the bookmarks of every Chrome or Edge profile found in `folders`, without their
+    /// subfolders. Only reads those browsers' files. Returns how many were new.
+    pub fn import_bookmarks(&mut self, folders: &[PathBuf]) -> io::Result<usize> {
+        let before = self.bookmarks.len();
+        for profile in folders.iter().filter_map(|f| fs::read_dir(f).ok()).flatten().flatten() {
+            let Ok(bytes) = fs::read(profile.path().join("Bookmarks")) else { continue };
+            let Ok(file) = serde_json::from_slice::<serde_json::Value>(&bytes) else { continue };
+            for root in file["roots"].as_object().into_iter().flat_map(|roots| roots.values()) {
+                self.add_imported(root);
+            }
+        }
+        let added = self.bookmarks.len() - before;
+        if added > 0 {
+            self.save("bookmarks.json", &self.bookmarks)?;
+        }
+        Ok(added)
+    }
+
+    fn add_imported(&mut self, item: &serde_json::Value) {
+        if let Some(address) = item["url"].as_str()
+            && matches!(Destination::parse(address), Some(Destination::Web(_)))
+            && !self.is_bookmarked(address)
+        {
+            self.bookmarks.push(Bookmark { title: item["name"].as_str().unwrap_or_default().to_owned(), address: address.to_owned() });
+        }
+        for child in item["children"].as_array().into_iter().flatten() {
+            self.add_imported(child);
+        }
+    }
+
     /// Append one line per visit instead of rewriting the file. Private mode records nothing.
     pub fn record_visit(&mut self, title: &str, address: &str) -> io::Result<()> {
         let Some(dir) = &self.dir else { return Ok(()) };
@@ -232,6 +262,12 @@ pub fn default_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share")))?;
     Some(base.join("nimbo"))
+}
+
+/// Where Chrome and Edge keep their profiles on Windows.
+pub fn other_browsers() -> Vec<PathBuf> {
+    let Some(base) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) else { return Vec::new() };
+    ["Google/Chrome/User Data", "Microsoft/Edge/User Data"].into_iter().map(|p| base.join(p)).collect()
 }
 
 /// A damaged file is set aside, never deleted, and defaults are used in its place.
@@ -361,6 +397,26 @@ mod tests {
         assert!(p.is_bookmarked("https://a.example/"));
         p.toggle_bookmark("a", "https://a.example/").unwrap();
         assert!(p.bookmarks.is_empty());
+    }
+
+    #[test]
+    fn chrome_bookmarks_are_added_once_and_scripts_are_left_out() {
+        let dir = Temp::new("import");
+        let chrome = dir.0.join("User Data");
+        fs::create_dir_all(chrome.join("Default")).unwrap();
+        fs::create_dir_all(chrome.join("Profile 1")).unwrap();
+        let file = r#"{"roots":{"bookmark_bar":{"type":"folder","children":[
+            {"type":"url","name":"Pão","url":"https://pao.example/"},
+            {"type":"folder","name":"Pasta","children":[{"type":"url","name":"B","url":"https://b.example/"}]},
+            {"type":"url","name":"x","url":"javascript:alert(1)"}]},"other":{"children":[]}},"version":1}"#;
+        fs::write(chrome.join("Default/Bookmarks"), file).unwrap();
+        fs::write(chrome.join("Profile 1/Bookmarks"), "{oops").unwrap();
+        let folders = [chrome, dir.0.join("missing")];
+        let mut p = Profile::open(&dir.0.join("nimbo")).unwrap();
+        assert_eq!(p.import_bookmarks(&folders).unwrap(), 2);
+        assert_eq!(p.import_bookmarks(&folders).unwrap(), 0);
+        let q = Profile::open(&dir.0.join("nimbo")).unwrap();
+        assert_eq!(q.bookmarks.iter().map(|b| b.title.as_str()).collect::<Vec<_>>(), ["Pão", "B"]);
     }
 
     #[test]

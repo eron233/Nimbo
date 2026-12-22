@@ -7,7 +7,7 @@ use euclid::{Point2D, Rect, Size2D};
 use nimbo::address::{Destination, Page};
 use nimbo::engine::{self, EngineOptions, Event, Host, ShieldRules};
 use nimbo::gate::{PUBLIC_WEB, Verdict};
-use nimbo::profile::Profile;
+use nimbo::profile::{self, Profile};
 use nimbo::shield::Shield;
 use nimbo::tabs::{TabId, Tabs};
 use servo::{
@@ -91,6 +91,8 @@ pub struct Browser {
     session_due: Option<Instant>,
     /// The latest `<select>` menu and when it was requested.
     select_opened: Option<(EmbedderControlId, Instant)>,
+    /// Title of the window, to change it only when needed.
+    title: String,
 }
 
 /// Whether the initial window fits a screen with space left for its frame and the taskbar.
@@ -104,7 +106,7 @@ impl Browser {
         let title = if profile.is_private() { "Nimbo (privado)" } else { "Nimbo" };
         // Hidden until the first frame; screen readers also need the adapter before it shows.
         let window = event_loop.create_window(
-            Window::default_attributes()
+            crate::system::with_icon(Window::default_attributes())
                 .with_title(title)
                 .with_visible(false)
                 .with_inner_size(winit::dpi::LogicalSize::new(WINDOW_SIZE.0, WINDOW_SIZE.1))
@@ -165,6 +167,7 @@ impl Browser {
             repaint_at: None,
             session_due: None,
             select_opened: None,
+            title: title.to_owned(),
         };
         // Lay out once so that the first page starts at its final size.
         browser.run_interface();
@@ -340,6 +343,26 @@ impl Browser {
                 }
             },
             Event::Permission(view, request) => self.state.permissions.push((view.id(), request)),
+            Event::Icon(view) => {
+                if let Some(id) = tab!(view).map(|t| t.id) {
+                    match view.favicon().and_then(|image| ui::tab_icon(&image)) {
+                        Some(image) => {
+                            let icon = self.egui.egui_ctx().load_texture("site", image, egui::TextureOptions::LINEAR);
+                            self.state.icons.insert(id, icon);
+                        },
+                        None => {
+                            self.state.icons.remove(&id);
+                        },
+                    }
+                }
+            },
+            Event::Found(view, current, total) => {
+                if is_active(&view)
+                    && let Some(find) = &mut self.state.find
+                {
+                    find.found = Some((current, total));
+                }
+            },
             Event::AdBlocked(view) => {
                 if let Some(tab) = tab!(view) {
                     tab.blocked += 1;
@@ -404,6 +427,7 @@ impl Browser {
         if self.shown != Some(id) {
             self.shown = Some(id);
             self.state.status = None;
+            self.state.find = None;
             self.state.show_address(self.tabs.active().map(|t| &t.destination));
             self.session_changed();
         }
@@ -446,6 +470,7 @@ impl Browser {
             self.forget_controls(&view);
         }
         self.tabs.close(id);
+        self.state.icons.remove(&id);
         self.session_changed();
     }
 
@@ -560,6 +585,20 @@ impl Browser {
                 self.servo.network_manager().clear_cache();
                 self.state.notice = Some("Cookies, cache e dados de sites foram apagados.".into());
             },
+            Action::ImportBookmarks => match self.profile.import_bookmarks(&profile::other_browsers()) {
+                Ok(0) => self.state.notice = Some("Nenhum favorito novo encontrado no Chrome ou no Edge.".into()),
+                Ok(added) => self.state.notice = Some(format!("{added} favoritos importados.")),
+                Err(error) => self.report(Err(error), "salvar os favoritos"),
+            },
+            Action::Find(step) => {
+                if let (Some(find), Some(view)) = (&self.state.find, self.view()) {
+                    self.host.find(&view, &find.text, step);
+                }
+            },
+            Action::CloseFind => {
+                self.state.find = None;
+                self.focus_page(self.view().is_some());
+            },
             Action::Answered => self.host.user_acted(),
         }
     }
@@ -586,6 +625,13 @@ impl Browser {
             Some(Destination::Web(url)) => Some(self.host.verdict(url)),
             _ => None,
         };
+        let label = self.tabs.active().map_or("", |t| t.label());
+        let program = if self.profile.is_private() { "Nimbo (privado)" } else { "Nimbo" };
+        let title = format!("{} – {program}", label.chars().take(120).collect::<String>());
+        if title != self.title {
+            self.window.set_title(&title);
+            self.title = title;
+        }
         let output = context.run_ui(raw, |ui| {
             let model = ui::Model { tabs: &self.tabs, profile: &mut self.profile, fullscreen: self.fullscreen, verdict };
             page_area = ui::draw(ui, &mut self.state, model, &mut actions);
@@ -817,6 +863,24 @@ impl Browser {
         }
     }
 
+    /// Returns whether there is a page to search.
+    fn open_find(&mut self) -> bool {
+        if self.view().is_none() {
+            return false;
+        }
+        self.focus_page(false);
+        self.state.find.get_or_insert_default().focus = true;
+        true
+    }
+
+    fn find_again(&mut self, back: bool) -> bool {
+        if self.state.find.is_none() {
+            return self.open_find();
+        }
+        self.perform(Action::Find(if back { -1 } else { 1 }));
+        true
+    }
+
     /// Chrome-compatible shortcuts. Returns whether the key was used.
     fn shortcut(&mut self, key: &KeyEvent) -> bool {
         let (ctrl, shift, alt) = (self.modifiers.control_key(), self.modifiers.shift_key(), self.modifiers.alt_key());
@@ -832,6 +896,8 @@ impl Browser {
                 },
                 ("r", _) => Action::Reload,
                 ("d", false) => Action::ToggleBookmark,
+                ("f", false) => return self.open_find(),
+                ("g", _) => return self.find_again(shift),
                 ("h", false) => Action::OpenTab(Destination::Page(Page::History)),
                 ("o", true) => Action::OpenTab(Destination::Page(Page::Bookmarks)),
                 ("l", false) => {
@@ -869,6 +935,8 @@ impl Browser {
             },
             Key::Named(NamedKey::ArrowLeft) if alt && !ctrl => Action::Back,
             Key::Named(NamedKey::ArrowRight) if alt && !ctrl => Action::Forward,
+            Key::Named(NamedKey::F3) => return self.find_again(shift),
+            Key::Named(NamedKey::Escape) if self.state.find.is_some() && !self.page_menu_open() => Action::CloseFind,
             Key::Named(NamedKey::F5) => Action::Reload,
             Key::Named(NamedKey::F6) => {
                 self.focus_page(false);
