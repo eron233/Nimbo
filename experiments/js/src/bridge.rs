@@ -52,6 +52,14 @@ fn set_text(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue
 }
 
 fn run(doc: &mut Document, script: &'static str) -> Result<(), LabError> {
+    run_with(doc, script, |_| Ok(()))
+}
+
+pub(crate) fn run_with(
+    doc: &mut Document,
+    script: &'static str,
+    register: impl FnOnce(&mut Context) -> Result<(), LabError>,
+) -> Result<(), LabError> {
     // Context owns a staging copy; only a successful evaluation commits it.
     let mut cx = crate::context();
     cx.insert_data(RefCell::new(State { document: doc.clone(), calls: 0 }));
@@ -59,6 +67,7 @@ fn run(doc: &mut Document, script: &'static str) -> Result<(), LabError> {
         .map_err(|_| LabError::Script)?;
     cx.register_global_builtin_callable(js_string!("nimboSetText"),2,NativeFunction::from_fn_ptr(set_text))
         .map_err(|_| LabError::Script)?;
+    register(&mut cx)?;
     cx.eval(Source::from_bytes(script)).map_err(|_| LabError::Script)?;
     let state = cx.get_data::<RefCell<State>>().ok_or(LabError::Document)?;
     *doc = state.try_borrow().map_err(|_| LabError::Document)?.document.clone();

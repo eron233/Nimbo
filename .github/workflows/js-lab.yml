@@ -33,6 +33,7 @@ jobs:
         run: |
           test -f Cargo.lock
           cargo +1.100.1 fetch --locked
+          cargo +1.100.1 fetch --locked --manifest-path ../../Cargo.toml
       - name: Record resolved lockfile and inventory
         run: |
           cargo +1.100.1 metadata --locked --offline --format-version 1 > "$RUNNER_TEMP/nimbo-js-metadata.json"
@@ -50,11 +51,11 @@ jobs:
           if ($LASTEXITCODE -eq 0) { throw 'Uncontained worker unexpectedly accepted the isolation-only fixture.' }
           $output = & ./target/debug/nimbo-sandbox-probe.exe --worker-positive
           $output | Write-Host
-          if ($LASTEXITCODE -ne 0 -or $output -notcontains 'Nimbo real AppContainer worker: trusted fixture passed') {
+          if ($LASTEXITCODE -ne 0 -or $output -notcontains 'Nimbo real AppContainer worker: trusted fixture passed' -or $output -notcontains 'Nimbo real AppContainer worker: JavaScript and WebAssembly fixture passed') {
             throw 'Real worker did not attest AppContainer and complete the trusted fixture.'
           }
 
-      - name: Verify the real renderer under AppContainer
+      - name: Verify the real renderer and fixture IPC under AppContainer
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -65,8 +66,21 @@ jobs:
           if ($LASTEXITCODE -eq 0) { throw 'Uncontained renderer accepted isolation-only fixture.' }
           $output = & ./target/debug/nimbo-sandbox-probe.exe --renderer-positive
           $output | Write-Host
-          if ($LASTEXITCODE -ne 0 -or $output -notcontains 'Nimbo real AppContainer renderer: trusted fixture passed' -or $output -notcontains 'Nimbo real AppContainer renderer: no Windows loopback exemption for exact profile') {
+          if ($LASTEXITCODE -ne 0 -or $output -notcontains 'Nimbo real AppContainer renderer: trusted fixture passed' -or $output -notcontains 'Nimbo real AppContainer renderer: Win32k lockdown confirmed' -or $output -notcontains 'Nimbo real AppContainer renderer: no Windows loopback exemption for exact profile' -or $output -notcontains 'Nimbo real AppContainer renderer: fixture IPC pixels passed' -or $output -notcontains 'Nimbo real AppContainer renderer: fixture pathname read/write denial passed' -or $output -notcontains 'Nimbo real AppContainer renderer: fixed-size scrolled viewport passed') {
             throw 'Renderer AppContainer fixture evidence missing.'
+          }
+
+      - name: Verify transport through AppContainer to Win32
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo +1.100.1 build --locked --offline --manifest-path ../../Cargo.toml --bins
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to build the native fixture pipeline.' }
+          Copy-Item -LiteralPath ./target/debug/nimbo-sandbox-probe.exe -Destination ../../target/debug/nimbo-sandbox-probe.exe
+          $output = & ../../target/debug/nimbo-desktop.exe --smoke --isolated-transport-fixture-smoke
+          $output | Write-Host
+          if ($LASTEXITCODE -ne 0 -or $output -notcontains 'Nimbo AppContainer renderer to Win32 DIB: passed' -or $output -notcontains 'Nimbo superseded Win32 fixture discarded its result: passed' -or $output -notcontains 'Nimbo Win32 wheel and keyboard fixture scroll: passed' -or $output -notcontains 'Nimbo Win32 viewport local link and history: passed' -or $output -notcontains 'Nimbo Win32 keyboard link focus and activation: passed') {
+            throw 'Native isolated transport fixture did not produce GDI evidence.'
           }
 
       - name: Check fixed HTTPS origin from Windows CI only
@@ -106,6 +120,54 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted runner required for temporary audit settings.' }
+          function Get-ProcessIdPredicate([uint32]$processId) {
+            $hex = ('0x{0:x}' -f $processId)
+            $hexPadded = ('0x{0:x8}' -f $processId)
+            "(Data[@Name='ProcessID']='$processId' or Data[@Name='ProcessID']='$hex' or Data[@Name='ProcessID']='$hexPadded')"
+          }
+          function Confirm-RendererLoopback([string]$family, [string]$address) {
+            $started = [DateTime]::UtcNow
+            $probe = @(& ./target/debug/nimbo-sandbox-probe.exe "--renderer-network-$family")
+            $status = $LASTEXITCODE
+            $ended = [DateTime]::UtcNow
+            $probe | Write-Host
+            if ($status -eq 0) { return }
+            $pattern = '^Nimbo WFP correlation pid=([0-9]{1,10}) listener=([0-9]{1,10}) port=([0-9]{1,5})$'
+            $markers = @($probe | Where-Object { $_ -cmatch $pattern })
+            if ($markers.Count -ne 1 -or $markers[0] -cnotmatch $pattern) { throw 'No eligible TCP timeout correlation.' }
+            $childProcessId = [uint32]$Matches[1]
+            $listenerProcessId = [uint32]$Matches[2]
+            $localPort = [uint16]$Matches[3]
+            if ($childProcessId -eq 0 -or $listenerProcessId -eq 0 -or $childProcessId -eq $listenerProcessId -or $localPort -eq 0) {
+              throw 'Invalid firewall correlation.'
+            }
+            $child = Get-ProcessIdPredicate $childProcessId
+            $listener = Get-ProcessIdPredicate $listenerProcessId
+            $outbound = "($child and Data[@Name='Direction']='%%14593')"
+            # Loopback can be blocked at receive/accept, where WFP attributes
+            # the decision to the listener's process. Require the filter origin
+            # for this case so unrelated inbound blocks do not count.
+            $inbound = "($listener and Data[@Name='Direction']='%%14592' and Data[@Name='FilterOrigin']='AppContainer Loopback')"
+            $xpath = "*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=5157 and TimeCreated[timediff(@SystemTime) <= 30000]] and EventData[($outbound or $inbound) and Data[@Name='SourceAddress']='$address' and Data[@Name='DestAddress']='$address' and Data[@Name='DestPort']='$localPort' and Data[@Name='Protocol']='6']]"
+            foreach ($attempt in 1..8) {
+              try {
+                $events = Get-WinEvent -LogName Security -FilterXPath $xpath -ErrorAction Stop
+                foreach ($event in $events) {
+                  $timestamp = $event.TimeCreated.ToUniversalTime()
+                  if ($timestamp -ge $started -and $timestamp -le $ended) {
+                    Write-Host "Nimbo renderer ${family} loopback denial corroborated by WFP record $($event.RecordId)."
+                    return
+                  }
+                }
+              } catch {
+                if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') {
+                  throw
+                }
+              }
+              Start-Sleep -Milliseconds 500
+            }
+            throw 'No matching Windows Filtering Platform event 5157; timeout remains inconclusive.'
+          }
           $backup = Join-Path $env:RUNNER_TEMP ("nimbo-audit-" + [guid]::NewGuid().ToString() + ".csv")
           & auditpol.exe /backup "/file:$backup"
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $backup)) { throw 'Cannot back up runner audit policy.' }
@@ -114,35 +176,14 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Cannot enable temporary WFP failure auditing.' }
             & auditpol.exe /get '/subcategory:{0CCE9226-69AE-11D9-BED3-505054503030}'
             if ($LASTEXITCODE -ne 0) { throw 'Cannot read runner WFP audit settings.' }
-            $started = [DateTime]::UtcNow
-            $probe = @(& ./target/debug/nimbo-sandbox-probe.exe)
-            $status = $LASTEXITCODE
-            $probe | Write-Host
-            if ($status -eq 0) { return }
-            $pattern = '^Nimbo WFP correlation pid=([0-9]{1,10}) port=([0-9]{1,5})$'
-            $markers = @($probe | Where-Object { $_ -cmatch $pattern })
-            if ($markers.Count -ne 1 -or $markers[0] -cnotmatch $pattern) { throw 'No eligible TCP timeout correlation.' }
-            $childProcessId = [uint32]$Matches[1]
-            $localPort = [uint16]$Matches[2]
-            if ($childProcessId -eq 0 -or $localPort -eq 0) { throw 'Invalid firewall correlation.' }
-            $hex = ('0x{0:x}' -f $childProcessId)
-            $hexPadded = ('0x{0:x8}' -f $childProcessId)
-            $xpath = "*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=5157 and TimeCreated[timediff(@SystemTime) <= 30000]]] and *[EventData[(Data[@Name='ProcessID']='$childProcessId' or Data[@Name='ProcessID']='$hex' or Data[@Name='ProcessID']='$hexPadded') and Data[@Name='DestAddress']='127.0.0.1' and Data[@Name='DestPort']='$localPort' and Data[@Name='Protocol']='6']]"
-            foreach ($attempt in 1..8) {
+            $failures = foreach ($endpoint in @(@{ Family = 'v4'; Address = '127.0.0.1' }, @{ Family = 'v6'; Address = '::1' })) {
               try {
-                $event = Get-WinEvent -LogName Security -FilterXPath $xpath -MaxEvents 1 -ErrorAction Stop
-                if ($null -ne $event -and $event.TimeCreated.ToUniversalTime() -ge $started) {
-                  Write-Host 'Nimbo AppContainer loopback denial corroborated by Windows Filtering Platform event 5157.'
-                  return
-                }
+                Confirm-RendererLoopback $endpoint.Family $endpoint.Address
               } catch {
-                if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') {
-                  throw 'Matching Windows firewall audit evidence could not be read; fail closed.'
-                }
+                "$($endpoint.Family) $($_.Exception.Message)"
               }
-              Start-Sleep -Milliseconds 500
             }
-            throw 'No matching Windows Filtering Platform event 5157; timeout remains inconclusive.'
+            if ($failures) { throw ($failures -join ' ') }
           } finally {
             & auditpol.exe /restore "/file:$backup"
             if ($LASTEXITCODE -ne 0) { throw 'Runner audit policy restoration failed.' }

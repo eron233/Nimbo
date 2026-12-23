@@ -19,6 +19,8 @@ fn isolated_fixture(expected_sid: &str) -> Result<(), ()> {
     let mut lab = DomLab::new().map_err(|_| ())?;
     lab.dispatch(Action::Increment).map_err(|_| ())?;
     if lab.document().simple_text("status").map_err(|_| ())? != "1" { return Err(()); }
+    let wasm = nimbo_js_lab::wasm::fixture_document().map_err(|_| ())?;
+    if wasm.simple_text("status").map_err(|_| ())? != "42" { return Err(()); }
     Ok(())
 }
 
