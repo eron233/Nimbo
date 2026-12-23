@@ -1,13 +1,33 @@
-//! Restricted markup parser for embedded laboratory fixtures, NOT an HTML5 parser.
-//! Never use for arbitrary web pages, sanitization, or security decisions.
-use crate::Page;
+//! Laboratory DOM, with a restricted fixture parser and an inert HTML5 projection.
+use crate::{style::NodeStyles, Page};
+
+mod html5;
+mod images;
+pub(crate) use images::EmbeddedImage;
+pub use html5::{parse_static_html5, parse_styled_html5, StyledHtmlError};
+
+// Omitted end tags and an unquoted attribute exercise the HTML5 tree builder.
+pub const TRANSPORT_FIXTURE: &str = concat!(
+    "<!doctype html>",
+    "<style>p{color:#0000ff;background-color:#000000}main > p.note[data-lab]{color:rgb(255 0 0)!important}em.accent{color:lime}</style>",
+    "<style>/* screen */ p,#unused{color:#00ff00!important;unknown:value;background-color:#00ffff;padding:0}</style>",
+    "<main><p id=status class=note data-lab style='padding:2px'>",
+    "<img alt='' src='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAYAAACzzX7wAAAAF0lEQVR4nGP4z/D/PzJmYGBoQMG0VwAAj4030QDEPosAAAAASUVORK5CYII='>",
+    "Nimbo <em class=accent>transmissão</em> local",
+    "<section style='display:flex;gap:4px'>",
+    "<div style='width:12px;min-height:5px;background-color:#ed8000'></div>",
+    "<div style='width:12px;min-height:5px;background-color:#7733dd'></div></section>",
+    "<div style='margin:2px auto;max-width:40px;min-height:3px;background-color:#6655aa'></div>",
+    "<div style='min-height:80px'></div>",
+    "<a href='nimbo://about' style='display:block;min-height:12px;background-color:#117744;color:#ffffff'>Sobre</a>",
+);
 
 pub const MAX_SOURCE: usize = 64 * 1024;
 pub const MAX_NODES: usize = 4096;
 pub const MAX_DEPTH: usize = 64;
 pub const MAX_ATTRIBUTES: usize = 16;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct NodeId(usize);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,9 +44,19 @@ pub struct Node {
     pub children: Vec<NodeId>,
 }
 
+impl Node {
+    pub(crate) fn link_target(&self) -> Option<&str> {
+        let Kind::Element { tag, attributes } = &self.kind else { return None };
+        if tag != "a" { return None; }
+        attributes.iter().find_map(|(name, value)| (name == "href").then_some(value.as_str()))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Document {
     nodes: Vec<Node>,
+    node_styles: Vec<(NodeId, NodeStyles)>,
+    images: Vec<(NodeId, EmbeddedImage)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,11 +79,19 @@ pub enum MutationError { Missing, Ambiguous, NotSimpleText, Limit }
 
 impl Document {
     fn new() -> Self {
-        Self { nodes: vec![Node { kind: Kind::Document, parent: None, children: Vec::new() }] }
+        Self { nodes: vec![Node { kind: Kind::Document, parent: None, children: Vec::new() }], node_styles: Vec::new(), images: Vec::new() }
     }
 
     pub fn root(&self) -> NodeId { NodeId(0) }
     pub fn node(&self, id: NodeId) -> Option<&Node> { self.nodes.get(id.0) }
+    pub(crate) fn node_style(&self, id: NodeId) -> Option<&NodeStyles> {
+        let index = self.node_styles.binary_search_by_key(&id, |entry| entry.0).ok()?;
+        Some(&self.node_styles[index].1)
+    }
+    pub(crate) fn image(&self, id: NodeId) -> Option<&EmbeddedImage> {
+        let index = self.images.binary_search_by_key(&id, |entry| entry.0).ok()?;
+        Some(&self.images[index].1)
+    }
     pub fn len(&self) -> usize { self.nodes.len() }
     pub fn is_empty(&self) -> bool { self.nodes.len() == 1 }
 

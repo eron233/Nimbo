@@ -1,6 +1,9 @@
 //! Platform-independent command model for the offline desktop prototype.
 use crate::{CoreError, Page, Session};
 
+mod snapshot;
+pub use snapshot::{SnapshotError, MAX_SNAPSHOT_BYTES};
+
 #[derive(Debug, Clone, Copy)]
 pub enum LocalDestination {
     NewTab,
@@ -140,6 +143,15 @@ impl DesktopModel {
             Command::NewTab | Command::ReopenTab | Command::Select(_) => unreachable!(),
         }
         Ok(())
+    }
+
+    pub fn active_group(&self) -> Option<&str> {
+        self.session.active().and_then(|id| self.session.tab(id).ok()).and_then(crate::Tab::group)
+    }
+
+    pub fn set_active_group(&mut self, name: Option<&str>) -> Result<(), CoreError> {
+        let id = self.session.active().ok_or(CoreError::UnknownTab)?;
+        self.session.assign_group(id, name)
     }
 
     pub fn can_reopen_tab(&self) -> bool {

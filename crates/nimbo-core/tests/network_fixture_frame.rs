@@ -1,9 +1,9 @@
 //! Offline integration test. Does not grant a renderer network access.
-use nimbo_core::{dom, raster, style::Sheet};
+use nimbo_core::{dom, raster};
 use std::process::{Command, Stdio};
 
 const LIMIT: usize = 4096;
-const FIXTURE: &str = "<div><p id='status'>Nimbo transport fixture</p></div>";
+const FIXTURE: &str = dom::TRANSPORT_FIXTURE;
 
 // This test-only protocol accepts exactly one known synthetic fixture.
 // It is not an IPC authorization boundary or a public response parser.
@@ -32,10 +32,10 @@ fn separate_transport_process_to_dom_and_pixels() {
     assert!(output.status.success());
     assert!(output.stderr.is_empty());
     let html = fixture_body(&output.stdout).unwrap();
-    let document = dom::parse(html).unwrap();
-    assert_eq!(document.simple_text("status").unwrap(), "Nimbo transport fixture");
-    let css = Sheet::parse("p{color:#ff0000}").unwrap();
-    let pixels = raster::document_scene(&document, &css, 256, 64).unwrap();
+    let document = dom::parse_styled_html5(html).unwrap();
+    assert_eq!(document.display_text(), "Nimbo transmissão local\r\nSobre");
+    let pixels = raster::document_scene(&document, &nimbo_core::style::Sheet::default(), 256, 64).unwrap();
+    assert_eq!(pixels.pixels()[0], 0x00ffff);
     assert!(pixels.pixels().contains(&0xff0000));
 }
 
@@ -59,4 +59,35 @@ fn rejects_truncated_oversized_and_unexpected_payloads() {
     assert!(fixture_body(&frame(&vec![b'x'; LIMIT+1])).is_err());
     assert!(fixture_body(&frame(b"<p>different</p>")).is_err());
     assert!(fixture_body(&frame(&[0xff])).is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn https_response_ipc_preserves_the_complete_local_body() {
+    let output = Command::new(env!("CARGO_BIN_EXE_nimbo-network-probe"))
+        .arg("--probe-response-smoke")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run synthetic response IPC test");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(output.stderr.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "Nimbo HTTPS response IPC preserved the local HTML fixture: passed"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn https_watchdog_terminates_a_stalled_local_child() {
+    let output = Command::new(env!("CARGO_BIN_EXE_nimbo-network-probe"))
+        .arg("--probe-watchdog-smoke")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run synthetic deadline test");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "Nimbo HTTPS watchdog terminated the local fixture: passed"
+    );
 }

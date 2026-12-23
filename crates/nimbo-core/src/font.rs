@@ -1,5 +1,7 @@
 //! Original minimal 5x7 laboratory bitmap alphabet; not a general font engine.
 //! Latin lowercase maps to uppercase; unsupported characters use a visible fallback.
+pub(crate) mod outline;
+
 pub const GLYPH_WIDTH: u32 = 5;
 pub const GLYPH_HEIGHT: u32 = 7;
 pub const ADVANCE: u32 = 6;

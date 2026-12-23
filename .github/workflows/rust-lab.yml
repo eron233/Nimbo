@@ -26,7 +26,9 @@ jobs:
           persist-credentials: false
       - name: Install pinned Rust toolchain
         run: rustup toolchain install 1.85.1 --profile minimal
-      - name: Test without external crates
+      - name: Fetch locked Rust dependencies
+        run: cargo +1.85.1 fetch --locked
+      - name: Test with locked dependencies offline
         run: cargo +1.85.1 test --workspace --locked --offline
       - name: Run laboratory demo
         run: cargo +1.85.1 run --locked --offline --bin nimbo-lab

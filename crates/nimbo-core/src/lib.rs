@@ -13,6 +13,7 @@ use std::fmt;
 
 pub const MAX_TABS: usize = 256;
 pub const MAX_HISTORY: usize = 128;
+pub const MAX_GROUP_BYTES: usize = 48;
 pub const MAX_REDIRECTS: u8 = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -96,6 +97,7 @@ impl Activity {
 pub enum CoreError {
     UnknownTab,
     InvalidFixture,
+    InvalidGroupName,
     TabLimit,
     IdExhausted,
     StaleNavigation,
@@ -108,6 +110,15 @@ impl fmt::Display for CoreError {
     }
 }
 
+fn validate_group_name(name: &str) -> Result<&str, CoreError> {
+    let name = name.trim();
+    if name.is_empty() || name.len() > MAX_GROUP_BYTES || name.chars().any(char::is_control) {
+        return Err(CoreError::InvalidGroupName);
+    }
+    Ok(name)
+}
+
+
 impl std::error::Error for CoreError {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +127,7 @@ pub struct Tab {
     history: Vec<Page>,
     cursor: usize,
     pinned: bool,
+    group: Option<String>,
     activity: Activity,
     pending: Option<PendingNavigation>,
 }
@@ -127,6 +139,7 @@ impl Tab {
             history: vec![page],
             cursor: 0,
             pinned: false,
+            group: None,
             activity: Activity::default(),
             pending: None,
         }
@@ -147,6 +160,8 @@ impl Tab {
     pub fn pinned(&self) -> bool {
         self.pinned
     }
+
+    pub fn group(&self) -> Option<&str> { self.group.as_deref() }
 
     pub fn activity(&self) -> Activity {
         self.activity
@@ -182,6 +197,7 @@ impl Tab {
 
 #[derive(Debug)]
 struct ClosedTab {
+    group: Option<String>,
     history: Vec<Page>,
     cursor: usize,
 }
@@ -248,12 +264,31 @@ impl Session {
         Ok(())
     }
 
+    /// Move a tab to the end of its destination group while preserving its identity.
+    pub fn assign_group(&mut self, id: TabId, name: Option<&str>) -> Result<(), CoreError> {
+        let name = name.map(validate_group_name).transpose()?;
+        let index = self.tabs.iter().position(|tab| tab.id == id).ok_or(CoreError::UnknownTab)?;
+        if self.tabs[index].group() == name { return Ok(()); }
+
+        let mut tab = self.tabs.remove(index);
+        let insert_at = name.and_then(|name| self.group_end(name))
+            .or_else(|| tab.group().and_then(|name| self.group_end(name)))
+            .unwrap_or(index);
+        tab.group = name.map(str::to_owned);
+        self.tabs.insert(insert_at, tab);
+        Ok(())
+    }
+
+    fn group_end(&self, name: &str) -> Option<usize> {
+        self.tabs.iter().rposition(|tab| tab.group() == Some(name)).map(|index| index + 1)
+    }
+
     /// Closing the active tab selects its right neighbor or the last remaining tab.
     /// Returns an error without modifying the session if the id is unknown.
     pub fn close(&mut self, id: TabId) -> Result<(), CoreError> {
         let index = self.tabs.iter().position(|tab| tab.id == id).ok_or(CoreError::UnknownTab)?;
         let closed = self.tabs.remove(index);
-        self.last_closed = Some(ClosedTab { history: closed.history, cursor: closed.cursor });
+        self.last_closed = Some(ClosedTab { group: closed.group, history: closed.history, cursor: closed.cursor });
         if self.active == Some(id) {
             self.active = self.tabs.get(index).or_else(|| self.tabs.last()).map(Tab::id);
         }
@@ -275,11 +310,14 @@ impl Session {
         let id = TabId(self.next_id);
         self.next_id = self.next_id.checked_add(1).ok_or(CoreError::IdExhausted)?;
         let closed = self.last_closed.take().expect("closed history checked above");
-        self.tabs.push(Tab {
+        let insert_at = closed.group.as_deref().and_then(|name| self.group_end(name))
+            .unwrap_or(self.tabs.len());
+        self.tabs.insert(insert_at, Tab {
             id,
             history: closed.history,
             cursor: closed.cursor,
             pinned: false,
+            group: closed.group,
             activity: Activity::default(),
             pending: None,
         });
@@ -746,5 +784,34 @@ mod reopen_tests {
         assert_eq!(s.active(), active);
         assert_eq!(s.tabs().len(), MAX_TABS);
         assert_eq!(s.last_closed.as_ref().unwrap().history, [Page::Fixture("documents".into())]);
+    }
+}
+
+#[cfg(test)]
+mod group_tests {
+    use super::*;
+
+    #[test]
+    fn moving_ungrouping_and_reopening_keep_groups_contiguous() {
+        let mut session = Session::new();
+        let first = session.open(Page::NewTab).unwrap();
+        let neighbor = session.open(Page::NewTab).unwrap();
+        let middle = session.open(Page::NewTab).unwrap();
+        let last = session.open(Page::NewTab).unwrap();
+        session.assign_group(first, Some("Research")).unwrap();
+        session.assign_group(middle, Some("Research")).unwrap();
+        session.assign_group(last, Some("Research")).unwrap();
+        let ids = |session: &Session| session.tabs().iter().map(Tab::id).collect::<Vec<_>>();
+        assert_eq!(ids(&session), [first, middle, last, neighbor]);
+        session.activate(middle).unwrap();
+        session.assign_group(middle, None).unwrap();
+        assert_eq!(ids(&session), [first, last, middle, neighbor]);
+        assert_eq!(session.active(), Some(middle));
+        session.close(first).unwrap();
+        let reopened = session.reopen_last_closed().unwrap().unwrap();
+        assert_eq!(session.tab(reopened).unwrap().group(), Some("Research"));
+        assert_eq!(ids(&session), [last, reopened, middle, neighbor]);
+        assert_eq!(session.assign_group(middle, Some("bad\0group")), Err(CoreError::InvalidGroupName));
+        assert_eq!(ids(&session), [last, reopened, middle, neighbor]);
     }
 }
