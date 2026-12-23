@@ -1,0 +1,21 @@
+[package]
+name = "nimbo-isolation"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+description = "Starts Nimbo page processes without access to the user's files, network or programs"
+
+# Built and proven apart from the browser: this takes seconds, the engine takes an hour.
+[workspace]
+
+[[test]]
+name = "attacks"
+harness = false
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Security_Isolation",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }

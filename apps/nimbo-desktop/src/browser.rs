@@ -1,0 +1,1011 @@
+//! The window: owns the tabs, the engine and the interface, and connects them.
+use std::error::Error;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use euclid::{Point2D, Rect, Size2D};
+use nimbo::address::{Destination, Page};
+use nimbo::engine::{self, EngineOptions, Event, Host, ShieldRules};
+use nimbo::gate::{PUBLIC_WEB, Verdict};
+use nimbo::profile::{self, Profile};
+use nimbo::shield::Shield;
+use nimbo::tabs::{TabId, Tabs};
+use servo::{
+    CompositionEvent, CompositionState, DevicePoint, EmbedderControl, EmbedderControlId, EventLoopWaker, ImeEvent, InputEvent, LoadStatus, MouseButtonAction,
+    MouseButton, MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent, OffscreenRenderingContext, RenderingContext, Servo, StorageType, WebView,
+    WheelDelta, WheelEvent, WheelMode, WindowRenderingContext,
+};
+use winit::dpi::PhysicalSize;
+use winit::event::{ElementState, Ime, KeyEvent, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+use winit::window::{Fullscreen, Window};
+
+use crate::input;
+use crate::ui::{self, Action};
+
+/// Initial size of the page and interface, in logical pixels.
+const WINDOW_SIZE: (f64, f64) = (1180.0, 760.0);
+/// Delay before writing the session after a change, to group bursts of changes.
+const SESSION_DELAY: Duration = Duration::from_secs(3);
+const LINE: f64 = 76.0;
+/// Longer than the engine takes to move focus, shorter than a second deliberate click.
+const SELECT_RETRY: Duration = Duration::from_millis(150);
+
+#[derive(Debug)]
+pub enum Wake {
+    Engine,
+    Accessibility,
+    AccessibilityAction(egui::accesskit::ActionRequest),
+}
+
+impl From<egui_winit::accesskit_winit::Event> for Wake {
+    fn from(event: egui_winit::accesskit_winit::Event) -> Self {
+        match event.window_event {
+            egui_winit::accesskit_winit::WindowEvent::ActionRequested(request) => Self::AccessibilityAction(request),
+            _ => Self::Accessibility,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Waker(EventLoopProxy<Wake>);
+
+impl EventLoopWaker for Waker {
+    fn clone_box(&self) -> Box<dyn EventLoopWaker> {
+        Box::new(self.clone())
+    }
+    fn wake(&self) {
+        // Fails only while the application is closing.
+        let _ = self.0.send_event(Wake::Engine);
+    }
+}
+
+pub struct Browser {
+    // Fields drop in order: views and engine go before the graphics context and the window.
+    tabs: Tabs<WebView>,
+    state: ui::State,
+    host: Rc<Host>,
+    servo: Servo,
+    painter: egui_glow::Painter,
+    egui: egui_winit::State,
+    page_context: Rc<OffscreenRenderingContext>,
+    window_context: Rc<WindowRenderingContext>,
+    window: Window,
+
+    profile: Profile,
+    primitives: Vec<egui::ClippedPrimitive>,
+    textures: egui::TexturesDelta,
+    /// Page area in physical pixels, from the top left of the window.
+    content: Rect<i32, euclid::UnknownUnit>,
+    shown: Option<TabId>,
+    page_focused: bool,
+    page_cursor: servo::Cursor,
+    pointer: Point2D<f64, euclid::UnknownUnit>,
+    pointer_in_page: bool,
+    modifiers: ModifiersState,
+    fullscreen: bool,
+    interface_dirty: bool,
+    repaint_at: Option<Instant>,
+    session_due: Option<Instant>,
+    /// The latest `<select>` menu and when it was requested.
+    select_opened: Option<(EmbedderControlId, Instant)>,
+    /// Title of the window, to change it only when needed.
+    title: String,
+}
+
+/// Whether the initial window fits a screen with space left for its frame and the taskbar.
+/// Otherwise its buttons could end up outside the screen.
+fn has_room(screen: winit::dpi::LogicalSize<f64>) -> bool {
+    screen.width >= WINDOW_SIZE.0 + 80.0 && screen.height >= WINDOW_SIZE.1 + 120.0
+}
+
+impl Browser {
+    pub fn new(event_loop: &ActiveEventLoop, proxy: &EventLoopProxy<Wake>, profile: Profile, open: Vec<Destination>) -> Result<Self, Box<dyn Error>> {
+        let title = if profile.is_private() { "Nimbo (privado)" } else { "Nimbo" };
+        // Hidden until the first frame; screen readers also need the adapter before it shows.
+        let window = event_loop.create_window(
+            crate::system::with_icon(Window::default_attributes())
+                .with_title(title)
+                .with_visible(false)
+                .with_inner_size(winit::dpi::LogicalSize::new(WINDOW_SIZE.0, WINDOW_SIZE.1))
+                .with_min_inner_size(winit::dpi::LogicalSize::new(420.0, 320.0)),
+        )?;
+        let window_context = WindowRenderingContext::new(event_loop.display_handle()?, window.window_handle()?, window.inner_size())
+            .map_err(|e| format!("não foi possível iniciar o vídeo (OpenGL): {e:?}"))?;
+        let window_context = Rc::new(window_context);
+        window_context.make_current().map_err(|e| format!("{e:?}"))?;
+        let page_context = Rc::new(window_context.offscreen_context(at_least_one(window.inner_size())));
+
+        let context = egui::Context::default();
+        ui::apply_theme(&context, profile.settings.theme, profile.settings.accent);
+        let mut egui = egui_winit::State::new(context, egui::ViewportId::ROOT, &window, Some(window.scale_factor() as f32), window.theme(), None);
+        egui.init_accesskit(event_loop, &window, proxy.clone());
+        let painter = egui_glow::Painter::new(window_context.glow_gl_api(), "", None, false)?;
+        egui.set_max_texture_side(painter.max_texture_side());
+
+        let rules = ShieldRules { enabled: profile.settings.block_ads, exceptions: profile.settings.shield_exceptions.clone() };
+        let host = Host::new(page_context.clone(), Shield::new(profile.filter_lists()), rules, PUBLIC_WEB);
+        host.set_scale(window.scale_factor() as f32);
+        let options = EngineOptions { data: profile.dir().map(|d| d.join("engine")), multiprocess: true };
+        let servo = engine::start(options, Box::new(Waker(proxy.clone())), &host);
+
+        let mut tabs = Tabs::default();
+        if profile.settings.restore_session && !profile.is_private() {
+            tabs.restore(&profile.session);
+        }
+        for destination in open {
+            tabs.open(destination, true);
+        }
+        if tabs.is_empty() {
+            tabs.open(Destination::Page(Page::NewTab), true);
+        }
+        let notice = (!profile.warnings.is_empty()).then(|| profile.warnings.join(" "));
+        let mut browser = Self {
+            tabs,
+            state: ui::State { notice, ..Default::default() },
+            host,
+            servo,
+            painter,
+            egui,
+            page_context,
+            window_context,
+            window,
+            profile,
+            primitives: Vec::new(),
+            textures: egui::TexturesDelta::default(),
+            content: Rect::zero(),
+            shown: None,
+            page_focused: false,
+            page_cursor: servo::Cursor::Default,
+            pointer: Point2D::zero(),
+            pointer_in_page: false,
+            modifiers: ModifiersState::empty(),
+            fullscreen: false,
+            interface_dirty: true,
+            repaint_at: None,
+            session_due: None,
+            select_opened: None,
+            title: title.to_owned(),
+        };
+        // Lay out once so that the first page starts at its final size.
+        browser.run_interface();
+        browser.sync();
+        browser.window.set_visible(true);
+        if browser.window.current_monitor().is_some_and(|m| !has_room(m.size().to_logical(m.scale_factor()))) {
+            browser.window.set_maximized(true);
+        }
+        browser.window.request_redraw();
+        Ok(browser)
+    }
+
+    fn refresh(&mut self) {
+        self.interface_dirty = true;
+        self.window.request_redraw();
+    }
+
+    fn view(&self) -> Option<WebView> {
+        self.tabs.active()?.view.clone()
+    }
+
+    pub fn on_wake(&mut self, event_loop: &ActiveEventLoop, wake: Wake) {
+        match wake {
+            Wake::Engine => self.pump(event_loop),
+            Wake::Accessibility => self.refresh(),
+            Wake::AccessibilityAction(request) => {
+                self.egui.on_accesskit_action_request(request);
+                self.refresh();
+            },
+        }
+    }
+
+    /// Let the engine work and apply what it reports.
+    fn pump(&mut self, event_loop: &ActiveEventLoop) {
+        self.servo.spin_event_loop();
+        for event in self.host.take_events() {
+            self.apply(event);
+        }
+        self.sync();
+        if self.tabs.is_empty() {
+            self.exit(event_loop);
+        }
+    }
+
+    fn apply(&mut self, event: Event) {
+        let active = self.view().map(|v| v.id());
+        let is_active = |view: &WebView| Some(view.id()) == active;
+        // Frames and cursor moves are frequent and do not change the interface.
+        match &event {
+            Event::Frame(view) => {
+                if is_active(view) {
+                    self.window.request_redraw();
+                }
+                return;
+            },
+            Event::Cursor(view, cursor) => {
+                if is_active(view) {
+                    self.page_cursor = *cursor;
+                    self.show_cursor();
+                }
+                return;
+            },
+            _ => {},
+        }
+        macro_rules! tab {
+            ($view:expr) => {{
+                let id = $view.id();
+                self.tabs.find_mut(|v| v.id() == id)
+            }};
+        }
+        match event {
+            Event::Url(view, url) => {
+                if let Some(tab) = tab!(view) {
+                    tab.destination = Destination::Web(url);
+                    tab.edited = false;
+                }
+                if is_active(&view) && !self.state.address_edited {
+                    self.state.show_address(self.tabs.active().map(|t| &t.destination));
+                }
+                self.session_changed();
+            },
+            Event::Title(view, title) => {
+                if let Some(tab) = tab!(view) {
+                    tab.title = title;
+                }
+                self.session_changed();
+            },
+            Event::Navigating(view) => {
+                if let Some(tab) = tab!(view) {
+                    tab.loading = true;
+                    tab.navigating = true;
+                }
+            },
+            Event::Load(view, status) => {
+                let mut visit = None;
+                if let Some(tab) = tab!(view) {
+                    tab.loading = !matches!(status, LoadStatus::Complete | LoadStatus::Stopped);
+                    tab.navigating &= status == LoadStatus::Started;
+                    match status {
+                        LoadStatus::Started => {
+                            tab.blocked = 0;
+                            tab.playing = false;
+                        },
+                        LoadStatus::Complete => visit = Some((tab.title.clone(), tab.destination.clone())),
+                        _ => {},
+                    }
+                }
+                if let Some((title, Destination::Web(url))) = visit
+                    && matches!(url.scheme(), "http" | "https" | "file")
+                {
+                    let saved = self.profile.record_visit(&title, url.as_str());
+                    self.report(saved, "guardar o histórico");
+                }
+            },
+            Event::Status(view, status) => {
+                if is_active(&view) {
+                    self.state.status = status;
+                }
+            },
+            Event::Playing(view, playing) => {
+                if let Some(tab) = tab!(view) {
+                    tab.playing = playing;
+                }
+            },
+            Event::Fullscreen(view, on) => {
+                if is_active(&view) {
+                    self.set_fullscreen(on);
+                }
+            },
+            Event::Opened(view) => {
+                let blank = url::Url::parse("about:blank").expect("constant address");
+                let id = self.tabs.open(Destination::Web(blank), true);
+                if let Some(tab) = self.tabs.get_mut(id) {
+                    tab.view = Some(view);
+                    tab.loading = true;
+                }
+            },
+            Event::Closed(view) => {
+                if let Some(id) = tab!(view).map(|t| t.id) {
+                    self.close(id);
+                }
+            },
+            Event::Crashed(view) => {
+                if let Some(tab) = tab!(view) {
+                    tab.view = None;
+                    tab.loading = false;
+                    tab.navigating = false;
+                    tab.playing = false;
+                    tab.crashed = true;
+                }
+                self.forget_controls(&view);
+            },
+            Event::Control(view, control) => {
+                if matches!(control, EmbedderControl::InputMethod(_)) {
+                    self.window.set_ime_allowed(true);
+                }
+                if matches!(control, EmbedderControl::SelectElement(_)) {
+                    self.select_opened = Some((control.id(), Instant::now()));
+                }
+                self.state.controls.push((view.id(), control));
+            },
+            Event::HideControl(id) => {
+                self.state.controls.retain(|(_, c)| c.id() != id);
+                // Servo 0.9 withdraws a menu when its element gains focus, so the first click on
+                // a `<select>` would do nothing. Press again now that it has focus.
+                if self.select_opened.take_if(|(select, _)| *select == id).is_some_and(|(_, at)| at.elapsed() < SELECT_RETRY)
+                    && self.pointer_in_page
+                    && let Some(view) = self.view()
+                {
+                    for action in [MouseButtonAction::Down, MouseButtonAction::Up] {
+                        view.notify_input_event(InputEvent::MouseButton(MouseButtonEvent::new(action, MouseButton::Primary, self.page_point().into())));
+                    }
+                }
+            },
+            Event::Permission(view, request) => self.state.permissions.push((view.id(), request)),
+            Event::Icon(view) => {
+                if let Some(id) = tab!(view).map(|t| t.id) {
+                    match view.favicon().and_then(|image| ui::tab_icon(&image)) {
+                        Some(image) => {
+                            let icon = self.egui.egui_ctx().load_texture("site", image, egui::TextureOptions::LINEAR);
+                            self.state.icons.insert(id, icon);
+                        },
+                        None => {
+                            self.state.icons.remove(&id);
+                        },
+                    }
+                }
+            },
+            Event::Found(view, current, total) => {
+                if is_active(&view)
+                    && let Some(find) = &mut self.state.find
+                {
+                    find.found = Some((current, total));
+                }
+            },
+            Event::AdBlocked(view) => {
+                if let Some(tab) = tab!(view) {
+                    tab.blocked += 1;
+                }
+            },
+            Event::PopupBlocked => self.state.notice = Some("Uma janela pop-up foi bloqueada.".into()),
+            Event::Locked(url) => {
+                let host = url.host_str().unwrap_or("site externo");
+                self.state.notice = Some(format!("{host} não foi aberto: sites externos ainda estão bloqueados nesta versão."));
+            },
+            Event::Frame(_) | Event::Cursor(..) => unreachable!("handled above"),
+        }
+        self.refresh();
+    }
+
+    fn forget_controls(&mut self, view: &WebView) {
+        self.state.controls.retain(|(id, _)| *id != view.id());
+        self.state.permissions.retain(|(id, _)| *id != view.id());
+    }
+
+    fn report(&mut self, result: std::io::Result<()>, what: &str) {
+        if let Err(error) = result {
+            self.state.notice = Some(format!("Não foi possível {what}: {error}"));
+            self.refresh();
+        }
+    }
+
+    fn session_changed(&mut self) {
+        if !self.profile.is_private() {
+            self.session_due.get_or_insert_with(|| Instant::now() + SESSION_DELAY);
+        }
+    }
+
+    fn save_session(&mut self) {
+        self.session_due = None;
+        let saved = self.profile.save_session(self.tabs.save());
+        self.report(saved, "salvar a sessão");
+    }
+
+    /// Make the engine reflect the selected tab, loading it when needed.
+    fn sync(&mut self) {
+        let Some(tab) = self.tabs.active_mut() else { return };
+        let id = tab.id;
+        let mut created = false;
+        if tab.view.is_none()
+            && !tab.crashed
+            && let Destination::Web(url) = &tab.destination
+            && self.host.verdict(url) == Verdict::Allow
+        {
+            tab.view = Some(self.host.open(&self.servo, url.clone()));
+            tab.loading = true;
+            created = true;
+        }
+        if self.shown == Some(id) && !created {
+            return;
+        }
+        for tab in self.tabs.iter().filter(|t| t.id != id) {
+            if let Some(view) = &tab.view {
+                view.hide();
+            }
+        }
+        if self.shown != Some(id) {
+            self.shown = Some(id);
+            self.state.status = None;
+            self.state.find = None;
+            self.state.show_address(self.tabs.active().map(|t| &t.destination));
+            self.session_changed();
+        }
+        self.page_cursor = servo::Cursor::Default;
+        let view = self.view();
+        if let Some(view) = &view {
+            view.show();
+            view.resize(self.page_size());
+        }
+        let blank = self.tabs.active().is_some_and(|t| t.destination == Destination::Page(Page::NewTab));
+        self.state.focus_address = blank;
+        self.focus_page(view.is_some());
+        self.refresh();
+    }
+
+    /// Whether a menu or dialog drawn for the active page is waiting for an answer.
+    fn page_menu_open(&self) -> bool {
+        let Some(id) = self.view().map(|v| v.id()) else { return false };
+        self.state.controls.iter().any(|(view, control)| {
+            *view == id && !matches!(control, EmbedderControl::InputMethod(_) | EmbedderControl::Tooltip(_))
+        })
+    }
+
+    fn focus_page(&mut self, focused: bool) {
+        self.page_focused = focused;
+        if focused {
+            self.egui.egui_ctx().memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+        }
+        if let Some(view) = self.view() {
+            view.set_focused(focused);
+        }
+    }
+
+    fn close(&mut self, id: TabId) {
+        if let Some(view) = self.tabs.get_mut(id).and_then(|t| t.view.take()) {
+            self.forget_controls(&view);
+        }
+        self.tabs.close(id);
+        self.state.icons.remove(&id);
+        self.session_changed();
+    }
+
+    fn set_fullscreen(&mut self, on: bool) {
+        self.fullscreen = on;
+        self.window.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
+        self.refresh();
+    }
+
+    fn perform(&mut self, action: Action) {
+        match action {
+            Action::Go(destination) => {
+                let loadable = matches!(&destination, Destination::Web(url) if self.host.verdict(url) == Verdict::Allow);
+                let Some(tab) = self.tabs.active_mut() else { return };
+                tab.crashed = false;
+                tab.edited = false;
+                // Servo ignores a load while another is pending, so that case needs a new view.
+                if let (Destination::Web(url), Some(view), true) = (&destination, &tab.view, loadable && !tab.navigating) {
+                    view.load(url.clone());
+                    tab.navigating = true;
+                    tab.loading = true;
+                } else {
+                    if let Some(view) = tab.view.take() {
+                        self.state.controls.retain(|(id, _)| *id != view.id());
+                        self.state.permissions.retain(|(id, _)| *id != view.id());
+                    }
+                    tab.title.clear();
+                    tab.loading = false;
+                    tab.navigating = false;
+                    tab.blocked = 0;
+                }
+                tab.destination = destination;
+                self.state.show_address(self.tabs.active().map(|t| &t.destination));
+                self.shown = None;
+                self.session_changed();
+            },
+            Action::OpenTab(destination) => {
+                // Reuse a tab already showing the same internal page.
+                let existing = match destination {
+                    Destination::Page(page) if page != Page::NewTab => self.tabs.iter().find(|t| t.destination == destination).map(|t| t.id),
+                    _ => None,
+                };
+                match existing {
+                    Some(id) => self.tabs.activate(id),
+                    None => {
+                        self.tabs.open(destination, true);
+                    },
+                }
+            },
+            Action::Activate(id) => self.tabs.activate(id),
+            Action::Close(id) => self.close(id),
+            Action::Pin(id) => {
+                self.tabs.toggle_pin(id);
+                self.session_changed();
+            },
+            Action::Reopen => {
+                self.tabs.reopen();
+            },
+            Action::Back => {
+                if let Some(view) = self.view().filter(|v| v.can_go_back()) {
+                    view.go_back(1);
+                }
+            },
+            Action::Forward => {
+                if let Some(view) = self.view().filter(|v| v.can_go_forward()) {
+                    view.go_forward(1);
+                }
+            },
+            Action::Reload => {
+                if let Some(view) = self.view() {
+                    view.reload();
+                } else if let Some(tab) = self.tabs.active_mut() {
+                    // `sync` creates a new view for a crashed or refused page.
+                    tab.crashed = false;
+                }
+            },
+            Action::ToggleBookmark => {
+                if let Some(tab) = self.tabs.active()
+                    && matches!(tab.destination, Destination::Web(_))
+                {
+                    let (title, address) = (tab.label().to_owned(), tab.destination.address().to_owned());
+                    let saved = self.profile.toggle_bookmark(&title, &address);
+                    self.report(saved, "salvar os favoritos");
+                }
+            },
+            Action::RemoveBookmark(address) => {
+                if self.profile.is_bookmarked(&address) {
+                    let saved = self.profile.toggle_bookmark("", &address);
+                    self.report(saved, "salvar os favoritos");
+                }
+            },
+            Action::ToggleShield(host) => {
+                let exceptions = &mut self.profile.settings.shield_exceptions;
+                if !exceptions.remove(&host) {
+                    exceptions.insert(host);
+                }
+                self.settings_changed();
+                if let Some(view) = self.view() {
+                    view.reload();
+                }
+            },
+            Action::SettingsChanged => self.settings_changed(),
+            Action::ClearHistory => {
+                let cleared = self.profile.clear_history();
+                self.report(cleared, "limpar o histórico");
+            },
+            Action::ClearSiteData => {
+                let sites = self.servo.site_data_manager();
+                let names: Vec<String> = sites.site_data(StorageType::all()).iter().map(|s| s.name()).collect();
+                sites.clear_site_data(&names.iter().map(String::as_str).collect::<Vec<_>>(), StorageType::all());
+                sites.clear_cookies(None);
+                self.servo.network_manager().clear_cache();
+                self.state.notice = Some("Cookies, cache e dados de sites foram apagados.".into());
+            },
+            Action::ImportBookmarks => match self.profile.import_bookmarks(&profile::other_browsers()) {
+                Ok(0) => self.state.notice = Some("Nenhum favorito novo encontrado no Chrome ou no Edge.".into()),
+                Ok(added) => self.state.notice = Some(format!("{added} favoritos importados.")),
+                Err(error) => self.report(Err(error), "salvar os favoritos"),
+            },
+            Action::Find(step) => {
+                if let (Some(find), Some(view)) = (&self.state.find, self.view()) {
+                    self.host.find(&view, &find.text, step);
+                }
+            },
+            Action::CloseFind => {
+                self.state.find = None;
+                self.focus_page(self.view().is_some());
+            },
+            Action::Answered => self.host.user_acted(),
+        }
+    }
+
+    fn settings_changed(&mut self) {
+        let settings = &self.profile.settings;
+        ui::apply_theme(self.egui.egui_ctx(), settings.theme, settings.accent);
+        *self.host.rules.borrow_mut() = ShieldRules { enabled: settings.block_ads, exceptions: settings.shield_exceptions.clone() };
+        let saved = self.profile.save_settings();
+        self.report(saved, "salvar as configurações");
+    }
+
+    fn page_size(&self) -> PhysicalSize<u32> {
+        at_least_one(PhysicalSize::new(self.content.width().max(0) as u32, self.content.height().max(0) as u32))
+    }
+
+    fn run_interface(&mut self) {
+        self.interface_dirty = false;
+        let context = self.egui.egui_ctx().clone();
+        let raw = self.egui.take_egui_input(&self.window);
+        let mut actions = Vec::new();
+        let mut page_area = egui::Rect::NOTHING;
+        let verdict = match self.tabs.active().map(|t| &t.destination) {
+            Some(Destination::Web(url)) => Some(self.host.verdict(url)),
+            _ => None,
+        };
+        let label = self.tabs.active().map_or("", |t| t.label());
+        let program = if self.profile.is_private() { "Nimbo (privado)" } else { "Nimbo" };
+        let title = format!("{} – {program}", label.chars().take(120).collect::<String>());
+        if title != self.title {
+            self.window.set_title(&title);
+            self.title = title;
+        }
+        let output = context.run_ui(raw, |ui| {
+            let model = ui::Model { tabs: &self.tabs, profile: &mut self.profile, fullscreen: self.fullscreen, verdict };
+            page_area = ui::draw(ui, &mut self.state, model, &mut actions);
+        });
+        self.egui.handle_platform_output(&self.window, output.platform_output);
+        self.show_cursor();
+        self.primitives = context.tessellate(output.shapes, output.pixels_per_point);
+        self.textures.append(output.textures_delta);
+        let delay = output.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
+        self.repaint_at = Instant::now().checked_add(delay).filter(|_| delay < Duration::from_secs(3600));
+
+        let scale = output.pixels_per_point;
+        let min = (page_area.min * scale).round();
+        let max = (page_area.max * scale).round();
+        self.content = Rect::new(Point2D::new(min.x as i32, min.y as i32), Size2D::new((max.x - min.x) as i32, (max.y - min.y) as i32));
+
+        if !actions.is_empty() {
+            for action in actions {
+                self.perform(action);
+            }
+            self.sync();
+            self.refresh();
+        }
+    }
+
+    fn redraw(&mut self) {
+        if self.interface_dirty {
+            self.run_interface();
+        }
+        let size = self.window.inner_size();
+        if size.width == 0 || size.height == 0 {
+            return;
+        }
+        let view = self.view();
+        if let Some(view) = &view {
+            if self.page_context.size() != self.page_size() {
+                view.resize(self.page_size());
+            }
+            view.paint();
+        }
+        if self.window_context.make_current().is_err() {
+            return;
+        }
+        self.window_context.prepare_for_rendering();
+        let gl = self.window_context.glow_gl_api();
+        egui_glow::painter::clear(&gl, size.into(), [1.0; 4]);
+        if view.is_some()
+            && let Some(blit) = self.page_context.render_to_parent_callback()
+        {
+            // OpenGL counts rows from the bottom of the window.
+            let bottom = size.height as i32 - self.content.max_y();
+            blit(&gl, Rect::new(Point2D::new(self.content.min_x(), bottom), self.content.size));
+        }
+        let scale = self.egui.egui_ctx().pixels_per_point();
+        self.painter.paint_and_update_textures(size.into(), scale, &self.primitives, &mut self.textures);
+        self.window_context.present();
+    }
+
+    fn show_cursor(&self) {
+        if !self.pointer_in_page {
+            return;
+        }
+        match input::cursor(self.page_cursor) {
+            Some(icon) => {
+                self.window.set_cursor(icon);
+                self.window.set_cursor_visible(true);
+            },
+            None => self.window.set_cursor_visible(false),
+        }
+    }
+
+    /// Whether the pointer is on the page itself, not on a popup above it.
+    fn over_page(&self) -> bool {
+        if self.view().is_none() || !self.content.to_f64().contains(self.pointer) {
+            return false;
+        }
+        let context = self.egui.egui_ctx();
+        let scale = f64::from(context.pixels_per_point());
+        let position = egui::pos2((self.pointer.x / scale) as f32, (self.pointer.y / scale) as f32);
+        context.layer_id_at(position).is_none_or(|layer| layer.order == egui::Order::Background)
+    }
+
+    fn page_point(&self) -> DevicePoint {
+        DevicePoint::new((self.pointer.x - f64::from(self.content.min_x())) as f32, (self.pointer.y - f64::from(self.content.min_y())) as f32)
+    }
+
+    pub fn on_window_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
+        match &event {
+            WindowEvent::CloseRequested => return self.exit(event_loop),
+            WindowEvent::RedrawRequested => return self.redraw(),
+            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
+            WindowEvent::KeyboardInput { event: key, .. } => {
+                if key.state == ElementState::Pressed && self.shortcut(key) {
+                    self.sync();
+                    self.refresh();
+                    return if self.tabs.is_empty() { self.exit(event_loop) };
+                }
+                if self.page_focused
+                    && !self.page_menu_open()
+                    && let Some(view) = self.view()
+                {
+                    if key.state == ElementState::Pressed {
+                        self.host.user_acted();
+                        if key.text.is_some()
+                            && let Some(tab) = self.tabs.active_mut()
+                        {
+                            tab.edited = true;
+                        }
+                    }
+                    view.notify_input_event(InputEvent::Keyboard(input::keyboard(key, self.modifiers)));
+                    return;
+                }
+            },
+            WindowEvent::Ime(ime) if self.page_focused && !self.page_menu_open() => {
+                if let Some(view) = self.view() {
+                    let event = match ime {
+                        Ime::Preedit(text, _) => ImeEvent::Composition(CompositionEvent { state: CompositionState::Update, data: text.clone() }),
+                        Ime::Commit(text) => {
+                            if let Some(tab) = self.tabs.active_mut() {
+                                tab.edited = true;
+                            }
+                            ImeEvent::Commit(text.clone())
+                        },
+                        Ime::Disabled => ImeEvent::Dismissed,
+                        Ime::Enabled => return,
+                    };
+                    view.notify_input_event(InputEvent::Ime(event));
+                }
+                return;
+            },
+            WindowEvent::Resized(size) => {
+                if size.width > 0 && size.height > 0 {
+                    self.window_context.resize(*size);
+                }
+            },
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                let scale = *scale_factor as f32;
+                self.host.set_scale(scale);
+                for view in self.tabs.iter().filter_map(|t| t.view.as_ref()) {
+                    view.set_hidpi_scale_factor(euclid::Scale::new(scale));
+                }
+            },
+            WindowEvent::ThemeChanged(theme) => {
+                let theme = match theme {
+                    winit::window::Theme::Light => servo::Theme::Light,
+                    winit::window::Theme::Dark => servo::Theme::Dark,
+                };
+                for view in self.tabs.iter().filter_map(|t| t.view.as_ref()) {
+                    view.notify_theme_change(theme);
+                }
+            },
+            _ => {},
+        }
+        if self.pointer_event(&event) {
+            return;
+        }
+        if self.egui.on_window_event(&self.window, &event).repaint {
+            self.refresh();
+        }
+    }
+
+    /// Route pointer input. Returns true when the page alone should receive it.
+    fn pointer_event(&mut self, event: &WindowEvent) -> bool {
+        match event {
+            WindowEvent::CursorMoved { position, .. } => {
+                self.pointer = Point2D::new(position.x, position.y);
+                let inside = self.over_page();
+                let left = self.pointer_in_page && !inside;
+                self.pointer_in_page = inside;
+                if let Some(view) = self.view() {
+                    if inside {
+                        view.notify_input_event(InputEvent::MouseMove(MouseMoveEvent::new(self.page_point().into())));
+                    } else if left {
+                        view.notify_input_event(InputEvent::MouseLeftViewport(MouseLeftViewportEvent::default()));
+                        self.window.set_cursor_visible(true);
+                    }
+                }
+                // The interface still tracks the pointer, for hover effects and open menus.
+                false
+            },
+            WindowEvent::CursorLeft { .. } => {
+                if std::mem::take(&mut self.pointer_in_page)
+                    && let Some(view) = self.view()
+                {
+                    view.notify_input_event(InputEvent::MouseLeftViewport(MouseLeftViewportEvent::default()));
+                }
+                false
+            },
+            WindowEvent::MouseInput { state, button, .. } => {
+                let inside = self.over_page();
+                // Clicking a menu drawn for the page must not take focus from it.
+                if *state == ElementState::Pressed && inside != self.page_focused && (inside || !self.page_menu_open()) {
+                    self.focus_page(inside);
+                    self.refresh();
+                }
+                if inside && let Some(view) = self.view() {
+                    let action = match state {
+                        ElementState::Pressed => {
+                            self.host.user_acted();
+                            MouseButtonAction::Down
+                        },
+                        ElementState::Released => MouseButtonAction::Up,
+                    };
+                    view.notify_input_event(InputEvent::MouseButton(MouseButtonEvent::new(action, input::button(*button), self.page_point().into())));
+                }
+                // Popups close when the user clicks elsewhere, so the interface sees clicks too.
+                false
+            },
+            WindowEvent::MouseWheel { delta, .. } if self.over_page() => {
+                let (x, y, mode) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => (f64::from(*x) * LINE, f64::from(*y) * LINE, WheelMode::DeltaLine),
+                    MouseScrollDelta::PixelDelta(d) => (d.x, d.y, WheelMode::DeltaPixel),
+                };
+                if self.modifiers.control_key() {
+                    self.zoom(if y > 0.0 { 1.1 } else { 1.0 / 1.1 });
+                } else if let Some(view) = self.view() {
+                    let delta = WheelDelta { x, y, z: 0.0, mode };
+                    view.notify_input_event(InputEvent::Wheel(WheelEvent::new(delta, self.page_point().into(), input::modifiers(self.modifiers))));
+                }
+                true
+            },
+            _ => false,
+        }
+    }
+
+    fn zoom(&self, factor: f32) {
+        if let Some(view) = self.view() {
+            view.set_page_zoom((view.page_zoom() * factor).clamp(0.25, 5.0));
+        }
+    }
+
+    /// Returns whether there is a page to search.
+    fn open_find(&mut self) -> bool {
+        if self.view().is_none() {
+            return false;
+        }
+        self.focus_page(false);
+        self.state.find.get_or_insert_default().focus = true;
+        true
+    }
+
+    fn find_again(&mut self, back: bool) -> bool {
+        if self.state.find.is_none() {
+            return self.open_find();
+        }
+        self.perform(Action::Find(if back { -1 } else { 1 }));
+        true
+    }
+
+    /// Chrome-compatible shortcuts. Returns whether the key was used.
+    fn shortcut(&mut self, key: &KeyEvent) -> bool {
+        let (ctrl, shift, alt) = (self.modifiers.control_key(), self.modifiers.shift_key(), self.modifiers.alt_key());
+        let active = self.tabs.active().map(|t| t.id);
+        let action = match key.logical_key.as_ref() {
+            // AltGr reports Ctrl+Alt on Windows and must keep typing characters.
+            Key::Character(text) if ctrl && !alt => match (text.to_lowercase().as_str(), shift) {
+                ("t", false) => Action::OpenTab(Destination::Page(Page::NewTab)),
+                ("t", true) => Action::Reopen,
+                ("w", false) => match active {
+                    Some(id) => Action::Close(id),
+                    None => return false,
+                },
+                ("r", _) => Action::Reload,
+                ("d", false) => Action::ToggleBookmark,
+                ("f", false) => return self.open_find(),
+                ("g", _) => return self.find_again(shift),
+                ("h", false) => Action::OpenTab(Destination::Page(Page::History)),
+                ("o", true) => Action::OpenTab(Destination::Page(Page::Bookmarks)),
+                ("l", false) => {
+                    self.focus_page(false);
+                    self.state.focus_address = true;
+                    return true;
+                },
+                ("+" | "=", _) => {
+                    self.zoom(1.1);
+                    return true;
+                },
+                ("-", _) => {
+                    self.zoom(1.0 / 1.1);
+                    return true;
+                },
+                ("0", _) => {
+                    if let Some(view) = self.view() {
+                        view.set_page_zoom(1.0);
+                    }
+                    return true;
+                },
+                ("9", false) => {
+                    self.tabs.activate_index(self.tabs.len().saturating_sub(1));
+                    return true;
+                },
+                (digit @ ("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8"), false) => {
+                    self.tabs.activate_index(usize::from(digit.as_bytes()[0] - b'1'));
+                    return true;
+                },
+                _ => return false,
+            },
+            Key::Named(NamedKey::Tab) if ctrl && !alt => {
+                self.tabs.cycle(!shift);
+                return true;
+            },
+            Key::Named(NamedKey::ArrowLeft) if alt && !ctrl => Action::Back,
+            Key::Named(NamedKey::ArrowRight) if alt && !ctrl => Action::Forward,
+            Key::Named(NamedKey::F3) => return self.find_again(shift),
+            Key::Named(NamedKey::Escape) if self.state.find.is_some() && !self.page_menu_open() => Action::CloseFind,
+            Key::Named(NamedKey::F5) => Action::Reload,
+            Key::Named(NamedKey::F6) => {
+                self.focus_page(false);
+                self.state.focus_address = true;
+                return true;
+            },
+            Key::Named(NamedKey::F11) => {
+                self.set_fullscreen(!self.fullscreen);
+                return true;
+            },
+            _ => return false,
+        };
+        self.perform(action);
+        true
+    }
+
+    /// Run due work and return when to wake next; `None` sleeps until something happens.
+    pub fn on_idle(&mut self) -> Option<Instant> {
+        let now = Instant::now();
+        if self.repaint_at.is_some_and(|at| at <= now) {
+            self.repaint_at = None;
+            self.refresh();
+        }
+        if self.session_due.is_some_and(|at| at <= now) {
+            self.save_session();
+        }
+        let limit = Duration::from_secs(u64::from(self.profile.settings.suspend_after_minutes) * 60);
+        let mut suspend_at = None;
+        if !limit.is_zero() {
+            for id in self.tabs.idle(now, limit) {
+                if let Some(view) = self.tabs.get_mut(id).and_then(|t| t.view.take()) {
+                    self.forget_controls(&view);
+                    self.refresh();
+                }
+            }
+            // Only the oldest background tab that could be suspended matters.
+            let eligible = self.tabs.idle(now, Duration::ZERO);
+            suspend_at = self.tabs.iter().filter(|t| eligible.contains(&t.id)).map(|t| t.last_active + limit).min();
+        }
+        [self.repaint_at, self.session_due, suspend_at].into_iter().flatten().min()
+    }
+
+    fn exit(&mut self, event_loop: &ActiveEventLoop) {
+        self.save_session();
+        event_loop.exit();
+    }
+}
+
+impl Drop for Browser {
+    fn drop(&mut self) {
+        let _ = self.window_context.make_current();
+        self.painter.destroy();
+    }
+}
+
+fn at_least_one(size: PhysicalSize<u32>) -> PhysicalSize<u32> {
+    PhysicalSize::new(size.width.max(1), size.height.max(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_room;
+    use winit::dpi::LogicalSize;
+
+    #[test]
+    fn small_screens_get_a_maximized_window() {
+        for (width, height) in [(1024.0, 768.0), (1280.0, 800.0), (1366.0, 768.0)] {
+            assert!(!has_room(LogicalSize::new(width, height)), "{width}x{height}");
+        }
+        assert!(has_room(LogicalSize::new(1920.0, 1080.0)));
+    }
+}

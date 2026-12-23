@@ -1,0 +1,25 @@
+name: Page isolation on Windows
+on:
+  push:
+    branches: [dev, validation, main]
+    paths:
+      - 'apps/nimbo-desktop/isolation/**'
+      - '.github/workflows/isolation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  attacks:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/nimbo-desktop/isolation
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.95.0 --profile minimal
+      - name: Attack an isolated process
+        run: cargo +1.95.0 test --locked

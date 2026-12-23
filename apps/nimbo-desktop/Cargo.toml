@@ -1,0 +1,61 @@
+[package]
+name = "nimbo-desktop-app"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+description = "Nimbo: privacy-first desktop browser on the Servo engine"
+
+# Isolated from the root workspace: the laboratory core stays dependency-free and offline.
+[workspace]
+
+[patch.crates-io]
+# surfman 0.14.0 with one change, in src/angle/connection.rs: draw on Intel graphics when present.
+surfman = { path = "vendor/surfman" }
+
+[lib]
+name = "nimbo"
+path = "src/lib.rs"
+
+[[bin]]
+name = "nimbo"
+path = "src/main.rs"
+
+[[test]]
+name = "engine"
+harness = false
+
+[features]
+# Opens public sites. Keep off until page isolation is proven on Windows (see src/gate.rs).
+public-web = []
+
+[dependencies]
+adblock = { version = "0.13.11", default-features = false, features = ["embedded-domain-resolver", "single-thread"] }
+egui = { version = "0.38.1", default-features = false, features = ["monochrome_emoji_fonts"] }
+egui-winit = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "x11", "wayland"] }
+egui_glow = { version = "0.38.1", default-features = false }
+euclid = "0.22"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+servo = { version = "=0.9.0", default-features = false, features = ["bundled", "aws-lc-rs", "clipboard", "js_jit", "multiprocess", "harfrust", "webgl", "subtlecrypto", "brotli-compression-stream"] }
+url = "2"
+winit = "0.30.13"
+
+[target.'cfg(windows)'.dependencies]
+# Draw through ANGLE on Direct3D 11. The default needs an OpenGL 3.2 driver, which old Intel
+# graphics (HD 2000) do not have. libEGL.dll and libGLESv2.dll must ship next to nimbo.exe.
+servo = { version = "=0.9.0", default-features = false, features = ["no-wgl"] }
+windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+strip = "debuginfo"
+
+[profile.dist]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+strip = true

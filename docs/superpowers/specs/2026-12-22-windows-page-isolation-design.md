@@ -1,0 +1,41 @@
+# Isolamento das páginas no Windows
+
+Estado: desenho; nada implementado. A navegação pública continua bloqueada até todas as provas abaixo passarem.
+
+## Problema
+
+Uma falha explorada no motor dá ao site o mesmo poder do processo da página. Hoje esse processo é comum: lê os arquivos do usuário, abre conexões e inicia programas. No Windows, o Servo 0.9 cria a página com `Process::Unsandboxed` (`servo-constellation`, `sandboxing.rs`).
+
+Restringir só o processo não resolve. O `ipc-channel` 0.23.2 troca handles abrindo o processo do outro lado com `PROCESS_DUP_HANDLE` (`platform/windows/mod.rs`, `recover_handles` e `get_pipe_server_process_handle_and_pid`). Se a página tem esse direito sobre o navegador, ela copia qualquer handle dele e escapa. Se não tem, o canal para de funcionar.
+
+## Desenho
+
+1. **Início em duas etapas.** O processo que o Servo cria não executa a página: ele abre outro `nimbo.exe` em AppContainer sem capacidades, dentro de um Job Object que proíbe processos filhos, repassa o canal e termina junto com ele. Assim o Servo não muda. O laboratório `experiments/js` já inicia um processo em AppContainer e é o ponto de partida.
+2. **Troca de handles só pelo navegador.** Cópia alterada do `ipc-channel`:
+   - do navegador para a página: a mensagem leva um código aleatório de 128 bits no lugar do handle; a página o apresenta ao navegador, que copia aquele handle para ela uma única vez;
+   - da página para o navegador: o navegador busca o handle no processo da página;
+   - o navegador nunca usa um número de processo vindo da mensagem: identifica a página pela conexão. Sem isso, uma página poderia fazê-lo copiar um handle dele mesmo.
+3. **Pedidos da página não são confiáveis.** Arquivos locais, armazenamento e rede são atendidos pelo navegador; cada pedido deve ser conferido contra o site daquele processo. Falta inventariar essas mensagens no Servo.
+
+## Provas exigidas no CI do Windows
+
+Um programa de teste entra pelo mesmo caminho das páginas, já no lugar do atacante, e tenta:
+
+| Tentativa | Resultado exigido |
+| --- | --- |
+| Ler e gravar um arquivo sintético do usuário | Negado |
+| Abrir o navegador com `PROCESS_DUP_HANDLE` | Negado |
+| Conectar por TCP a outro endereço | Negado |
+| Iniciar outro programa | Negado |
+| Usar um código de handle repetido, inventado ou de outra página | Negado |
+| Pedir pelo canal um arquivo local a partir de uma página da internet | Negado |
+
+Cada tentativa também roda sem o isolamento, onde precisa funcionar; senão o teste não prova nada. Além disso, `tests/engine.rs` e `windows/smoke.ps1` devem passar com o isolamento ligado, e a memória por página não pode crescer mais que o processo intermediário.
+
+## Ordem
+
+1. Programa de teste e controles sem isolamento.
+2. Troca de handles pelo navegador, ainda sem AppContainer.
+3. AppContainer e Job Object.
+4. Inventário e verificação dos pedidos da página.
+5. Revisão do mantenedor antes de liberar a navegação pública.
