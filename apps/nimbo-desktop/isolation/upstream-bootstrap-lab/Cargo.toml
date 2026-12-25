@@ -1,0 +1,12 @@
+[package]
+name = "nimbo-ipc-upstream-bootstrap-lab"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[workspace]
+
+[dependencies]
+nimbo-isolation = { path = ".." }
+ipc-channel = { path = "vendor/ipc-channel-0.23.2" }

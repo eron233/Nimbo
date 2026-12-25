@@ -23,3 +23,5 @@ jobs:
         run: rustup toolchain install 1.95.0 --profile minimal
       - name: Attack an isolated process
         run: cargo +1.95.0 test --locked
+      - name: Test real ipc-channel bootstrap across AppContainer
+        run: ./upstream-bootstrap-lab/prepare-and-test.ps1

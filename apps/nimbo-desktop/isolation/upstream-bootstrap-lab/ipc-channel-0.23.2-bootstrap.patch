@@ -1,0 +1,158 @@
+diff --git a/src/platform/mod.rs b/src/platform/mod.rs
+index ae5b287..9761974 100644
+--- a/src/platform/mod.rs
++++ b/src/platform/mod.rs
+@@ -67,0 +68,3 @@ mod os {
++#[cfg(all(not(feature = "force-inprocess"), target_os = "windows"))]
++pub use windows::{windows_bootstrap_channel, WindowsBootstrapReceiver, WindowsBootstrapSender};
++
+diff --git a/src/platform/windows/mod.rs b/src/platform/windows/mod.rs
+index 009d32f..f23a69e 100644
+--- a/src/platform/windows/mod.rs
++++ b/src/platform/windows/mod.rs
+@@ -140,0 +141,145 @@ pub fn channel() -> Result<(OsIpcSender, OsIpcReceiver), WinError> {
++/// Isolated bootstrap endpoints: create both actual ipc-channel Windows
++/// endpoints in the trusted browser, then grant one via a separate broker.
++/// This intentionally implements only a one-shot, handle-free data frame:
++/// the unrestricted legacy OOB and process-opening paths are never called.
++pub fn windows_bootstrap_channel() -> io::Result<(WindowsBootstrapSender, WindowsBootstrapReceiver)> {
++    let (sender, receiver) = channel()?;
++    let mut reader = receiver.reader.into_inner();
++    // Fresh channel: no asynchronous I/O has been started.
++    Ok((
++        WindowsBootstrapSender { handle: sender.handle },
++        WindowsBootstrapReceiver { handle: reader.handle.take() },
++    ))
++}
++
++const BOOTSTRAP_BYTES: usize = 4096;
++
++pub struct WindowsBootstrapSender {
++    handle: WinHandle,
++}
++
++impl WindowsBootstrapSender {
++    /// Move a known sender endpoint into the trusted handle broker.
++    pub fn into_owned_handle(mut self) -> std::os::windows::io::OwnedHandle {
++        use std::os::windows::io::FromRawHandle;
++        // SAFETY: take_raw transfers ownership and leaves WinHandle invalid.
++        unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(self.handle.take_raw().0) }
++    }
++
++    /// # Safety
++    /// handle must be a sender endpoint from windows_bootstrap_channel that
++    /// the trusted broker duplicated for this process, with no other writer.
++    /// Do not import arbitrary handles selected by an untrusted message.
++    pub unsafe fn from_owned_handle(handle: std::os::windows::io::OwnedHandle) -> Self {
++        use std::os::windows::io::IntoRawHandle;
++        Self { handle: WinHandle::new(HANDLE(handle.into_raw_handle())) }
++    }
++
++    /// Exactly one small frame on a fresh endpoint. The producer may not
++    /// reuse this endpoint or fragment/transfer handles on it. This is not a
++    /// general asynchronous sender; bootstrap must remain bounded by its
++    /// containing process/control-channel lifecycle.
++    pub fn send_once(self, data: &[u8]) -> io::Result<()> {
++        if data.is_empty() || data.len() > BOOTSTRAP_BYTES {
++            return Err(io::Error::new(io::ErrorKind::InvalidInput, "bootstrap frame length"));
++        }
++        let mut frame = Vec::with_capacity(4 + data.len());
++        frame.extend_from_slice(&(data.len() as u32).to_le_bytes());
++        frame.extend_from_slice(data);
++        let mut written = 0u32;
++        unsafe { WriteFile(self.handle.as_raw(), Some(&frame), Some(&mut written), None)?; }
++        if written as usize != frame.len() {
++            return Err(io::Error::new(io::ErrorKind::WriteZero, "partial bootstrap frame"));
++        }
++        Ok(())
++    }
++}
++
++pub struct WindowsBootstrapReceiver {
++    handle: WinHandle,
++}
++
++impl WindowsBootstrapReceiver {
++    /// Only a fresh, unused wrapper can be exported: recv_once consumes it,
++    /// so there is never an outstanding overlapped read during transfer.
++    pub fn into_owned_handle(mut self) -> io::Result<std::os::windows::io::OwnedHandle> {
++        use std::os::windows::io::FromRawHandle;
++        // SAFETY: this moves a fresh owned kernel handle.
++        Ok(unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(self.handle.take_raw().0) })
++    }
++
++    /// # Safety
++    /// handle must be an unused, overlapped receive endpoint created by
++    /// windows_bootstrap_channel and duplicated into this process by the
++    /// trusted broker. The role/overlapped state must be validated by it.
++    pub unsafe fn from_owned_handle(handle: std::os::windows::io::OwnedHandle) -> Self {
++        use std::os::windows::io::IntoRawHandle;
++        Self { handle: WinHandle::new(HANDLE(handle.into_raw_handle())) }
++    }
++
++    /// Strict, handle-free one-message protocol. Validate the fixed length
++    /// before allocating the payload. Read only the requested bytes with a
++    /// single deadline, independent of the legacy MessageReader/OOB parser.
++    pub fn recv_once(self, timeout: Duration) -> io::Result<Vec<u8>> {
++        if timeout.is_zero() || timeout > Duration::from_secs(60) {
++            return Err(io::Error::new(io::ErrorKind::InvalidInput, "bootstrap deadline out of range"));
++        }
++        let started = std::time::Instant::now();
++        let mut header = [0u8; 4];
++        bootstrap_read_exact(&self.handle, &mut header, started, timeout)?;
++        let length = u32::from_le_bytes(header) as usize;
++        if length == 0 || length > BOOTSTRAP_BYTES {
++            return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid bootstrap frame"));
++        }
++        let mut data = vec![0; length];
++        bootstrap_read_exact(&self.handle, &mut data, started, timeout)?;
++        Ok(data)
++    }
++}
++
++fn bootstrap_read_exact(
++    handle: &WinHandle,
++    mut bytes: &mut [u8],
++    started: std::time::Instant,
++    timeout: Duration,
++) -> io::Result<()> {
++    while !bytes.is_empty() {
++        let remaining = timeout.checked_sub(started.elapsed())
++            .filter(|d| !d.is_zero())
++            .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "bootstrap deadline"))?;
++        let wait = remaining.as_millis().max(1) as u32;
++        // SAFETY: the event, OVERLAPPED and buffer remain alive and fixed
++        // in place until GetOverlappedResult confirms terminal completion.
++        let count = unsafe {
++            let event = WinHandle::new(CreateEventA(None, true, false, None)?);
++            let mut ov: OVERLAPPED = mem::zeroed();
++            ov.hEvent = event.as_raw();
++            match ReadFile(handle.as_raw(), Some(bytes), None, Some(&mut ov)) {
++                Ok(()) => {},
++                Err(error) if error.code() == ERROR_IO_PENDING.to_hresult() => {},
++                Err(error) => return Err(error.into()),
++            }
++            let mut count = 0u32;
++            if let Err(error) = GetOverlappedResultEx(handle.as_raw(), &ov, &mut count, wait, false) {
++                // Cancellation is not completion. Whether cancellation races
++                // with successful completion or aborts the request, drain the
++                // overlapped operation before freeing its buffer and event.
++                let _ = CancelIoEx(handle.as_raw(), Some(&ov));
++                let _ = GetOverlappedResult(handle.as_raw(), &ov, &mut count, true);
++                if error.code().0 == WAIT_TIMEOUT.0 as i32
++                    || error.code() == HRESULT::from_win32(WAIT_TIMEOUT.0)
++                    || started.elapsed() >= timeout {
++                    return Err(io::Error::new(io::ErrorKind::TimedOut, "bootstrap deadline"));
++                }
++                return Err(error.into());
++            }
++            count as usize
++        };
++        if count == 0 || count > bytes.len() {
++            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "incomplete bootstrap frame"));
++        }
++        bytes = &mut bytes[count..];
++    }
++    Ok(())
++}
++
