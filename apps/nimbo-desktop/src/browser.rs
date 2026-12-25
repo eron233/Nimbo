@@ -12,7 +12,7 @@ use nimbo::shield::Shield;
 use nimbo::tabs::{TabId, Tabs};
 use servo::{
     CompositionEvent, CompositionState, DevicePoint, EmbedderControl, EmbedderControlId, EventLoopWaker, ImeEvent, InputEvent, LoadStatus, MouseButtonAction,
-    MouseButton, MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent, OffscreenRenderingContext, RenderingContext, Servo, StorageType, WebView,
+    MouseButton, MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent, OffscreenRenderingContext, RenderingContext, Servo, WebView,
     WheelDelta, WheelEvent, WheelMode, WindowRenderingContext,
 };
 use winit::dpi::PhysicalSize;
@@ -578,12 +578,13 @@ impl Browser {
                 self.report(cleared, "limpar o histórico");
             },
             Action::ClearSiteData => {
-                let sites = self.servo.site_data_manager();
-                let names: Vec<String> = sites.site_data(StorageType::all()).iter().map(|s| s.name()).collect();
-                sites.clear_site_data(&names.iter().map(String::as_str).collect::<Vec<_>>(), StorageType::all());
-                sites.clear_cookies(None);
-                self.servo.network_manager().clear_cache();
-                self.state.notice = Some("Cookies, cache e dados de sites foram apagados.".into());
+                let report = engine::clear_supported_site_data(&self.servo);
+                let message = if report.remaining_sites == 0 && report.remaining_cache_entries == 0 {
+                    "Cookies, cache HTTP e armazenamento local/de sessão limpos. IndexedDB e outros dados não são abrangidos."
+                } else {
+                    "Limpeza solicitada; ainda há dados nas categorias verificadas. Páginas abertas podem recriá-los. IndexedDB não é abrangido."
+                };
+                self.state.notice = Some(message.into());
             },
             Action::ImportBookmarks => match self.profile.import_bookmarks(&profile::other_browsers()) {
                 Ok(0) => self.state.notice = Some("Nenhum favorito novo encontrado no Chrome ou no Edge.".into()),

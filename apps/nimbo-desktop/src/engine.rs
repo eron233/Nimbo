@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use servo::{
     CreateNewWebViewRequest, Cursor, EmbedderControl, EmbedderControlId, EventLoopWaker, JSValue, LoadStatus,
     MediaSessionEvent, MediaSessionPlaybackState, NavigationRequest, Opts, PermissionRequest, Preferences,
-    RenderingContext, Servo, ServoBuilder, ServoDelegate, WebResourceLoad, WebResourceResponse, WebView,
+    RenderingContext, Servo, ServoBuilder, ServoDelegate, StorageType, WebResourceLoad, WebResourceResponse, WebView,
     WebViewBuilder, WebViewDelegate,
 };
 use url::Url;
@@ -208,15 +208,16 @@ impl WebViewDelegate for Host {
         }
     }
 
-    /// Every request passes here. Servo 0.9 reports a redirect under its original address, so
-    /// `start` also closes the connection layer.
+    /// Every request passes here. Servo 0.9 reports a redirect under its original address,
+    /// so gate::check_request refuses redirects rather than trusting an unknown target.
+    /// `start` also keeps the connection-layer restriction active.
     fn load_web_resource(&self, view: WebView, load: WebResourceLoad) {
         let request = load.request();
         let url = request.url.clone().into_url();
         if request.is_for_main_frame {
             self.push(Event::Navigating(view.clone()));
         }
-        if self.verdict(&url) != Verdict::Allow {
+        if gate::check_request(&url, self.public_web, request.is_redirect) != Verdict::Allow {
             if !request.is_for_main_frame {
                 return self.refuse(load);
             }
@@ -249,7 +250,11 @@ struct Background(Weak<Host>);
 
 impl ServoDelegate for Background {
     fn load_web_resource(&self, load: WebResourceLoad) {
-        let Some(host) = self.0.upgrade() else { return };
+        let Some(host) = self.0.upgrade() else {
+            let url = load.request().url.clone().into_url();
+            load.intercept(WebResourceResponse::new(url)).cancel();
+            return;
+        };
         let request = load.request();
         let url = request.url.clone().into_url();
         let ad = request
@@ -257,9 +262,38 @@ impl ServoDelegate for Background {
             .clone()
             .map(|u| u.into_url())
             .is_some_and(|page| host.shielded(&page) && host.shield.blocks(&url, &page, ""));
-        if ad || host.verdict(&url) != Verdict::Allow {
+        if ad || gate::check_request(&url, host.public_web, request.is_redirect) != Verdict::Allow {
             host.refuse(load);
         }
+    }
+}
+
+/// Number of site-data records and HTTP cache entries still present after the
+/// supported Servo 0.9 clearing operations completed. A live webpage can
+/// immediately recreate its own data, so this is a snapshot, not an enduring
+/// privacy guarantee.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ClearSiteDataReport {
+    pub remaining_sites: usize,
+    pub remaining_cache_entries: usize,
+}
+
+/// Clear only the categories exposed by the pinned Servo engine: cookies,
+/// localStorage, sessionStorage and HTTP cache. Servo 0.9 has no corresponding
+/// IndexedDB/CacheStorage clearing API in SiteDataManager. Do not claim those
+/// stores, local history, or bookmarks were erased by this action.
+pub fn clear_supported_site_data(servo: &Servo) -> ClearSiteDataReport {
+    let sites = servo.site_data_manager();
+    let web_storage = StorageType::Local | StorageType::Session;
+    let names: Vec<String> = sites.site_data(web_storage).into_iter().map(|site| site.name()).collect();
+    sites.clear_site_data(&names.iter().map(String::as_str).collect::<Vec<_>>(), web_storage);
+    // The all-cookie operation also covers cookies that were not enumerated.
+    sites.clear_cookies(None);
+    let network = servo.network_manager();
+    network.clear_cache();
+    ClearSiteDataReport {
+        remaining_sites: sites.site_data(StorageType::all()).len(),
+        remaining_cache_entries: network.cache_entries().len(),
     }
 }
 

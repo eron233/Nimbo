@@ -727,7 +727,7 @@ fn settings(ui: &mut Ui, model: &mut Model<'_>, actions: &mut Vec<Action>) {
             if ui.button("Limpar histórico").clicked() {
                 actions.push(Action::ClearHistory);
             }
-            if ui.button("Limpar cookies e dados de sites").clicked() {
+            if ui.button("Limpar cookies, cache e armazenamento Web").on_hover_text("Limpa cookies, cache HTTP, localStorage e sessionStorage; não abrange IndexedDB nem outros armazenamentos.").clicked() {
                 actions.push(Action::ClearSiteData);
             }
         });

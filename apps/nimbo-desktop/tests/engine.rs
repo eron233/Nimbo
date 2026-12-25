@@ -16,6 +16,8 @@ use servo::{EventLoopWaker, JSValue, LoadStatus, RenderingContext, Servo, Softwa
 use url::Url;
 use winit::dpi::PhysicalSize;
 
+mod servo_contracts;
+
 const LIMIT: Duration = Duration::from_secs(30);
 
 const PAGE: &str = r#"<!doctype html><meta charset=utf-8><title>Olá</title>
@@ -67,10 +69,16 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<String>>) {
         "/two" => ("200 OK", "text/html", "<title>two</title>"),
         "/three" => ("200 OK", "text/html", "<title>three</title>"),
         "/text" => ("200 OK", "text/html", TEXT),
+        "/contract-cache" => ("200 OK", "text/html", "<!doctype html><title>contract</title>"),
         "/popup" => ("200 OK", "text/html", "<title>p</title><script>window.open('/')</script>"),
         _ => ("404 Not Found", "text/plain", ""),
     };
-    let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    let cache = match path.as_str() {
+        "/contract-cache" => "Cache-Control: max-age=3600\r\n",
+        "/favicon.ico" => "Cache-Control: no-store\r\n",
+        _ => "",
+    };
+    let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\n{cache}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
 }
 
 #[derive(Clone)]
@@ -222,13 +230,16 @@ fn main() {
     assert_eq!(bench.script(&view, "typeof window.x"), selected("undefined"));
     println!("ok: search in page finds, counts and scrolls to text");
 
+    servo_contracts::exercise(&bench, &base);
+
     let direct = format!("{outside}/direct");
     bench.complete.set(false);
     view.load(Url::parse(&direct).unwrap());
     bench.spin("refusal of a public site", |b| b.locked.borrow().contains(&direct) && b.complete.get());
     println!("ok: public navigation is refused");
 
-    // Servo reports redirects under their original address, so only the connection can stop them.
+    // Servo reports redirects under their original address; the request gate refuses them,
+    // and the connection layer remains closed as defense in depth.
     bench.load(&view, &base);
     let attempts = format!(
         "window.left = 0; const done = () => window.left++;
@@ -246,6 +257,17 @@ fn main() {
     bench.load(&view, &format!("{base}/to?{outside}/navigation"));
     assert_eq!(*leaked.lock().unwrap(), Vec::<String>::new(), "requests left the machine's loopback");
     println!("ok: redirects, fetch, images and WebSocket cannot reach public addresses");
+
+    // Servo exposes the original URL for a redirect. Until it supplies the current
+    // target, even a redirect on the same loopback server must fail closed.
+    let local_redirect = format!("/to?{base}/unverified-target");
+    bench.load(&view, &format!("{base}{local_redirect}"));
+    {
+        let requests = seen.lock().unwrap();
+        assert!(requests.contains(&local_redirect), "redirect origin was not requested");
+        assert!(!requests.iter().any(|p| p == "/unverified-target"), "an unverified redirect target was contacted");
+    }
+    println!("ok: redirects with an unverified target are refused even on loopback");
 
     bench.load(&view, &format!("{base}/popup"));
     bench.spin("popup refusal", |b| b.popups.get() == 1);
