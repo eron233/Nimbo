@@ -5,10 +5,17 @@ O lançador AppContainer + Job Object independente em `apps/nimbo-desktop/isolat
 passou nos controles de processo no Windows ([CI do commit d348587](https://github.com/eron233/Nimbo/actions/runs/51032630731)).
 A tabela de permissões do broker (`src/transfer.rs`) já emite tokens aleatórios de 128 bits
 por conexão, limita a quantidade e a validade, revoga na desconexão e impede uso cruzado
-ou repetido. Cinco testes da tabela passaram no Linux com Rust 1.98.1; falta a confirmação
-Windows desta revisão. Nenhum desses resultados comprova a integração ao Servo.
-Ainda é preciso implementar o transporte/duplicação com identidade obtida do pipe,
-integrar o lançador e validar as mensagens de rede, arquivos e armazenamento.
+ou repetido. Cinco testes da tabela passaram no Linux e na [CI Windows](https://github.com/eron233/Nimbo/actions/runs/51859279542).
+O laboratório agora também possui `ControlledPage`: pipes privados com lista explícita
+de handles herdáveis, identidade guardada pelo broker, leitura temporizada e duplicação
+para o handle de processo retido de CreateProcessW, nunca um PID fornecido pela página.
+O teste de controle tenta transferir um arquivo sintético somente leitura, rejeita
+tokens cruzados, forjados e repetidos, e verifica prazo e limite do frame. A compilação
+cruzada para Windows x64 com Rust 1.95.0 passou; a execução depende da CI Windows.
+O canal de laboratório tem escrita síncrona e não é adequado a tráfego arbitrário.
+Ainda falta adaptar o IPC real do Servo, limitar escritas e diagnósticos sob carga,
+integrar o lançador e validar mensagens de rede, arquivos e armazenamento.
+Nenhum resultado do laboratório comprova a integração ao Servo.
 
 ## Problema
 

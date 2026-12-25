@@ -9,4 +9,4 @@ pub use transfer::{ConnectionId, TransferBroker, TransferToken};
 #[cfg(windows)]
 mod launcher;
 #[cfg(windows)]
-pub use launcher::{Page, start};
+pub use launcher::{ControlledPage, Page, start};

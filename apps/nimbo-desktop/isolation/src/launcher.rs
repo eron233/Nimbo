@@ -7,23 +7,31 @@
 #![cfg(windows)]
 
 use std::ffi::{OsStr, OsString};
-use std::io;
+use std::fs::File;
+use std::io::{self, Read, Write};
 use std::mem::{size_of, size_of_val, zeroed};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::{from_ref, null, null_mut};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+use crate::{ConnectionId, TransferBroker, TransferToken};
+
+use windows_sys::Win32::Foundation::{
+    DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0,
+};
 use windows_sys::Win32::Security::Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile};
 use windows_sys::Win32::Security::{FreeSid, PSID, SECURITY_CAPABILITIES};
 use windows_sys::Win32::System::JobObjects::{
     CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
 };
+use windows_sys::Win32::System::Pipes::{CreatePipe, PeekNamedPipe};
 use windows_sys::Win32::System::Threading::{
-    CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, InitializeProcThreadAttributeList,
-    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, STARTUPINFOEXW,
+    CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess, InitializeProcThreadAttributeList,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW,
     UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
@@ -68,6 +76,10 @@ impl Drop for Page {
 /// the same name could reach each other, so an existing name is refused. Containers must be
 /// allowed to read `program`; `tests/attacks.rs` shows how.
 pub fn start(name: &str, program: &Path, arguments: &[&str]) -> io::Result<Page> {
+    start_inner(name, program, arguments, None)
+}
+
+fn start_inner(name: &str, program: &Path, arguments: &[&str], stdio: Option<[File; 3]>) -> io::Result<Page> {
     let mut command = command_line(program, arguments)?;
     let program_folder = program.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let program = wide(program.as_os_str())?;
@@ -77,28 +89,43 @@ pub fn start(name: &str, program: &Path, arguments: &[&str]) -> io::Result<Page>
     let job = closed_job()?;
     let capabilities = SECURITY_CAPABILITIES { AppContainerSid: container.sid, Capabilities: null_mut(), CapabilityCount: 0, Reserved: 0 };
     let jobs = [job.as_raw_handle()];
-    let mut attributes = Attributes::new(2)?;
+    let mut attributes = Attributes::new(2 + u32::from(stdio.is_some()))?;
+    let mut child_handles = [null_mut(); 3];
+    if let Some(files) = &stdio {
+        for (file, slot) in files.iter().zip(&mut child_handles) {
+            *slot = file.as_raw_handle();
+            // The pipe ends used by the browser were not made inheritable.
+            // The explicit list excludes every other handle in the process.
+            unsafe { check(SetHandleInformation(*slot, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT))?; }
+        }
+        unsafe { attributes.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &child_handles)?; }
+    }
     // SAFETY: both values have the type their attribute expects and outlive `attributes`' use.
     unsafe {
         attributes.set(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities)?;
         attributes.set(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
     }
     // SAFETY: every pointer refers to a live local; the strings end in NUL and `command` is
-    // writable, as CreateProcessW requires. No handle is inherited. On success the process and
-    // thread handles are new and owned here.
+    // writable, as CreateProcessW requires. Only the explicit pipe list may be inherited.
+    // On success the process and thread handles are new and owned here.
     unsafe {
         let mut startup: STARTUPINFOEXW = zeroed();
         startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
         startup.lpAttributeList = attributes.list();
+        if stdio.is_some() {
+            startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+            [startup.StartupInfo.hStdInput, startup.StartupInfo.hStdOutput, startup.StartupInfo.hStdError] = child_handles;
+        }
         let mut started: PROCESS_INFORMATION = zeroed();
         check(CreateProcessW(
             program.as_ptr(),
             command.as_mut_ptr(),
             null(),
             null(),
-            0,
+            i32::from(stdio.is_some()),
             // No console: its helper process would count against the limit of one.
-            EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | DETACHED_PROCESS,
+            EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT
+                | if stdio.is_some() { CREATE_NO_WINDOW } else { DETACHED_PROCESS },
             environment.as_ptr().cast(),
             folder.as_ptr(),
             from_ref(&startup).cast(),
@@ -106,6 +133,128 @@ pub fn start(name: &str, program: &Path, arguments: &[&str]) -> io::Result<Page>
         ))?;
         drop(OwnedHandle::from_raw_handle(started.hThread));
         Ok(Page { process: OwnedHandle::from_raw_handle(started.hProcess), job, _container: container })
+    }
+}
+
+/// An isolated child with a private inherited control channel. No globally named
+/// endpoint, page-supplied PID, or access to the browser process is required.
+/// This is a bounded laboratory transport, not yet the Servo IPC replacement.
+pub struct ControlledPage {
+    page: Page,
+    input: File,
+    output: File,
+    _diagnostics: File,
+    broker: Arc<Mutex<TransferBroker<OwnedHandle>>>,
+    connection: ConnectionId,
+}
+
+const CONTROL_FRAME_MAX: usize = 64;
+
+impl ControlledPage {
+    pub fn start(
+        name: &str,
+        program: &Path,
+        arguments: &[&str],
+        broker: Arc<Mutex<TransferBroker<OwnedHandle>>>,
+    ) -> io::Result<Self> {
+        let (child_input, input) = private_pipe()?;
+        let (output, child_output) = private_pipe()?;
+        let (diagnostics, child_error) = private_pipe()?;
+        let page = start_inner(name, program, arguments, Some([child_input, child_output, child_error]))?;
+        // Bind the connection to the process and its dedicated pipes on the
+        // browser side; no connection identity can be selected by the page.
+        let connection = broker.lock().map_err(|_| io::Error::other("broker lock poisoned"))?.connect()?;
+        Ok(Self { page, input, output, _diagnostics: diagnostics, broker, connection })
+    }
+
+    /// Trusted callers offer only handles whose rights and purpose were checked
+    /// by the browser; the page never supplies a local path or handle number.
+    pub fn offer(&self, resource: OwnedHandle) -> io::Result<TransferToken> {
+        self.broker.lock().map_err(|_| io::Error::other("broker lock poisoned"))?.issue(self.connection, resource)
+    }
+
+    /// Redeem for this exact page. The original process handle is retained
+    /// from CreateProcessW; it is never reopened using an untrusted PID.
+    /// Return the remote handle number, which is valid only in the child.
+    pub fn redeem(&self, token: TransferToken) -> io::Result<Option<u64>> {
+        let resource = self.broker.lock().map_err(|_| io::Error::other("broker lock poisoned"))?.redeem(self.connection, token);
+        let Some(resource) = resource else { return Ok(None); };
+        let mut remote = null_mut();
+        // SAFETY: both process and resource handles are live and owned in the
+        // browser, and the child cannot choose either. The resource has already
+        // been authorized by the trusted caller. Do not close the remote value locally.
+        unsafe {
+            check(DuplicateHandle(
+                GetCurrentProcess(), resource.as_raw_handle(),
+                self.page.process.as_raw_handle(), &mut remote, 0, 0, DUPLICATE_SAME_ACCESS,
+            ))?;
+        }
+        Ok(Some(remote as usize as u64))
+    }
+
+    /// Small requests only. The laboratory caller must observe strict
+    /// request/reply sequencing. Production traffic will need asynchronous
+    /// bounded writes and explicit cancellation before integration.
+    pub fn write_control(&mut self, bytes: &[u8]) -> io::Result<()> {
+        check_frame(bytes.len())?;
+        self.input.write_all(bytes)
+    }
+
+    /// Read one fixed-size control message without letting an unresponsive page
+    /// block the broker forever. Only the browser owns this reader.
+    pub fn read_control(&mut self, bytes: &mut [u8], timeout: Duration) -> io::Result<()> {
+        check_frame(bytes.len())?;
+        let started = Instant::now();
+        let mut received = 0;
+        while received < bytes.len() {
+            if started.elapsed() >= timeout {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "control frame timed out"));
+            }
+            let mut available = 0u32;
+            unsafe {
+                check(PeekNamedPipe(self.output.as_raw_handle(), null_mut(), 0, null_mut(), &mut available, null_mut()))?;
+            }
+            if available == 0 {
+                std::thread::sleep(Duration::from_millis(2));
+                continue;
+            }
+            let end = bytes.len().min(received + available as usize);
+            let count = self.output.read(&mut bytes[received..end])?;
+            if count == 0 {
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "control pipe closed"));
+            }
+            received += count;
+        }
+        Ok(())
+    }
+
+    pub fn wait(&self, milliseconds: u32) -> io::Result<Option<u32>> {
+        self.page.wait(milliseconds)
+    }
+}
+
+impl Drop for ControlledPage {
+    fn drop(&mut self) {
+        // Recover a poisoned lock only to revoke all of this page's resources.
+        let mut broker = self.broker.lock().unwrap_or_else(|poison| poison.into_inner());
+        broker.disconnect(self.connection);
+    }
+}
+
+fn check_frame(len: usize) -> io::Result<()> {
+    if len == 0 || len > CONTROL_FRAME_MAX {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid control frame size"));
+    }
+    Ok(())
+}
+
+fn private_pipe() -> io::Result<(File, File)> {
+    let (mut read, mut write) = (null_mut(), null_mut());
+    // SAFETY: pointers receive fresh handles. No SECURITY_ATTRIBUTES means
+    // neither is inheritable until the specific child side is allowlisted.
+    unsafe {
+        check(CreatePipe(&mut read, &mut write, null(), 4096))?;
+        Ok((File::from_raw_handle(read), File::from_raw_handle(write)))
     }
 }
 
