@@ -18,6 +18,8 @@ jobs:
           persist-credentials: false
       - name: Install pinned Rust toolchain
         run: rustup toolchain install 1.85.1 --profile minimal
+      - name: Fetch locked Rust dependencies
+        run: cargo +1.85.1 fetch --locked
       - name: Test diagnostic limits
         run: cargo +1.85.1 test --locked --offline --bin nimbo-network-probe
       - name: Compile native Windows diagnostic
