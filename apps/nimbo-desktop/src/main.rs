@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![deny(unsafe_code)]
 
+mod arguments;
 mod browser;
 mod input;
 mod system;
@@ -10,7 +11,6 @@ mod ui;
 use std::any::Any;
 use std::error::Error;
 use std::panic::catch_unwind;
-use std::path::PathBuf;
 use std::process::ExitCode;
 
 use nimbo::address::{self, Destination};
@@ -20,31 +20,11 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::WindowId;
 
+use arguments::arguments;
 use browser::{Browser, Wake};
 
 /// First argument of the processes that Servo starts to run pages.
 const CONTENT_PROCESS: &str = "--content-process";
-const USAGE: &str = "Uso: nimbo [--private] [--profile PASTA] [ENDEREÇO...]";
-
-#[derive(Default)]
-struct Arguments {
-    private: bool,
-    profile: Option<PathBuf>,
-    open: Vec<String>,
-}
-
-fn arguments(mut args: impl Iterator<Item = String>) -> Result<Arguments, String> {
-    let mut parsed = Arguments::default();
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--private" => parsed.private = true,
-            "--profile" => parsed.profile = Some(args.next().ok_or("--profile precisa de uma pasta")?.into()),
-            _ if arg.starts_with("--") => return Err(format!("opção desconhecida: {arg}\n{USAGE}")),
-            _ => parsed.open.push(arg),
-        }
-    }
-    Ok(parsed)
-}
 
 struct App {
     proxy: EventLoopProxy<Wake>,
@@ -101,12 +81,20 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
     if !system::end_pages_with_browser() {
         eprintln!("Nimbo: as páginas podem continuar abertas se o navegador for encerrado à força");
     }
-    let profile = if args.private {
+    let mut profile = if args.private {
         Profile::private()
     } else {
         let dir = args.profile.or_else(profile::default_dir).ok_or("não foi possível localizar a pasta de perfil; use --profile")?;
         Profile::open(&dir).map_err(|e| format!("não foi possível abrir o perfil em {}: {e}", dir.display()))?
     };
+    if let Some(source) = &args.import_history {
+        let result = profile.import_chrome_history(source)
+            .map_err(|error| format!("Não foi possível importar o histórico: {error}"))?;
+        profile.warnings.push(format!(
+            "Histórico: {} visitas importadas; {} registros ignorados; {} duplicados ou antigos.",
+            result.imported, result.skipped, result.duplicate_or_older,
+        ));
+    }
     let open = args.open.iter().filter_map(|a| address::resolve(a, profile.settings.search)).collect();
     let event_loop = EventLoop::<Wake>::with_user_event().build()?;
     let mut app = App { proxy: event_loop.create_proxy(), start: Some((profile, open)), browser: None, error: None };
@@ -136,28 +124,10 @@ fn panic_message(panic: &(dyn Any + Send)) -> String {
 mod tests {
     use super::*;
 
-    fn parse(args: &[&str]) -> Result<Arguments, String> {
-        arguments(args.iter().map(|s| s.to_string()))
-    }
-
-    #[test]
-    fn reads_options_and_addresses() {
-        let args = parse(&["--private", "a.example", "--profile", "/tmp/x", "b.example"]).unwrap();
-        assert!(args.private);
-        assert_eq!(args.profile, Some("/tmp/x".into()));
-        assert_eq!(args.open, ["a.example", "b.example"]);
-    }
-
     #[test]
     fn panics_keep_their_message() {
         assert_eq!(panic_message(&"fixed"), "fixed");
         assert_eq!(panic_message(&String::from("built")), "built");
         assert_eq!(panic_message(&7), "falha interna");
-    }
-
-    #[test]
-    fn rejects_unknown_or_incomplete_options() {
-        assert!(parse(&["--nope"]).is_err());
-        assert!(parse(&["--profile"]).is_err());
     }
 }

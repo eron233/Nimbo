@@ -4,3 +4,7 @@
 pub mod address;
 #[path = "../../src/profile.rs"]
 pub mod profile;
+
+#[cfg(test)]
+#[path = "../../src/arguments.rs"]
+mod arguments;

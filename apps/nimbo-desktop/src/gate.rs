@@ -80,6 +80,10 @@ fn is_loopback(url: &Url) -> bool {
 }
 
 #[cfg(test)]
+#[path = "../vendor/servo-net/nimbo_loopback.rs"]
+mod laboratory_transport_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -1,12 +1,13 @@
 //! Local-only user data: settings, bookmarks, history and the last session.
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
 use crate::address::{Destination, SearchEngine};
@@ -14,6 +15,7 @@ use crate::address::{Destination, SearchEngine};
 pub const MAX_HISTORY: usize = 5_000;
 const HISTORY_COMPACT_AFTER: usize = 256;
 const MAX_HISTORY_LINE: usize = 64 * 1024;
+const MAX_HISTORY_IMPORT_FILE: u64 = 32 * 1024 * 1024;
 /// Bounds are for one explicit bookmark import, not a global bookmark limit.
 const MAX_BOOKMARK_FILE: u64 = 8 * 1024 * 1024;
 const MAX_IMPORT_BYTES: u64 = 64 * 1024 * 1024;
@@ -75,6 +77,73 @@ pub struct Visit {
     pub address: String,
     /// Seconds since the Unix epoch.
     pub at: u64,
+}
+
+/// Counts only; no URLs or titles are disclosed in the import result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HistoryImportReport {
+    pub read: usize,
+    pub imported: usize,
+    pub skipped: usize,
+    pub duplicate_or_older: usize,
+}
+
+// Chrome's documented portability export uses UNIX microseconds and a
+// "Browser History" array. Do not inspect Typed Url, sessions, client IDs,
+// favicons, encrypted entries, or any other export fields.
+#[derive(Deserialize)]
+struct ChromeHistoryExport {
+    #[serde(rename = "Browser History", deserialize_with = "read_chrome_history_entries")]
+    history: ChromeHistoryBatch,
+}
+
+struct ChromeHistoryBatch {
+    visits: BTreeMap<(u64, String), String>,
+    read: usize,
+    skipped: usize,
+}
+
+fn read_chrome_history_entries<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<ChromeHistoryBatch, D::Error> {
+    struct Entries;
+    impl<'de> Visitor<'de> for Entries {
+        type Value = ChromeHistoryBatch;
+        fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+            formatter.write_str("Chrome Browser History array")
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<ChromeHistoryBatch, A::Error> {
+            let mut batch = ChromeHistoryBatch { visits: BTreeMap::new(), read: 0, skipped: 0 };
+            // Reject implausibly future records so a damaged export cannot
+            // evict the real recent history merely with a huge timestamp.
+            let latest = SystemTime::now().duration_since(UNIX_EPOCH)
+                .map_or(86_400, |now| now.as_secs().saturating_add(86_400));
+            // Consume one entry at a time; keep only the newest MAX_HISTORY
+            // unique entries, independent of the order of the export file.
+            while let Some(item) = seq.next_element::<serde_json::Value>()? {
+                batch.read += 1;
+                let Some(address) = item["url"].as_str().and_then(canonical_import_url) else {
+                    batch.skipped += 1;
+                    continue;
+                };
+                let Some(micros) = item["time_usec"].as_u64() else {
+                    batch.skipped += 1;
+                    continue;
+                };
+                let title = item["title"].as_str().unwrap_or_default();
+                if title.len() > MAX_IMPORTED_TITLE || address.len() > MAX_IMPORTED_URL || micros / 1_000_000 > latest {
+                    batch.skipped += 1;
+                    continue;
+                }
+                // Nimbo's persisted timestamps have second resolution.
+                let key = (micros / 1_000_000, address);
+                batch.visits.entry(key).or_insert_with(|| title.to_owned());
+                if batch.visits.len() > MAX_HISTORY {
+                    batch.visits.pop_first();
+                }
+            }
+            Ok(batch)
+        }
+    }
+    deserializer.deserialize_seq(Entries)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -222,6 +291,68 @@ impl Profile {
         Ok(count)
     }
 
+    /// Import only a user-selected Chrome History JSON export. Never open
+    /// Chrome/Edge databases, authentication stores, or background services.
+    /// The existing bounded history is merged by timestamp and canonical URL.
+    pub fn import_chrome_history(&mut self, source: &Path) -> io::Result<HistoryImportReport> {
+        let Some(destination) = self.dir.as_ref().map(|dir| dir.join("history.jsonl")) else {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "Importação de histórico indisponível no modo privado."));
+        };
+        #[cfg(windows)]
+        if matches!(source.components().next(), Some(std::path::Component::Prefix(prefix))
+            if matches!(prefix.kind(), std::path::Prefix::UNC(..) | std::path::Prefix::VerbatimUNC(..)
+                | std::path::Prefix::DeviceNS(..) | std::path::Prefix::Verbatim(..)))
+        {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Escolha um arquivo de histórico local."));
+        }
+        let metadata = ordinary_metadata(source).filter(|m| m.is_file())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Escolha um arquivo JSON de histórico comum, não um link ou pasta."))?;
+        if source == destination || fs::canonicalize(source).ok().zip(fs::canonicalize(&destination).ok())
+            .is_some_and(|(source, target)| source == target)
+        {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "O arquivo de origem não pode ser o histórico ativo do Nimbo."));
+        }
+        if metadata.len() > MAX_HISTORY_IMPORT_FILE {
+            return Err(history_import_limit());
+        }
+        let file = File::open(source)?;
+        let mut reader = BufReader::new(file).take(MAX_HISTORY_IMPORT_FILE + 1);
+        // serde ignores unrelated top-level fields without storing them.
+        let parsed = serde_json::from_reader::<_, ChromeHistoryExport>(&mut reader);
+        if reader.limit() == 0 {
+            return Err(history_import_limit());
+        }
+        let batch = parsed.map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "O arquivo não é uma exportação JSON de histórico do Chrome válida."))?.history;
+        drop(reader);
+
+        let seen: BTreeSet<(u64, String)> = self.history.iter().filter_map(|visit|
+            canonical_import_url(&visit.address).map(|address| (visit.at, address))).collect();
+        let mut merged: Vec<(Visit, bool)> = self.history.iter().cloned().map(|visit| (visit, false)).collect();
+        for ((at, address), title) in batch.visits {
+            if !seen.contains(&(at, address.clone())) {
+                merged.push((Visit { title, address, at }, true));
+            }
+        }
+        merged.sort_by_key(|(visit, _)| visit.at);
+        let excess = merged.len().saturating_sub(MAX_HISTORY);
+        merged.drain(..excess);
+        let imported = merged.iter().filter(|(_, added)| *added).count();
+        let report = HistoryImportReport {
+            read: batch.read,
+            imported,
+            skipped: batch.skipped,
+            duplicate_or_older: batch.read - batch.skipped - imported,
+        };
+        if imported != 0 {
+            let next: Vec<_> = merged.into_iter().map(|(visit, _)| visit).collect();
+            write_history_snapshot(&destination, &next)?;
+            self.history = next;
+            self.history_overflow = 0;
+            self.history_needs_repair = false;
+        }
+        Ok(report)
+    }
+
     /// Append one line per visit, compacting in batches while the browser runs.
     /// Private mode records nothing.
     pub fn record_visit(&mut self, title: &str, address: &str) -> io::Result<()> {
@@ -331,15 +462,7 @@ impl Profile {
     }
 
     fn compact_history(&mut self, path: &Path) -> io::Result<()> {
-        write_atomic_with(path, |file| {
-            // Stream the bounded history to avoid a second in-memory copy.
-            let mut writer = io::BufWriter::new(file);
-            for visit in &self.history {
-                serde_json::to_writer(&mut writer, visit)?;
-                writer.write_all(b"\n")?;
-            }
-            writer.flush()
-        })?;
+        write_history_snapshot(path, &self.history)?;
         self.history_overflow = 0;
         self.history_needs_repair = false;
         Ok(())
@@ -477,6 +600,22 @@ fn preserve_damaged(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<String> 
         return Ok(kept);
     }
     Err(io::Error::new(io::ErrorKind::AlreadyExists, "Não foi possível guardar outra cópia do arquivo danificado."))
+}
+
+fn history_import_limit() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "Arquivo de histórico excede 32 MiB; nenhum registro foi alterado.")
+}
+
+fn write_history_snapshot(path: &Path, visits: &[Visit]) -> io::Result<()> {
+    write_atomic_with(path, |file| {
+        // Stream the bounded history to avoid a second in-memory copy.
+        let mut writer = io::BufWriter::new(file);
+        for visit in visits {
+            serde_json::to_writer(&mut writer, visit)?;
+            writer.write_all(b"\n")?;
+        }
+        writer.flush()
+    })
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -769,6 +908,102 @@ mod tests {
         p.save_session(session.clone()).unwrap();
         assert_eq!(fs::read(dir.0.join("session.tmp")).unwrap(), b"previous interrupted write");
         assert_eq!(Profile::open(&dir.0).unwrap().session, session);
+    }
+
+    #[test]
+    fn chrome_history_export_import_is_explicit_bounded_and_idempotent() {
+        let dir = Temp::new("chrome-history");
+        fs::create_dir_all(&dir.0).unwrap();
+        let source = dir.0.join("History.json");
+        let fixture = br#"{"Browser History":[
+            {"title":"novo","url":"https://example.com/b","time_usec":3000123,"client_id":"ignored","favicon_url":"https://not-fetched.example/"},
+            {"title":"antigo","url":"https://EXAMPLE.com","time_usec":1000123},
+            {"title":"same second","url":"https://example.com/","time_usec":1000456},
+            "Your data is encrypted and cannot be exported",
+            {"title":"unsafe","url":"javascript:alert(1)","time_usec":2000000},
+            {"title":"secret","url":"https://alice:secret@example.com/","time_usec":2000000},
+            {"title":"file","url":"file:///C:/Synthetic/private.txt","time_usec":2000000},
+            {"title":"missing time","url":"https://valid.example/"},
+            {"title":"future","url":"https://future.example/","time_usec":18446744073709551615}
+        ],"Typed Url":[]}"#;
+        fs::write(&source, fixture).unwrap();
+        let mut p = Profile::open(&dir.0.join("profile")).unwrap();
+        let report = p.import_chrome_history(&source).unwrap();
+        assert_eq!((report.read, report.imported, report.skipped, report.duplicate_or_older), (9, 2, 6, 1));
+        assert_eq!(p.history.iter().map(|v| (v.address.as_str(), v.at)).collect::<Vec<_>>(),
+            [("https://example.com/", 1), ("https://example.com/b", 3)]);
+        assert_eq!(p.import_chrome_history(&source).unwrap().imported, 0);
+        let persisted = fs::read_to_string(dir.0.join("profile/history.jsonl")).unwrap();
+        assert!(!persisted.contains("client_id"));
+        assert!(!persisted.contains("not-fetched"));
+        assert!(!persisted.contains("alice:secret"));
+        assert_eq!(Profile::open(&dir.0.join("profile")).unwrap().history, p.history);
+        assert_eq!(fs::read(&source).unwrap(), fixture);
+    }
+
+    #[test]
+    fn chrome_history_keeps_most_recent_visits_across_existing_and_imported() {
+        let dir = Temp::new("chrome-history-retention");
+        fs::create_dir_all(&dir.0).unwrap();
+        let source = dir.0.join("History.json");
+        let visits: Vec<_> = (0..MAX_HISTORY + 10).rev().map(|i| serde_json::json!({
+            "title": format!("visit {i}"), "url": format!("https://e.example/{i}"), "time_usec": (i as u64) * 1_000_000
+        })).collect();
+        fs::write(&source, serde_json::to_vec(&serde_json::json!({"Browser History": visits})).unwrap()).unwrap();
+        let mut p = Profile::open(&dir.0.join("profile")).unwrap();
+        p.record_visit("existing", "https://existing.example/").unwrap();
+        let existing = p.history[0].clone();
+        let report = p.import_chrome_history(&source).unwrap();
+        assert_eq!(p.history.len(), MAX_HISTORY);
+        assert_eq!(p.history[0].at, 11);
+        assert_eq!(p.history.last(), Some(&existing));
+        assert_eq!(report.imported, MAX_HISTORY - 1);
+        assert_eq!(report.duplicate_or_older, 11);
+        assert_eq!(Profile::open(&dir.0.join("profile")).unwrap().history, p.history);
+    }
+
+    #[test]
+    fn private_history_import_never_reads_a_source() {
+        let dir = Temp::new("private-history-import");
+        let mut p = Profile::private();
+        assert_eq!(p.import_chrome_history(&dir.0.join("nonexistent.json")).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert!(p.history.is_empty());
+    }
+
+    #[test]
+    fn invalid_history_export_does_not_touch_existing_history() {
+        let dir = Temp::new("invalid-history-import");
+        fs::create_dir_all(&dir.0).unwrap();
+        let source = dir.0.join("History.json");
+        let mut p = Profile::open(&dir.0.join("profile")).unwrap();
+        p.record_visit("existing", "https://existing.example/").unwrap();
+        let before = p.history.clone();
+        let persisted = fs::read(dir.0.join("profile/history.jsonl")).unwrap();
+        for json in [br#"{"Typed Url":[]}"#.as_slice(), br#"{"Browser History":[{"url":"https://e.example/","time_usec":1}"#.as_slice()] {
+            fs::write(&source, json).unwrap();
+            assert!(p.import_chrome_history(&source).is_err());
+            assert_eq!(p.history, before);
+            assert_eq!(fs::read(dir.0.join("profile/history.jsonl")).unwrap(), persisted);
+        }
+        File::create(&source).unwrap().set_len(MAX_HISTORY_IMPORT_FILE + 1).unwrap();
+        assert!(p.import_chrome_history(&source).is_err());
+        assert_eq!(p.history, before);
+    }
+
+    #[test]
+    fn failed_history_import_snapshot_is_retryable() {
+        let dir = Temp::new("history-import-write");
+        fs::create_dir_all(&dir.0).unwrap();
+        let source = dir.0.join("History.json");
+        fs::write(&source, br#"{"Browser History":[{"url":"https://e.example/","time_usec":1000000}]}"#).unwrap();
+        let mut p = Profile::open(&dir.0.join("profile")).unwrap();
+        let dest = dir.0.join("profile/history.jsonl");
+        fs::create_dir(&dest).unwrap();
+        assert!(p.import_chrome_history(&source).is_err());
+        assert!(p.history.is_empty());
+        fs::remove_dir(&dest).unwrap();
+        assert_eq!(p.import_chrome_history(&source).unwrap().imported, 1);
+        assert_eq!(Profile::open(&dir.0.join("profile")).unwrap().history, p.history);
     }
 
     #[test]

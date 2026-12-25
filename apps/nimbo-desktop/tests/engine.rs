@@ -74,6 +74,7 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<String>>) {
         "/two" => ("200 OK", "text/html", "<title>two</title>"),
         "/three" => ("200 OK", "text/html", "<title>three</title>"),
         "/verified-target" => ("200 OK", "text/html", "<title>redirect destination</title>"),
+        "/alias-target" => ("200 OK", "text/html", "<title>loopback alias destination</title>"),
         "/text" => ("200 OK", "text/html", TEXT),
         "/contract-cache" => ("200 OK", "text/html", "<!doctype html><title>contract</title>"),
         "/popup" => ("200 OK", "text/html", "<title>p</title><script>window.open('/')</script>"),
@@ -279,6 +280,24 @@ fn main() {
     }
     assert_eq!(view.page_title().as_deref(), Some("redirect destination"));
     println!("ok: loopback redirect reaches its verified target");
+
+    // Localhost aliases must work without reliance on system DNS/hosts files.
+    // Both HTTP and WebSocket use the same numeric loopback transport guard.
+    let local_port = Url::parse(&base).unwrap().port().unwrap();
+    let alias = format!("nimbo-lab.localhost:{local_port}");
+    bench.load(&view, &format!("http://{alias}/alias-target"));
+    assert_eq!(view.page_title().as_deref(), Some("loopback alias destination"));
+    assert!(seen.lock().unwrap().iter().any(|p| p == "/alias-target"), "loopback alias HTTP request never reached the local listener");
+    let socket = format!(
+        "window.aliasSocketDone = false; const ws = new WebSocket('ws://{alias}/socket-alias'); ws.onerror = ws.onopen = () => window.aliasSocketDone=true; 0"
+    );
+    bench.script(&view, &socket);
+    let start = Instant::now();
+    while bench.script(&view, "window.aliasSocketDone") != JSValue::Boolean(true) {
+        assert!(start.elapsed() < LIMIT, "loopback alias WebSocket attempt did not finish");
+    }
+    assert!(seen.lock().unwrap().iter().any(|p| p == "/socket-alias"), "allowed loopback alias WebSocket never reached the local listener");
+    println!("ok: HTTP and WebSocket localhost aliases reach the local listener");
 
     // The ad blocker must evaluate the destination of a redirect too, not
     // merely its initial URL. Remove the earlier per-site exception.

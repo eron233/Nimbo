@@ -38,10 +38,11 @@ use tungstenite::protocol::CloseFrame;
 use tungstenite::{ClientRequestBuilder, Message};
 
 use crate::async_runtime::spawn_task;
-use crate::connector::TlsConfig;
+use crate::connector::{TlsConfig, connect_nimbo_loopback};
 use crate::cookie::ServoCookie;
 use crate::hosts::replace_host;
 use crate::http_loader::HttpState;
+use crate::nimbo_loopback;
 
 /// Create a Request object for the initial HTTP request.
 /// This request contains `Origin`, `Sec-WebSocket-Protocol`, `Authorization`,
@@ -322,11 +323,13 @@ pub(crate) async fn start_websocket(
     let mut dom_receiver = setup_dom_listener(dom_action_receiver, initiated_close.clone());
 
     let url = client.url();
-    let host = replace_host(url.host_str().expect("URL has no host"));
     let mut net_url = client.url().into_url();
-    net_url
-        .set_host(Some(&host))
-        .map_err(|e| Error::Url(UrlError::UnableToConnect(e.to_string())))?;
+    if !nimbo_loopback::LOCKED {
+        let host = replace_host(url.host_str().ok_or_else(|| Error::Url(UrlError::NoHostName))?);
+        net_url
+            .set_host(Some(&host))
+            .map_err(|e| Error::Url(UrlError::UnableToConnect(e.to_string())))?;
+    }
 
     let domain = net_url
         .host()
@@ -338,7 +341,12 @@ pub(crate) async fn start_websocket(
     // Race the entire connection attempt (including DNS, TCP and TLS) against
     // cancellation, so a stalled handshake cannot retain the DOM callback.
     let connection = async {
-        let try_socket = TcpStream::connect((&*domain.to_string(), port)).await;
+        let hostname = domain.to_string();
+        let try_socket = if nimbo_loopback::LOCKED {
+            connect_nimbo_loopback(&hostname, port).await
+        } else {
+            TcpStream::connect((&*hostname, port)).await
+        };
         let socket = try_socket.map_err(Error::Io)?;
         let connector = TlsConnector::from(Arc::new(tls_config));
 

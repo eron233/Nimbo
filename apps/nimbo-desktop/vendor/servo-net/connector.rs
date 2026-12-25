@@ -36,6 +36,7 @@ use tower::Service;
 
 use crate::async_runtime::spawn_task;
 use crate::hosts::replace_host;
+use crate::nimbo_loopback;
 
 pub const BUF_SIZE: usize = 32768;
 
@@ -59,6 +60,18 @@ impl ServoHttpConnector {
     }
 }
 
+// Both HTTP(S) and WebSocket connections use numeric socket addresses here.
+// A hostile resolver or HOST_FILE mapping cannot redirect a local alias.
+// This also lets localhost reach either address family without doing DNS.
+pub(crate) async fn connect_nimbo_loopback(host: &str, port: u16) -> io::Result<TcpStream> {
+    let (addresses, size) = nimbo_loopback::targets(host, port)?;
+    let timeout = Duration::from_secs(pref!(network_connection_timeout));
+    // ToSocketAddrs for a slice of SocketAddr does not resolve host names.
+    tokio::time::timeout(timeout, TcpStream::connect(&addresses[..size]))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Nimbo loopback connect timed out"))?
+}
+
 impl Service<Destination> for ServoHttpConnector {
     type Response = TokioIo<TcpStream>;
     type Error = ConnectionError;
@@ -66,6 +79,20 @@ impl Service<Destination> for ServoHttpConnector {
         std::pin::Pin<Box<dyn Future<Output = Result<TokioIo<TcpStream>, ConnectionError>> + Send>>;
 
     fn call(&mut self, dest: Destination) -> Self::Future {
+        if nimbo_loopback::LOCKED {
+            return Box::pin(async move {
+                let connect = async {
+                    let host = dest.host().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing host"))?;
+                    let port = dest.port_u16().or_else(|| match dest.scheme_str() {
+                        Some("http") => Some(80),
+                        Some("https") => Some(443),
+                        _ => None,
+                    }).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing port"))?;
+                    connect_nimbo_loopback(host, port).await.map(TokioIo::new)
+                };
+                connect.await.map_err(|error| ConnectionError::HttpError(BoxError::from(error)))
+            });
+        }
         // Perform host replacement when making the actual TCP connection.
         let mut new_dest = dest.clone();
         let mut parts = dest.into_parts();
@@ -644,6 +671,11 @@ impl Service<Destination> for ProxyConnector {
     }
 
     fn call(&mut self, req: Destination) -> Self::Future {
+        if nimbo_loopback::LOCKED {
+            // In the laboratory, bypass both proxy tunnel negotiation and proxy
+            // exceptions. The actual connector rejects every non-loopback target.
+            return Box::pin(self.client.call(req).map_err(|error| ConnectionError::ProxyError(BoxError::from(error))));
+        }
         match self.matcher.intercept(&req) {
             Some(intercept) => {
                 let mut tunnel = Tunnel::new(intercept.uri().clone(), self.client.clone());
