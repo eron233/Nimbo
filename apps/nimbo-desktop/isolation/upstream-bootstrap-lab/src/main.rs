@@ -19,9 +19,28 @@ fn main() {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
+    use ipc_channel::ipc::{self, IpcReceiver, IpcSender, IpcSharedMemory, windows_decode_content, windows_encode_content};
+    use nimbo_ipc_upstream_bootstrap_lab::{offer_content, receive_content};
+    type Content = (u32, IpcSender<u32>, IpcReceiver<u32>, IpcSharedMemory, Vec<u8>);
+
     const LIMIT: Duration = Duration::from_secs(10);
     const REQUEST: &[u8] = b"real upstream IPC bootstrap";
     const RESPONSE: &[u8] = b"AppContainer used actual ipc-channel endpoints";
+
+    if std::env::args().nth(1).as_deref() == Some("--isolated-content-child") {
+        // SAFETY: inherited dedicated bridge, same trusted binary initially,
+        // no renderer/script initialized or public web access.
+        let mut client = unsafe { IpcChildClient::from_inherited_control(std::io::stdin().lock(), std::io::stdout().lock()) };
+        let (magic, tx, rx, mapping, large): Content = receive_content(&mut client).unwrap();
+        assert_eq!(magic, 42);
+        assert_eq!(&*mapping, b"actual IpcSharedMemory in nested packet");
+        assert_eq!(large, vec![0x5a; 32 * 1024]); // exceeds the former 4KiB one-shot frame
+        // Only child-local ordinary IPC: no privileged receiver is exposed to
+        // the old Windows wire parser during this bootstrap proof.
+        tx.send(2026).unwrap();
+        assert_eq!(rx.try_recv_timeout(LIMIT).unwrap(), 2026);
+        return;
+    }
 
     if std::env::args().nth(1).as_deref() == Some("--isolated-ipc-child") {
         // SAFETY: these stdin/stdout endpoints are passed exclusively by
@@ -89,6 +108,43 @@ fn main() {
     parent_sender.send_once(REQUEST).unwrap();
     assert_eq!(parent_receiver.recv_once(LIMIT).unwrap(), RESPONSE);
     assert_eq!(bridge.wait(10_000).unwrap(), Some(0));
+
+    // Actual serde channel + mapping resources packaged into one content packet.
+    // Parent does not receive any ordinary ipc-channel messages from the page.
+    let raw = Arc::new(Mutex::new(TransferBroker::<OwnedHandle>::new(64, 64, LIMIT).unwrap()));
+    let typed = Arc::new(Mutex::new(IpcResourceBroker::<OwnedHandle>::new(
+        64, 64, LIMIT, IpcOobLimits::new(8 * 1024 * 1024, 8 * 1024 * 1024, 0).unwrap(),
+    ).unwrap()));
+    let page = ControlledPage::start(&format!("Nimbo.Content.{}", std::process::id()), &program,
+        &["--isolated-content-child"], raw).unwrap();
+    let mut bridge = IpcPageBridge::new(page, typed).unwrap();
+    let (tx, rx) = ipc::channel::<u32>().unwrap();
+    let content: Content = (42, tx, rx, IpcSharedMemory::from_bytes(b"actual IpcSharedMemory in nested packet"), vec![0x5a; 32 * 1024]);
+    offer_content(&mut bridge, content, LIMIT).unwrap();
+    assert_eq!(bridge.wait(10_000).unwrap(), Some(0));
+    println!("ok: real postcard nested IpcSender/IpcReceiver/IpcSharedMemory imported in AppContainer; 32KiB payload");
+
+    // Exercise the new decoder failure paths using known local endpoints.
+    let (tx, rx) = ipc::channel::<u8>().unwrap();
+    let mut encoded = windows_encode_content((tx, rx)).unwrap();
+    encoded.channels.swap(0, 1);
+    assert!(unsafe { windows_decode_content::<(IpcSender<u8>, IpcReceiver<u8>)>(encoded) }.is_err());
+    let (tx, _rx) = ipc::channel::<u8>().unwrap();
+    let mut encoded = windows_encode_content((tx.clone(), tx)).unwrap();
+    encoded.data = vec![0, 0]; // two claims on one endpoint
+    assert!(unsafe { windows_decode_content::<(IpcSender<u8>, IpcSender<u8>)>(encoded) }.is_err());
+    let (tx, _rx) = ipc::channel::<u8>().unwrap();
+    let mut encoded = windows_encode_content(tx).unwrap();
+    encoded.data = vec![127]; // out-of-bounds endpoint index
+    assert!(unsafe { windows_decode_content::<IpcSender<u8>>(encoded) }.is_err());
+    let (tx, _rx) = ipc::channel::<u8>().unwrap();
+    let encoded = windows_encode_content(tx).unwrap();
+    assert!(unsafe { windows_decode_content::<u8>(encoded) }.is_err()); // unused endpoint
+    let mut encoded = windows_encode_content(23u8).unwrap();
+    encoded.data.push(24);
+    assert!(unsafe { windows_decode_content::<u8>(encoded) }.is_err()); // trailing byte
+    assert_eq!(unsafe { windows_decode_content::<u8>(windows_encode_content(23u8).unwrap()) }.unwrap(), 23);
+    println!("ok: content decoder rejects wrong-role, duplicate/out-of-bounds index, unused resources and trailing bytes");
 
     // The strict bootstrap decoder rejects absurd sizes before allocating.
     let (malformed_sender, strict_receiver) = windows_bootstrap_channel().unwrap();

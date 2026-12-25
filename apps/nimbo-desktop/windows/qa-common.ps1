@@ -66,10 +66,10 @@ function New-QaEvidence([string]$Base) {
     return $path
 }
 
-function Start-QaProcess([string]$Exe, [string[]]$Arguments, [string]$Profile) {
+function Start-QaProcess([string]$Exe, [string[]]$Arguments, [string]$Profile, [string]$LaunchDirectory = '') {
     $info = [Diagnostics.ProcessStartInfo]::new()
     $info.FileName = $Exe
-    $info.WorkingDirectory = Split-Path -Parent $Exe
+    $info.WorkingDirectory = if ($LaunchDirectory) { (Resolve-Path -LiteralPath $LaunchDirectory).Path } else { Split-Path -Parent $Exe }
     $info.UseShellExecute = $false
     # Guard against an inherited NIMBO_PROFILE referring to the actual user's data.
     $info.Environment['NIMBO_PROFILE'] = $Profile

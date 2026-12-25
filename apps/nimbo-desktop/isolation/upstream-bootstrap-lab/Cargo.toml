@@ -10,3 +10,4 @@ publish = false
 [dependencies]
 nimbo-isolation = { path = ".." }
 ipc-channel = { path = "vendor/ipc-channel-0.23.2" }
+serde = "1"

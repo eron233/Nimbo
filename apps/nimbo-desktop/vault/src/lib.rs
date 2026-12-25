@@ -34,6 +34,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
+pub mod management;
+
 const OUTER_MAGIC: &[u8; 8] = b"NMBVLT1\0";
 const PAYLOAD_MAGIC: &[u8; 8] = b"NMBCRD1\0";
 const ENTROPY: &[u8] = b"Nimbo credential vault / DPAPI / v1"; // domain separation, not a secret
@@ -66,6 +68,23 @@ impl Secret {
             return Err(invalid());
         }
         Ok(Self(value))
+    }
+
+    /// Decode a native password field with one exact allocation. The caller
+    /// must wipe the UTF-16 input buffer; this value wipes its own allocation.
+    pub fn from_utf16(value: &[u16]) -> io::Result<Self> {
+        if value.is_empty() || value.len() > MAX_PASSWORD || value.contains(&0) {
+            return Err(invalid());
+        }
+        let bytes = char::decode_utf16(value.iter().copied()).try_fold(0usize, |n, c| {
+            c.map(|c| n + c.len_utf8()).map_err(|_| invalid())
+        })?;
+        if bytes > MAX_PASSWORD { return Err(invalid()); }
+        let mut text = Zeroizing::new(String::with_capacity(bytes));
+        for c in char::decode_utf16(value.iter().copied()) {
+            text.push(c.map_err(|_| invalid())?);
+        }
+        Ok(Self(text))
     }
 
     pub fn expose(&self) -> &str {
@@ -151,6 +170,16 @@ impl Vault {
             return Ok(true);
         }
         Ok(false)
+    }
+
+    /// Explicit local management only; return identifiers, never secrets.
+    pub fn list(&self) -> io::Result<Vec<management::CredentialKey>> {
+        let _lock = self.lock()?;
+        let mut keys: Vec<_> = self.load()?.into_iter().map(|record| {
+            management::CredentialKey { origin: record.origin, username: record.username }
+        }).collect();
+        keys.sort_unstable();
+        Ok(keys)
     }
 
     fn lock(&self) -> io::Result<File> {
@@ -524,4 +553,63 @@ mod tests {
         assert!(vault.put(URL, &"u".repeat(1025), synthetic()).is_err());
         assert!(!dir.path().exists());
     }
+
+    #[test]
+    fn local_management_lists_only_keys_and_requires_consent_for_mutations() {
+        use management::*;
+        let dir = Fixture::new();
+        let mut vault = persistent_vault(Some(&dir.0)).unwrap();
+        let key = CredentialKey::manual("https://ACCOUNT.example.test:443/", USERNAME).unwrap();
+        assert_eq!(key.origin(), URL);
+        assert!(vault.list().unwrap().is_empty());
+        assert!(!save_with_prompt(&mut vault, &key, |_| Ok(None)).unwrap());
+        assert!(!dir.path().exists());
+        assert!(save_with_prompt(&mut vault, &key, |seen| {
+            assert!(seen == &key);
+            Ok(Some(synthetic()))
+        }).unwrap());
+        let keys = vault.list().unwrap();
+        assert_eq!(keys.len(), 1);
+        assert!(keys[0] == key);
+        assert!(!save_with_prompt(&mut vault, &key, |_| Ok(None)).unwrap());
+        assert_eq!(vault.get(URL, USERNAME).unwrap().unwrap().expose(), PASSWORD);
+        assert!(save_with_prompt(&mut vault, &key, |_| Ok(Some(Secret::new("synthetic-new".into()).unwrap()))).unwrap());
+        assert_eq!(vault.get(URL, USERNAME).unwrap().unwrap().expose(), "synthetic-new");
+        assert!(!remove_with_confirmation(&mut vault, &key, |_| false).unwrap());
+        assert_eq!(vault.list().unwrap().len(), 1);
+        assert!(remove_with_confirmation(&mut vault, &key, |shown| shown == &key).unwrap());
+        assert!(vault.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn management_refuses_private_profile_and_misleading_targets_before_prompt() {
+        use management::*;
+        assert!(persistent_vault(None).is_err());
+        for input in ["http://account.example.test", "https://user@account.example.test",
+            "https://account.example.test/path", "https://account.example.test/?q=x",
+            "https://account.example.test/#123", "https://account.example.test/a/..",
+            "https:///account.example.test", "https://account.example.test\\", "https://account.example.test/\n"]
+        {
+            assert!(CredentialKey::manual(input, USERNAME).is_err());
+        }
+        for user in ["", "name\nspoof", "name\u{202e}spoof"] {
+            assert!(CredentialKey::manual(URL, user).is_err());
+        }
+        let legacy = CredentialKey { origin: URL.into(), username: "\nlegacy".into() };
+        let dir = Fixture::new();
+        let mut vault = persistent_vault(Some(&dir.0)).unwrap();
+        assert!(save_with_prompt(&mut vault, &legacy, |_| panic!("invalid target should not prompt")).is_err());
+        assert!(!dir.path().exists());
+    }
+
+    #[test]
+    fn native_utf16_password_decoder_rejects_nul_and_invalid_surrogate() {
+        assert!(Secret::from_utf16(&[]).is_err());
+        assert!(Secret::from_utf16(&[0xD800]).is_err());
+        assert!(Secret::from_utf16(&[b'a' as u16, 0, b'b' as u16]).is_err());
+        let encoded: Vec<u16> = "SYNTHETIC-😀-PASSWORD".encode_utf16().collect();
+        let decoded = Secret::from_utf16(&encoded).unwrap();
+        assert_eq!(decoded.expose(), "SYNTHETIC-😀-PASSWORD");
+    }
+
 }

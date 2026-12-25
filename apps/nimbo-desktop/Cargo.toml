@@ -8,6 +8,7 @@ description = "Nimbo: privacy-first desktop browser on the Servo engine"
 
 # Isolated from the root workspace: the laboratory core stays dependency-free and offline.
 [workspace]
+exclude = ["vault"]
 
 [patch.crates-io]
 # surfman 0.14.0 with one change, in src/angle/connection.rs: draw on Intel graphics when present.
@@ -45,9 +46,11 @@ url = "2"
 winit = "0.30.13"
 
 [target.'cfg(windows)'.dependencies]
+nimbo-vault = { path = "vault" }
 # Draw through ANGLE on Direct3D 11. The default needs an OpenGL 3.2 driver, which old Intel
 # graphics (HD 2000) do not have. libEGL.dll and libGLESv2.dll must ship next to nimbo.exe.
 servo = { version = "=0.9.0", default-features = false, features = ["no-wgl"] }
+windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common"] }
 windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(windows)'.build-dependencies]

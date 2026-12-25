@@ -23,6 +23,7 @@ use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::window::{Fullscreen, Window};
 
 use crate::input;
+use crate::native_file_dialog::{self, FileChoice};
 use crate::ui::{self, Action};
 
 /// Initial size of the page and interface, in logical pixels.
@@ -586,11 +587,27 @@ impl Browser {
                 };
                 self.state.notice = Some(message.into());
             },
-            Action::ImportBookmarks => match self.profile.import_bookmarks(&profile::other_browsers()) {
-                Ok(0) => self.state.notice = Some("Nenhum favorito novo encontrado no Chrome ou no Edge.".into()),
-                Ok(added) => self.state.notice = Some(format!("{added} favoritos importados.")),
-                Err(error) => self.report(Err(error), "salvar os favoritos"),
+            Action::ImportBookmarks => {
+                if self.profile.is_private() {
+                    self.state.notice = Some("Importação indisponível na janela privada.".into());
+                } else {
+                    match self.profile.import_bookmarks(&profile::other_browsers()) {
+                        Ok(0) => self.state.notice = Some("Nenhum favorito novo encontrado no Chrome ou no Edge.".into()),
+                        Ok(added) => self.state.notice = Some(format!("{added} favoritos importados.")),
+                        Err(error) => self.report(Err(error), "salvar os favoritos"),
+                    }
+                }
             },
+            Action::ImportHistory => self.choose_profile_file(FileChoice::ImportHistory),
+            Action::ImportBookmarksHtml => self.choose_profile_file(FileChoice::ImportBookmarks),
+            Action::ExportBookmarksHtml => self.choose_profile_file(FileChoice::ExportBookmarks),
+            Action::ExportHistory => self.choose_profile_file(FileChoice::ExportHistory),
+            #[cfg(windows)]
+            Action::ListCredentials => self.manage_credentials(crate::vault_dialog::Operation::List),
+            #[cfg(windows)]
+            Action::SaveCredential(site, user) => self.manage_credentials(crate::vault_dialog::Operation::Save(site, user)),
+            #[cfg(windows)]
+            Action::RemoveCredential(key) => self.manage_credentials(crate::vault_dialog::Operation::Remove(key)),
             Action::Find(step) => {
                 if let (Some(find), Some(view)) = (&self.state.find, self.view()) {
                     self.host.find(&view, &find.text, step);
@@ -601,6 +618,75 @@ impl Browser {
                 self.focus_page(self.view().is_some());
             },
             Action::Answered => self.host.user_acted(),
+        }
+    }
+
+    fn choose_profile_file(&mut self, choice: FileChoice) {
+        if !self.tabs.active().is_some_and(|tab| matches!(&tab.destination, Destination::Page(Page::Settings))) {
+            return;
+        }
+        // The action originates only in trusted browser settings. Even a
+        // synthetic action must not read or export a private profile.
+        if self.profile.is_private() {
+            self.state.notice = Some("Importação e exportação indisponíveis na janela privada.".into());
+            return;
+        }
+        let owner = self.window.window_handle().ok().and_then(|handle| {
+            match handle.as_raw() {
+                winit::raw_window_handle::RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+                _ => None,
+            }
+        });
+        let Some(owner) = owner else {
+            self.state.notice = Some("Seletor de arquivos disponível apenas em uma janela Windows.".into());
+            return;
+        };
+        let selected = match native_file_dialog::choose(owner, choice) {
+            Ok(Some(path)) => path,
+            Ok(None) => return, // Cancellation does not read or write anything.
+            Err(error) => {
+                self.report(Err(error), "selecionar o arquivo");
+                return;
+            }
+        };
+        let result = match choice {
+            FileChoice::ImportHistory => self.profile.import_chrome_history(&selected).map(|report|
+                format!("Histórico: {} visitas importadas; {} ignoradas; {} duplicadas ou antigas.",
+                    report.imported, report.skipped, report.duplicate_or_older)),
+            FileChoice::ImportBookmarks => self.profile.import_bookmarks_html(&selected)
+                .map(|count| format!("{count} favoritos importados.")),
+            FileChoice::ExportBookmarks => self.profile.export_bookmarks_html(&selected)
+                .map(|count| format!("{count} favoritos exportados.")),
+            FileChoice::ExportHistory => self.profile.export_chrome_history(&selected)
+                .map(|count| format!("{count} visitas exportadas.")),
+        };
+        match result {
+            Ok(notice) => self.state.notice = Some(notice),
+            Err(error) => self.report(Err(error), "importar ou exportar os dados locais"),
+        }
+    }
+
+    #[cfg(windows)]
+    fn manage_credentials(&mut self, operation: crate::vault_dialog::Operation) {
+        // Only chrome settings can reach the local manager. In particular a
+        // private profile cannot open the persistent vault even if an action
+        // is synthesized here, and a web page can't supply a credential key.
+        if self.profile.is_private()
+            || !self.tabs.active().is_some_and(|tab| matches!(&tab.destination, Destination::Page(Page::Settings)))
+        {
+            self.state.credentials = None;
+            return;
+        }
+        match crate::vault_dialog::manage(&self.window, self.profile.dir(), operation) {
+            Ok(result) => {
+                self.state.credentials = Some(result.keys);
+                if let Some(notice) = result.notice { self.state.notice = Some(notice.into()); }
+            }
+            Err(_) => {
+                self.state.credentials = None;
+                // Do not include origin, username, paths or password in log/error text.
+                self.state.notice = Some("O cofre não pôde ser aberto ou alterado. Confira a origem HTTPS, o usuário e as permissões; os dados existentes não são redefinidos.".into());
+            }
         }
     }
 

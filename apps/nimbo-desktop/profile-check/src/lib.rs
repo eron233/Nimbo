@@ -8,3 +8,7 @@ pub mod profile;
 #[cfg(test)]
 #[path = "../../src/arguments.rs"]
 mod arguments;
+
+#[cfg(all(test, windows))]
+#[path = "../../src/native_file_dialog.rs"]
+pub mod native_file_dialog;

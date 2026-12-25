@@ -291,6 +291,110 @@ impl Profile {
         Ok(count)
     }
 
+    /// Import an explicit UTF-8 Netscape bookmark export, without opening it as
+    /// a web page. Nimbo stores flat bookmarks, so folder nesting is flattened.
+    pub fn import_bookmarks_html(&mut self, source: &Path) -> io::Result<usize> {
+        self.require_export_profile()?;
+        validate_exchange_path(source, true)?;
+        let metadata = ordinary_metadata(source).filter(|m| m.is_file())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Escolha um arquivo HTML de favoritos comum."))?;
+        if metadata.len() > MAX_BOOKMARK_FILE {
+            return Err(import_limit());
+        }
+        let mut bytes = Vec::new();
+        File::open(source)?.take(MAX_BOOKMARK_FILE + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_BOOKMARK_FILE {
+            return Err(import_limit());
+        }
+        let text = std::str::from_utf8(&bytes).map_err(|_| bookmark_html_error())?;
+        let mut seen: BTreeSet<String> = self.bookmarks.iter()
+            .filter_map(|bookmark| canonical_import_url(&bookmark.address)).collect();
+        let added = parse_bookmark_html(text, &mut seen)?;
+        let count = added.len();
+        if count != 0 {
+            let mut next = self.bookmarks.clone();
+            next.extend(added);
+            self.save("bookmarks.json", &next)?;
+            self.bookmarks = next;
+        }
+        Ok(count)
+    }
+
+    /// Write a portable bookmark HTML export to a NEW local file. Never
+    /// overwrite an existing path, even if another writer races this export.
+    pub fn export_bookmarks_html(&self, destination: &Path) -> io::Result<usize> {
+        self.require_export_profile()?;
+        validate_exchange_path(destination, false)?;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"<!DOCTYPE NETSCAPE-Bookmark-file-1>\r\n<META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">\r\n<TITLE>Bookmarks</TITLE>\r\n<H1>Bookmarks</H1>\r\n<DL><p>\r\n");
+        let mut count = 0;
+        let mut seen = BTreeSet::new();
+        for bookmark in &self.bookmarks {
+            let Some(address) = canonical_import_url(&bookmark.address) else { continue };
+            if bookmark.title.len() > MAX_IMPORTED_TITLE || !seen.insert(address.clone()) {
+                continue;
+            }
+            if count == MAX_IMPORT_ENTRIES {
+                return Err(import_limit());
+            }
+            let address = escape_bookmark_html(&address);
+            let title = escape_bookmark_html(&bookmark.title);
+            write!(bytes, "    <DT><A HREF=\"{address}\">{title}</A>\r\n")?;
+            if bytes.len() as u64 > MAX_BOOKMARK_FILE - 16 {
+                return Err(import_limit());
+            }
+            count += 1;
+        }
+        bytes.extend_from_slice(b"</DL><p>\r\n");
+        write_new_atomic_with(destination, |file| file.write_all(&bytes))?;
+        Ok(count)
+    }
+
+    /// Explicit JSON export of Nimbo's bounded history, compatible with the
+    /// documented Chrome history import. This exports no browser credentials,
+    /// cookie stores, client IDs or unrelated profile data. Stored URL paths
+    /// and queries can themselves contain sensitive data: keep exports private.
+    pub fn export_chrome_history(&self, destination: &Path) -> io::Result<usize> {
+        self.require_export_profile()?;
+        validate_exchange_path(destination, false)?;
+        let mut count = 0;
+        write_new_atomic_with(destination, |file| {
+            let mut writer = io::BufWriter::new(file);
+            let mut remaining = MAX_HISTORY_IMPORT_FILE;
+            let prefix = b"{\"Browser History\":[";
+            writer.write_all(prefix)?;
+            remaining -= prefix.len() as u64;
+            for visit in self.history.iter().rev().take(MAX_HISTORY).rev() {
+                let Some(address) = canonical_import_url(&visit.address) else { continue };
+                let Some(time_usec) = visit.at.checked_mul(1_000_000) else { continue };
+                if visit.title.len() > MAX_IMPORTED_TITLE {
+                    continue;
+                }
+                let record = serde_json::to_vec(&serde_json::json!({
+                    "title": visit.title, "url": address, "time_usec": time_usec
+                }))?;
+                let separator = u64::from(count != 0);
+                if record.len() as u64 + separator + 2 > remaining {
+                    return Err(history_import_limit());
+                }
+                if count != 0 { writer.write_all(b",")?; }
+                writer.write_all(&record)?;
+                remaining -= record.len() as u64 + separator;
+                count += 1;
+            }
+            writer.write_all(b"]}")?;
+            writer.flush()
+        })?;
+        Ok(count)
+    }
+
+    fn require_export_profile(&self) -> io::Result<()> {
+        if self.is_private() {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "Importação e exportação indisponíveis no modo privado."));
+        }
+        Ok(())
+    }
+
     /// Import only a user-selected Chrome History JSON export. Never open
     /// Chrome/Edge databases, authentication stores, or background services.
     /// The existing bounded history is merged by timestamp and canonical URL.
@@ -558,6 +662,202 @@ fn canonical_import_url(address: &str) -> Option<String> {
     Some(url.to_string())
 }
 
+fn bookmark_html_error() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "Arquivo HTML de favoritos Netscape UTF-8 inválido ou não suportado.")
+}
+
+fn starts_html_ascii(text: &str, prefix: &str) -> bool {
+    text.get(..prefix.len()).is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+}
+
+/// Read only the line records emitted by common bookmark exporters. Never
+/// evaluate markup, scripts, images, favicons, or resolve any external URLs.
+fn parse_bookmark_html(text: &str, seen: &mut BTreeSet<String>) -> io::Result<Vec<Bookmark>> {
+    let mut lines = text.trim_start_matches('\u{feff}').lines();
+    if !lines.next().is_some_and(|line| line.trim().eq_ignore_ascii_case("<!DOCTYPE NETSCAPE-Bookmark-file-1>")) {
+        return Err(bookmark_html_error());
+    }
+    let mut in_comment = false;
+    let mut added = Vec::new();
+    let mut records = 0;
+    let mut has_list = false;
+    let mut depth = 0usize;
+    for line in lines {
+        let mut line = line.trim();
+        // Standard export headers contain multi-line comments.
+        if in_comment {
+            let Some(end) = line.find("-->") else { continue };
+            line = line[end + 3..].trim_start();
+            in_comment = false;
+        }
+        if line.starts_with("<!--") {
+            if let Some(end) = line.find("-->") {
+                line = line[end + 3..].trim_start();
+            } else {
+                in_comment = true;
+                continue;
+            }
+        }
+        // Restrict to a safe, explicit subset of the Netscape export syntax.
+        // An arbitrary web page or an embedded raw-text script is not accepted.
+        if line.is_empty() { continue; }
+        if starts_html_ascii(line, "<DL>") {
+            if has_list && depth == 0 { return Err(bookmark_html_error()); }
+            has_list = true;
+            depth += 1;
+            continue;
+        }
+        if starts_html_ascii(line, "</DL>") {
+            depth = depth.checked_sub(1).ok_or_else(bookmark_html_error)?;
+            continue;
+        }
+        if starts_html_ascii(line, "<DT><A") && line.as_bytes().get(6).is_some_and(u8::is_ascii_whitespace) {
+            if depth == 0 { return Err(bookmark_html_error()); }
+            records += 1;
+            if records > MAX_IMPORT_ENTRIES { return Err(import_limit()); }
+            let Some((href, title)) = bookmark_anchor(&line[6..]) else { return Err(bookmark_html_error()) };
+            let (Some(address), Some(title)) = (decode_bookmark_html(href), decode_bookmark_html(title)) else { continue };
+            let Some(address) = canonical_import_url(&address) else { continue };
+            if title.len() <= MAX_IMPORTED_TITLE && seen.insert(address.clone()) {
+                added.push(Bookmark { title, address });
+            }
+            continue;
+        }
+        // Folder labels, metadata, separators and optional descriptions are
+        // intentionally ignored because Nimbo's bookmark model has no folders.
+        if ["<META ", "<TITLE>", "<H1>", "<H1 ", "<DT><H3>", "<DT><H3 ", "<DD>", "<DD ", "<HR>", "<HR ", "<DT><HR>", "<DT><HR ", "<P>", "</P>"]
+            .iter().any(|tag| starts_html_ascii(line, tag))
+        {
+            continue;
+        }
+        return Err(bookmark_html_error());
+    }
+    if in_comment || !has_list || depth != 0 { return Err(bookmark_html_error()); }
+    Ok(added)
+}
+
+/// Strict quoted attributes only, matching browser-generated Netscape records.
+/// Ignore all attributes except HREF, which must be unique.
+fn bookmark_anchor(mut text: &str) -> Option<(&str, &str)> {
+    let mut href = None;
+    loop {
+        text = text.trim_start();
+        if let Some(title) = text.strip_prefix('>') {
+            let title = title.trim_end();
+            let end = title.len().checked_sub(4)?;
+            if !title.get(end..)?.eq_ignore_ascii_case("</A>") { return None; }
+            let title = title.get(..end)?;
+            if title.contains('<') || title.contains('>') { return None; }
+            return Some((href?, title));
+        }
+        let end = text.find(|c: char| c.is_ascii_whitespace() || c == '=')?;
+        let name = text.get(..end)?;
+        if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') { return None; }
+        text = text[end..].trim_start().strip_prefix('=')?.trim_start();
+        let quote = text.as_bytes().first().copied()?;
+        if !matches!(quote, b'\'' | b'"') { return None; }
+        text = &text[1..];
+        let end = text.find(quote as char)?;
+        let value = &text[..end];
+        if name.eq_ignore_ascii_case("HREF") {
+            if href.replace(value).is_some() { return None; }
+        }
+        text = &text[end + 1..];
+        if !text.as_bytes().first().is_some_and(|b| *b == b'>' || b.is_ascii_whitespace()) { return None; }
+    }
+}
+
+fn decode_bookmark_html(mut text: &str) -> Option<String> {
+    // Bounds also prevent repeated allocation on giant bogus entity strings.
+    if text.len() > MAX_IMPORTED_URL * 8 { return None; }
+    let mut out = String::new();
+    while let Some(index) = text.find('&') {
+        out.push_str(&text[..index]);
+        text = &text[index + 1..];
+        // Chromium writes raw ampersands in URL attributes (it escapes only
+        // double quotes). Preserve ordinary query separators and unknown
+        // names; decode the emitted core HTML entities and numeric entities.
+        let Some(end) = text.as_bytes().iter().take(16).position(|b| *b == b';') else {
+            out.push('&');
+            continue;
+        };
+        let entity = &text[..end];
+        let character = match entity {
+            "amp" | "AMP" => '&',
+            "lt" | "LT" => '<',
+            "gt" | "GT" => '>',
+            "quot" | "QUOT" => '"',
+            "apos" => '\'',
+            "nbsp" => '\u{00a0}',
+            _ if entity.starts_with("#x") || entity.starts_with("#X") =>
+                char::from_u32(u32::from_str_radix(&entity[2..], 16).ok()?)?,
+            _ if entity.starts_with('#') => char::from_u32(entity[1..].parse().ok()?)?,
+            _ => { out.push('&'); continue; },
+        };
+        if character == '\0' { return None; }
+        out.push(character);
+        text = &text[end + 1..];
+    }
+    out.push_str(text);
+    Some(out)
+}
+
+fn escape_bookmark_html(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            '\n' => out.push_str("&#10;"),
+            '\r' => out.push_str("&#13;"),
+            c if c.is_control() => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Explicit exchange uses ordinary local paths, never device namespaces,
+/// alternate data streams, network prefixes, links or reparse point ancestors.
+fn validate_exchange_path(path: &Path, source: bool) -> io::Result<()> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "Escolha um arquivo local comum, sem links ou caminhos de dispositivo.");
+    let absolute = std::path::absolute(path)?;
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        for component in absolute.components() {
+            match component {
+                Component::Prefix(prefix) if !matches!(prefix.kind(), Prefix::Disk(_)) => return Err(invalid()),
+                Component::Normal(name) => {
+                    let name = name.to_string_lossy();
+                    let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+                    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+                        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+                            && stem.get(3..).is_some_and(|suffix| matches!(suffix, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")));
+                    if reserved || name.contains(':') || name.ends_with([' ', '.']) || name.chars().any(char::is_control) {
+                        return Err(invalid());
+                    }
+                },
+                Component::ParentDir => return Err(invalid()),
+                _ => {}
+            }
+        }
+    }
+    if absolute.file_name().is_none() { return Err(invalid()); }
+    let start = if source { absolute.as_path() } else { absolute.parent().ok_or_else(invalid)? };
+    let ancestors: Vec<_> = start.ancestors().collect();
+    for ancestor in ancestors.into_iter().rev() {
+        // Windows drive prefixes (e.g. C:) are not filesystem directories.
+        if ancestor.parent().is_none() { continue; }
+        let Some(metadata) = ordinary_metadata(ancestor) else { return Err(invalid()) };
+        if ancestor != absolute && !metadata.is_dir() { return Err(invalid()); }
+    }
+    Ok(())
+}
+
 fn import_limit() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "Importação de favoritos excedeu os limites de segurança; nenhum favorito foi alterado.")
 }
@@ -643,6 +943,29 @@ fn write_atomic_with(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()
         return result;
     }
     Err(io::Error::new(io::ErrorKind::AlreadyExists, "Não foi possível criar arquivo temporário do perfil."))
+}
+
+fn write_new_atomic_with(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
+    let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?.to_string_lossy();
+    // Publish atomically via a hard link in the selected directory. Unlike
+    // rename, this never replaces an existing file. On unsupported volumes
+    // fail closed rather than create a partial export at the destination.
+    for _ in 0..1024 {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let temporary = path.with_file_name(format!("{name}.nimbo-export-{}-{sequence}.tmp", std::process::id()));
+        let mut file = match OpenOptions::new().write(true).create_new(true).open(&temporary) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        };
+        let result = write(&mut file).and_then(|_| file.sync_all());
+        drop(file);
+        let result = result.and_then(|_| fs::hard_link(&temporary, path));
+        let cleanup = fs::remove_file(&temporary);
+        result?;
+        return cleanup;
+    }
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, "Não foi possível criar arquivo temporário de exportação."))
 }
 
 fn remove_if_present(path: &Path) -> io::Result<()> {
@@ -1004,6 +1327,136 @@ mod tests {
         fs::remove_dir(&dest).unwrap();
         assert_eq!(p.import_chrome_history(&source).unwrap().imported, 1);
         assert_eq!(Profile::open(&dir.0.join("profile")).unwrap().history, p.history);
+    }
+
+    #[test]
+    fn netscape_html_import_flattened_deduplicated_and_safe() {
+        let dir = Temp::new("html-import");
+        fs::create_dir_all(&dir.0).unwrap();
+        let source = dir.0.join("Bookmarks.html");
+        let fixture = r#"<!DOCTYPE NETSCAPE-Bookmark-file-1>
+<!-- This is an automatically generated file.
+<DT><A HREF="https://comment.example/">not a record</A>
+     Do Not Edit! -->
+<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">
+<TITLE>Bookmarks</TITLE>
+<H1>Bookmarks</H1>
+<DL><p>
+    <DT><H3 ADD_DATE="1" LAST_MODIFIED="2" PERSONAL_TOOLBAR_FOLDER="true">Bookmarks bar</H3>
+    <DL><p>
+        <DT><A HREF="https://example.com/?a=1&b=2" ADD_DATE="3" ICON="data:image/png;base64,abc">Pão &amp; café &#x1f60a;</A>
+        <DT><A HREF="https://EXAMPLE.COM/?a=1&b=2">Duplicate</A>
+        <DT><A HREF="javascript:alert(1)">No script</A>
+        <DT><A HREF="file:///C:/Synthetic/private.txt">No file</A>
+        <DT><A HREF="https://alice:secret@example.com/">No credentials</A>
+        <DT><A HREF="https://valid.example/">Unicode &lt;&gt; &quot; &#39;</A>
+    </DL><p>
+</DL><p>
+"#;
+        fs::write(&source, fixture).unwrap();
+        let mut p = Profile::open(&dir.0.join("profile")).unwrap();
+        assert_eq!(p.import_bookmarks_html(&source).unwrap(), 2);
+        assert_eq!(p.import_bookmarks_html(&source).unwrap(), 0);
+        assert_eq!(p.bookmarks.iter().map(|b| (b.address.as_str(), b.title.as_str())).collect::<Vec<_>>(),
+            [("https://example.com/?a=1&b=2", "Pão & café 😊"), ("https://valid.example/", "Unicode <> \" '")]);
+        assert_eq!(fs::read_to_string(&source).unwrap(), fixture);
+        assert_eq!(Profile::open(&dir.0.join("profile")).unwrap().bookmarks, p.bookmarks);
+    }
+
+    #[test]
+    fn firefox_style_html_is_supported_and_roundtrips_escaped_titles() {
+        let dir = Temp::new("html-roundtrip");
+        let mut p = Profile::open(&dir.0.join("from")).unwrap();
+        let source = dir.0.join("firefox.html");
+        let fixture = r#"<!DOCTYPE NETSCAPE-Bookmark-file-1>
+<meta http-equiv="content-type" content="text/html; charset=UTF-8">
+<title>Bookmarks</title>
+<h1>Bookmarks Menu</h1>
+<dl><p>
+    <dt><h3 add_date="1" last_modified="2">Folder</h3>
+    <dl><p>
+        <dt><a href='https://example.org/?a=1&amp;b=2' add_date="1" last_modified="2" icon_uri="https://not-fetched.example/favicon" tags="one,two">Olá &amp; &lt;html&gt; &#10; &quot;x&quot; &#39;y&#39;</a>
+        <dd>ignored description
+    </dl><p>
+</dl><p>
+"#;
+        fs::write(&source, fixture).unwrap();
+        assert_eq!(p.import_bookmarks_html(&source).unwrap(), 1);
+        let destination = dir.0.join("bookmarks.html");
+        assert_eq!(p.export_bookmarks_html(&destination).unwrap(), 1);
+        let output = fs::read_to_string(&destination).unwrap();
+        assert!(output.contains("Olá &amp; &lt;html&gt; &#10; &quot;x&quot; &#39;y&#39;"));
+        assert!(!output.contains("not-fetched"));
+        assert_eq!(p.export_bookmarks_html(&destination).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&destination).unwrap(), output);
+        let mut q = Profile::open(&dir.0.join("into")).unwrap();
+        assert_eq!(q.import_bookmarks_html(&destination).unwrap(), 1);
+        assert_eq!(q.bookmarks, p.bookmarks);
+    }
+
+    #[test]
+    fn malformed_or_oversized_html_aborts_and_save_failure_can_retry() {
+        let dir = Temp::new("html-failure");
+        let mut p = Profile::open(&dir.0.join("profile")).unwrap();
+        let path = dir.0.join("source.html");
+        let prefix = "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<DL><p>\n<DT><A HREF=\"https://example.com/\">A</A>\n";
+        for suffix in ["<script>bad</script>\n</DL><p>", "</DL><p>\n<DT><A HREF=\"https://late.example/\">late</A>", "<DT><A HREF=\"https://a.example/\" HREF=\"https://b.example/\">bad</A>\n</DL><p>", ""] {
+            fs::write(&path, format!("{prefix}{suffix}")).unwrap();
+            assert!(p.import_bookmarks_html(&path).is_err());
+            assert!(p.bookmarks.is_empty());
+        }
+        File::create(&path).unwrap().set_len(MAX_BOOKMARK_FILE + 1).unwrap();
+        assert!(p.import_bookmarks_html(&path).is_err());
+        fs::write(&path, format!("{prefix}</DL><p>")).unwrap();
+        let dest = dir.0.join("profile/bookmarks.json");
+        fs::create_dir(&dest).unwrap();
+        assert!(p.import_bookmarks_html(&path).is_err());
+        assert!(p.bookmarks.is_empty());
+        fs::remove_dir(&dest).unwrap();
+        assert_eq!(p.import_bookmarks_html(&path).unwrap(), 1);
+    }
+
+    #[test]
+    fn private_exchange_is_denied_before_any_path_access() {
+        let dir = Temp::new("private-html");
+        let invalid = dir.0.join("missing.html");
+        let mut p = Profile::private();
+        assert_eq!(p.import_bookmarks_html(&invalid).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(p.export_bookmarks_html(&invalid).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(p.export_chrome_history(&invalid).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert!(!dir.0.exists());
+    }
+
+    #[test]
+    fn history_json_export_roundtrips_and_never_overwrites() {
+        let dir = Temp::new("history-export");
+        let mut p = Profile::open(&dir.0.join("from")).unwrap();
+        p.record_visit("A", "https://example.com/").unwrap();
+        p.record_visit("B", "https://example.com/b").unwrap();
+        p.record_visit("Skipped credentials", "https://alice:secret@example.com/").unwrap();
+        p.record_visit("Skipped file", "file:///C:/Synthetic/private.txt").unwrap();
+        let destination = dir.0.join("History.json");
+        assert_eq!(p.export_chrome_history(&destination).unwrap(), 2);
+        let output = fs::read_to_string(&destination).unwrap();
+        assert!(!output.contains("secret"));
+        assert!(!output.contains("private.txt"));
+        assert_eq!(p.export_chrome_history(&destination).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&destination).unwrap(), output);
+        let mut q = Profile::open(&dir.0.join("into")).unwrap();
+        assert_eq!(q.import_chrome_history(&destination).unwrap().imported, 2);
+        assert_eq!(q.history.as_slice(), &p.history[..2]);
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 3);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn exchange_rejects_windows_device_and_stream_paths_without_opening() {
+        let dir = Temp::new("html-windows-paths");
+        let mut p = Profile::open(&dir.0.join("profile")).unwrap();
+        for invalid in [dir.0.join("file.html:stream"), dir.0.join("NUL.html"), PathBuf::from(r"\\.\NUL"), PathBuf::from(r"\\invalid.example\share\bookmarks.html")] {
+            assert_eq!(p.import_bookmarks_html(&invalid).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+            assert_eq!(p.export_bookmarks_html(&invalid).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        }
     }
 
     #[test]

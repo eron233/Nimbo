@@ -4673,14 +4673,25 @@ dependencies = [
  "egui-winit",
  "egui_glow",
  "euclid",
+ "nimbo-vault",
  "rustls",
  "serde",
  "serde_json",
  "servo",
  "url",
+ "windows",
  "windows-sys 0.61.2",
  "winit",
  "winresource",
+]
+
+[[package]]
+name = "nimbo-vault"
+version = "0.1.0"
+dependencies = [
+ "url",
+ "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

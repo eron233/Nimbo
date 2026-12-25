@@ -38,3 +38,37 @@ Fontes primárias:
 - [Google: exportar dados do Chrome](https://support.google.com/chrome/answer/10248834)
 - [Google: formato History da exportação](https://developers.google.com/data-portability/schema-reference/chrome)
 - [Microsoft: histórico no Edge](https://support.microsoft.com/en-us/edge/view-and-delete-browser-history-in-microsoft-edge)
+
+## Troca de favoritos HTML e exportação de histórico
+
+As APIs de perfil `import_bookmarks_html`, `export_bookmarks_html` e
+`export_chrome_history` permitem selecionar arquivos locais explicitamente.
+A implementação não abre HTML em um motor web e não acessa a conta de outro
+navegador, autenticação, senhas ou cookies. Não há chamadas de rede.
+
+- Favoritos: subconjunto UTF-8 do formato Netscape usado por Chrome, Firefox e
+  Edge, com registros de âncora em linhas e atributos entre aspas, títulos e
+  entidades HTML comuns. Pastas são achatadas, pois o perfil atual é plano;
+  tags, ícones e outros metadados são ignorados. Arquivos arbitrários,
+  estruturas inválidas ou conteúdo não suportado podem ser recusados.
+- Importação HTML: até 8 MiB e 10.000 registros; URLs HTTP(S) válidas sem
+  usuário/senha; deduplicação e persistência do lote antes de mudar a memória.
+- Exportação HTML: novos arquivos, até 8 MiB e 10.000 registros válidos.
+  Histórico: novo JSON com até 5.000 visitas e no máximo 32 MiB, no esquema
+  aceito pelo importador Chrome do Nimbo (não é uma função de importação do
+  Chrome).
+- Exportações nunca sobrescrevem um arquivo existente e são publicadas por
+  hard link após sincronização do temporário. Se o volume não suporta hard
+  links, a exportação falha sem criar um destino parcial. Usar volume local NTFS.
+- Modo privado rejeita todas essas operações antes de acessar o disco.
+  Selecionar e guardar as exportações em local privado: títulos e URLs podem
+  conter dados pessoais e até informações sensíveis em parâmetros de consulta.
+
+Os fixtures sintéticos cobrem sintaxes de exportação comuns e ida/volta Nimbo,
+não homologação com os aplicativos Chrome/Firefox/Edge reais. Interface
+gráfica de seleção/integração depende do fluxo do aplicativo.
+
+Referências:
+- [Google: importar e exportar favoritos HTML](https://support.google.com/chrome/answer/96816)
+- [Mozilla: exportar favoritos Firefox em HTML](https://support.mozilla.org/en-US/kb/export-firefox-bookmarks-to-backup-or-transfer)
+- [Microsoft: importar favoritos HTML no Edge](https://support.microsoft.com/en-us/edge/import-your-favorites-and-passwords-in-microsoft-edge)

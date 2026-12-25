@@ -5,6 +5,7 @@ on:
     paths:
       - 'apps/nimbo-desktop/src/address.rs'
       - 'apps/nimbo-desktop/src/arguments.rs'
+      - 'apps/nimbo-desktop/src/native_file_dialog.rs'
       - 'apps/nimbo-desktop/src/profile.rs'
       - 'apps/nimbo-desktop/src/downloads.rs'
       - 'apps/nimbo-desktop/profile-check/**'

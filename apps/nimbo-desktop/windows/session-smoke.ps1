@@ -5,6 +5,8 @@ param(
     [string]$Package = "$PSScriptRoot/../target/nimbo-windows",
     [string]$Evidence = "$PSScriptRoot/../target/smoke/session",
     [ValidateRange(10,180)][int]$TimeoutSeconds = 45,
+    [string]$LaunchDirectory = '',
+    [switch]$VerifyAngle,
     [switch]$ExclusiveDesktop
 )
 $ErrorActionPreference = 'Stop'
@@ -58,8 +60,22 @@ function Check-Session([string]$Name,[int]$Count,[int]$Active) {
 try {
     $pages = @(New-QaPages $scratch 3)
     $urls = @($pages | ForEach-Object { $_.url })
-    $run = Start-QaProcess $exe (@('--profile',$profile) + $urls) $profile
+    $run = Start-QaProcess $exe (@('--profile',$profile) + $urls) $profile $LaunchDirectory
     $null = Wait-QaPage $run $pages $TimeoutSeconds (Join-Path $Evidence 'first-visible.png')
+    if ($VerifyAngle) {
+        # This app uses ANGLE on Windows. Confirm the actual loaded images, not
+        # merely that copies of the expected DLLs exist beside the executable.
+        $packageRoot = Split-Path -Parent $exe
+        $run.Root.Refresh()
+        $modules = @($run.Root.Modules | Where-Object { $_.ModuleName -in 'libEGL.dll','libGLESv2.dll' })
+        foreach ($name in 'libEGL.dll','libGLESv2.dll') {
+            $matching = @($modules | Where-Object { $_.ModuleName -ieq $name })
+            if ($matching.Count -ne 1 -or -not [string]::Equals($matching[0].FileName, (Join-Path $packageRoot $name), [StringComparison]::OrdinalIgnoreCase)) {
+                throw "The running Nimbo did not load its own packaged $name."
+            }
+        }
+        $result.checks.Add([pscustomobject]@{name='loaded-packaged-angle';status='pass';modules=@($modules | ForEach-Object { [pscustomobject]@{name=$_.ModuleName;sha256=(Get-FileHash -LiteralPath $_.FileName -Algorithm SHA256).Hash} })})
+    }
     foreach ($index in 0..2) {
         Send-QaShortcut $run ('^' + ($index+1))
         Check-Page "initial-tab-$($index+1)" $pages[$index]
@@ -78,7 +94,7 @@ try {
     Check-Session 'persisted-tabs-and-selection' 3 1
 
     # Fresh process, same synthetic profile, no CLI addresses supplied.
-    $run = Start-QaProcess $exe @('--profile',$profile) $profile
+    $run = Start-QaProcess $exe @('--profile',$profile) $profile $LaunchDirectory
     Check-Page 'restored-active-second' $pages[1]
     Send-QaShortcut $run '^1'
     Check-Page 'restored-first' $pages[0]
@@ -87,7 +103,7 @@ try {
     try { Close-QaProcess $run -RequireCleanExit } finally { $run = $null }
 
     $before = (Get-FileHash -LiteralPath (Join-Path $profile 'session.json') -Algorithm SHA256).Hash
-    $run = Start-QaProcess $exe @('--private','--profile',$privateProfile,$pages[0].url) $privateProfile
+    $run = Start-QaProcess $exe @('--private','--profile',$privateProfile,$pages[0].url) $privateProfile $LaunchDirectory
     Check-Page 'private-tab' $pages[0]
     if ($run.Root.MainWindowTitle -notlike '*Nimbo (privado)*') { throw 'Private window is not identified as such.' }
     try { Close-QaProcess $run -RequireCleanExit } finally { $run = $null }

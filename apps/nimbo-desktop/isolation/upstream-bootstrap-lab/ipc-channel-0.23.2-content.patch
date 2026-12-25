@@ -1,0 +1,229 @@
+diff --git a/src/ipc.rs b/src/ipc.rs
+index faffbcf..34af414 100644
+--- a/src/ipc.rs
++++ b/src/ipc.rs
+@@ -39,0 +40,88 @@ thread_local! {
++#[cfg(all(windows, not(feature = "force-inprocess")))]
++thread_local! {
++    static WINDOWS_CONTENT_ROLES: RefCell<Option<Vec<Option<bool>>>> = const { RefCell::new(None) };
++}
++
++/// Bounded postcard bytes and browser-owned resources. No process IDs,
++/// remote handle values, or OS resource metadata are serialized into data.
++#[cfg(all(windows, not(feature = "force-inprocess")))]
++pub struct WindowsContentBootstrap {
++    pub data: Vec<u8>,
++    pub channels: Vec<platform::WindowsContentEndpoint>,
++    pub mappings: Vec<platform::WindowsContentMapping>,
++}
++
++#[cfg(all(windows, not(feature = "force-inprocess")))]
++const WINDOWS_CONTENT_MAX: usize = 8 * 1024 * 1024;
++#[cfg(all(windows, not(feature = "force-inprocess")))]
++const WINDOWS_CONTENT_RESOURCES: usize = 64;
++
++/// The actual serde format used by IpcSender<T>::send, separated from its
++/// legacy Windows remote-handle transfer. This is intended for the browser's
++/// UnprivilegedContent packet before any untrusted script executes.
++#[cfg(all(windows, not(feature = "force-inprocess")))]
++pub fn windows_encode_content<T: Serialize>(value: T) -> Result<WindowsContentBootstrap, IpcError> {
++    let result = postcard::to_stdvec(&value).map_err(SerDeError);
++    // Always clear the TLS transfer lists, even on serialization failure.
++    let channels = OS_IPC_CHANNELS_FOR_SERIALIZATION.with(RefCell::take);
++    let mappings = OS_IPC_SHARED_MEMORY_REGIONS_FOR_SERIALIZATION.with(RefCell::take);
++    let data = result?;
++    if data.is_empty() || data.len() > WINDOWS_CONTENT_MAX || channels.len() + mappings.len() > WINDOWS_CONTENT_RESOURCES {
++        return Err(io::Error::new(io::ErrorKind::InvalidData, "content bootstrap bounds").into());
++    }
++    let channels = channels.into_iter().map(OsIpcChannel::into_windows_content_endpoint).collect::<io::Result<_>>()?;
++    let mappings = mappings.into_iter().map(OsIpcSharedMemory::into_windows_content_mapping).collect::<io::Result<_>>()?;
++    Ok(WindowsContentBootstrap { data, channels, mappings })
++}
++
++/// Deserialize the actual Servo initial payload using independently supplied
++/// typed broker resources. This is intentionally child-side, trusted-parent
++/// to child only. It does not authorize ordinary ipc-channel traffic.
++///
++/// # Safety
++/// Every endpoint role and mapping length must originate from the trusted
++/// broker, in original serializer order, and all handles be owned in this process.
++#[cfg(all(windows, not(feature = "force-inprocess")))]
++pub unsafe fn windows_decode_content<T: for<'de> Deserialize<'de> + Serialize>(bootstrap: WindowsContentBootstrap) -> Result<T, IpcError> {
++    let WindowsContentBootstrap { data, channels, mappings } = bootstrap;
++    if data.is_empty() || data.len() > WINDOWS_CONTENT_MAX || channels.len() + mappings.len() > WINDOWS_CONTENT_RESOURCES {
++        return Err(io::Error::new(io::ErrorKind::InvalidData, "content bootstrap bounds").into());
++    }
++    let mut aggregate = 0usize;
++    for mapping in &mappings {
++        aggregate = aggregate.checked_add(mapping.length).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "mapping size overflow"))?;
++    }
++    if aggregate > WINDOWS_CONTENT_MAX {
++        return Err(io::Error::new(io::ErrorKind::InvalidData, "aggregate mapping bound").into());
++    }
++    let mappings = mappings.into_iter().map(|mapping| unsafe { OsIpcSharedMemory::from_windows_content_mapping(mapping) }).collect::<io::Result<Vec<_>>>()?;
++    let (roles, channels): (Vec<_>, Vec<_>) = channels.into_iter().map(|endpoint| {
++        let (sender, channel) = unsafe { endpoint.into_opaque() };
++        (Some(sender), channel)
++    }).unzip();
++    WINDOWS_CONTENT_ROLES.with(|r| *r.borrow_mut() = Some(roles));
++    OS_IPC_CHANNELS_FOR_DESERIALIZATION.with(|r| *r.borrow_mut() = channels);
++    OS_IPC_SHARED_MEMORY_REGIONS_FOR_DESERIALIZATION.with(|r| *r.borrow_mut() = mappings.into_iter().map(Some).collect());
++    let decoded = postcard::take_from_bytes::<T>(&data).map_err(SerDeError);
++    let roles = WINDOWS_CONTENT_ROLES.with(RefCell::take).expect("content decode scope");
++    let mappings = OS_IPC_SHARED_MEMORY_REGIONS_FOR_DESERIALIZATION.with(RefCell::take);
++    let _channels = OS_IPC_CHANNELS_FOR_DESERIALIZATION.with(RefCell::take);
++    let (value, remaining) = decoded?;
++    if !remaining.is_empty() || roles.iter().any(Option::is_some) || mappings.iter().any(Option::is_some) {
++        return Err(io::Error::new(io::ErrorKind::InvalidData, "unconsumed content bootstrap resource or data").into());
++    }
++    Ok(value)
++}
++
++#[cfg(all(windows, not(feature = "force-inprocess")))]
++fn validate_windows_content_role(index: usize, sender: bool) -> Result<(), &'static str> {
++    WINDOWS_CONTENT_ROLES.with(|r| {
++        let mut roles = r.borrow_mut();
++        let Some(roles) = roles.as_mut() else { return Ok(()) };
++        let role = roles.get_mut(index).ok_or("content endpoint index out of range")?;
++        if *role != Some(sender) { return Err("content endpoint role mismatch or duplicate"); }
++        *role = None;
++        Ok(())
++    })
++}
++
+@@ -1025,3 +1113,5 @@ where
+-        // FIXME(pcwalton): This could panic if the data was corrupt and the index was out of
+-        // bounds. We should return an `Err` result instead.
+-        Ok(os_ipc_channels_for_deserialization.borrow_mut()[index].to_sender())
++        #[cfg(all(windows, not(feature = "force-inprocess")))]
++        validate_windows_content_role(index, true).map_err(D::Error::custom)?;
++        let mut channels = os_ipc_channels_for_deserialization.borrow_mut();
++        let channel = channels.get_mut(index).ok_or_else(|| D::Error::custom("IPC endpoint index out of range"))?;
++        Ok(channel.to_sender())
+@@ -1054,3 +1144,5 @@ where
+-        // FIXME(pcwalton): This could panic if the data was corrupt and the index was out
+-        // of bounds. We should return an `Err` result instead.
+-        Ok(os_ipc_channels_for_deserialization.borrow_mut()[index].to_receiver())
++        #[cfg(all(windows, not(feature = "force-inprocess")))]
++        validate_windows_content_role(index, false).map_err(D::Error::custom)?;
++        let mut channels = os_ipc_channels_for_deserialization.borrow_mut();
++        let channel = channels.get_mut(index).ok_or_else(|| D::Error::custom("IPC endpoint index out of range"))?;
++        Ok(channel.to_receiver())
+diff --git a/src/platform/mod.rs b/src/platform/mod.rs
+index 9761974..8cf4330 100644
+--- a/src/platform/mod.rs
++++ b/src/platform/mod.rs
+@@ -69 +69 @@ mod os {
+-pub use windows::{windows_bootstrap_channel, WindowsBootstrapReceiver, WindowsBootstrapSender};
++pub use windows::{windows_bootstrap_channel, WindowsBootstrapReceiver, WindowsBootstrapSender, WindowsContentEndpoint, WindowsContentMapping};
+diff --git a/src/platform/windows/mod.rs b/src/platform/windows/mod.rs
+index f23a69e..6afe397 100644
+--- a/src/platform/windows/mod.rs
++++ b/src/platform/windows/mod.rs
+@@ -2232,11 +2232 @@ pub struct OsOpaqueIpcChannel {
+-impl Drop for OsOpaqueIpcChannel {
+-    fn drop(&mut self) {
+-        // Make sure we don't leak!
+-        //
+-        // The `OsOpaqueIpcChannel` objects should always be used,
+-        // i.e. converted with `to_sender()` or `to_receiver()` --
+-        // so the value should already be unset before the object gets dropped.
+-        debug_assert!(!self.handle.is_valid());
+-    }
+-}
+-
++// WinHandle closes unused opaque channels, including on decode failure.
+@@ -2256,0 +2247,93 @@ impl OsOpaqueIpcChannel {
++/// Broker-facing endpoint types for the actual postcard channel serializer.
++/// These objects are local OS resources, never wire-deserialized handles.
++#[derive(Debug)]
++pub enum WindowsContentEndpoint {
++    Sender(std::os::windows::io::OwnedHandle),
++    Receiver(std::os::windows::io::OwnedHandle),
++}
++
++#[derive(Debug)]
++pub struct WindowsContentMapping {
++    pub handle: std::os::windows::io::OwnedHandle,
++    pub length: usize,
++}
++
++impl WindowsContentMapping {
++    /// Copy trusted browser content into a separate one-shot section.
++    pub fn from_content_bytes(bytes: &[u8]) -> io::Result<Self> {
++        if bytes.is_empty() || bytes.len() > 8 * 1024 * 1024 {
++            return Err(io::Error::new(io::ErrorKind::InvalidData, "bootstrap payload bound"));
++        }
++        OsIpcSharedMemory::from_bytes(bytes).into_windows_content_mapping()
++    }
++
++    /// # Safety
++    /// Only a mapping and length established by the trusted browser broker.
++    pub unsafe fn into_content_bytes(self) -> io::Result<Vec<u8>> {
++        let mapping = unsafe { OsIpcSharedMemory::from_windows_content_mapping(self) }?;
++        Ok(mapping.to_vec())
++    }
++}
++
++fn into_owned(mut handle: WinHandle) -> std::os::windows::io::OwnedHandle {
++    use std::os::windows::io::FromRawHandle;
++    unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(handle.take_raw().0) }
++}
++
++impl OsIpcChannel {
++    pub(crate) fn into_windows_content_endpoint(self) -> io::Result<WindowsContentEndpoint> {
++        Ok(match self {
++            Self::Sender(s) => WindowsContentEndpoint::Sender(into_owned(s.handle)),
++            Self::Receiver(r) => {
++                if !r.prepare_for_transfer()? {
++                    return Err(io::Error::new(io::ErrorKind::InvalidData, "receiver contains buffered data"));
++                }
++                let mut reader = r.reader.into_inner();
++                WindowsContentEndpoint::Receiver(into_owned(reader.handle.take()))
++            },
++        })
++    }
++}
++
++impl OsIpcSharedMemory {
++    pub(crate) fn into_windows_content_mapping(self) -> io::Result<WindowsContentMapping> {
++        // Duplicate within the trusted browser; the original view unmaps on drop.
++        Ok(WindowsContentMapping {
++            handle: into_owned(dup_handle(&self.handle)?),
++            length: self.length,
++        })
++    }
++
++    /// # Safety
++    /// Mapping handle and exact size must originate from a trusted broker,
++    /// not from bytes sent by a page. Caller must guarantee mapping lifetime.
++    pub(crate) unsafe fn from_windows_content_mapping(mapping: WindowsContentMapping) -> io::Result<Self> {
++        use std::os::windows::io::IntoRawHandle;
++        if mapping.length == 0 || mapping.length > 8 * 1024 * 1024 {
++            return Err(io::Error::new(io::ErrorKind::InvalidData, "bootstrap mapping length"));
++        }
++        // Map exactly the validated length. Windows rejects a request extending
++        // beyond the section; no slice is constructed with unchecked wire size.
++        let handle = WinHandle::new(HANDLE(mapping.handle.into_raw_handle()));
++        let view_handle = unsafe { MapViewOfFile(handle.as_raw(), FILE_MAP_ALL_ACCESS, 0, 0, mapping.length) };
++        if view_handle.Value.is_null() {
++            return Err(WinError::from_thread().into());
++        }
++        Ok(Self { handle, view_handle, length: mapping.length })
++    }
++}
++
++impl WindowsContentEndpoint {
++    /// # Safety
++    /// Must be an endpoint of the declared role created by the trusted broker
++    /// and duplicated into this process; no arbitrary handle IDs accepted.
++    pub(crate) unsafe fn into_opaque(self) -> (bool, OsOpaqueIpcChannel) {
++        use std::os::windows::io::IntoRawHandle;
++        let (sender, handle) = match self {
++            Self::Sender(handle) => (true, handle),
++            Self::Receiver(handle) => (false, handle),
++        };
++        (sender, OsOpaqueIpcChannel::new(WinHandle::new(HANDLE(handle.into_raw_handle()))))
++    }
++}
++

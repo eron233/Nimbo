@@ -5,7 +5,10 @@ $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 if ($env:OS -ne "Windows_NT") { throw "Windows validation only" }
 Set-Location $PSScriptRoot
-$patch = Join-Path $PSScriptRoot "ipc-channel-0.23.2-bootstrap.patch"
+$patches = @(
+    (Join-Path $PSScriptRoot "ipc-channel-0.23.2-bootstrap.patch"),
+    (Join-Path $PSScriptRoot "ipc-channel-0.23.2-content.patch")
+)
 $vendor = Join-Path $PSScriptRoot "vendor"
 $destination = Join-Path $vendor "ipc-channel-0.23.2"
 if (-not (Test-Path $destination)) {
@@ -23,10 +26,12 @@ if (-not (Test-Path $destination)) {
         $source = Join-Path $stage "ipc-channel-0.23.2"
         Push-Location $source
         try {
-            git apply --unidiff-zero --check $patch
-            if ($LASTEXITCODE -ne 0) { throw "ipc-channel patch mismatch" }
-            git apply --unidiff-zero $patch
-            if ($LASTEXITCODE -ne 0) { throw "ipc-channel patch application failed" }
+            foreach ($patch in $patches) {
+                git apply --unidiff-zero --check $patch
+                if ($LASTEXITCODE -ne 0) { throw "ipc-channel patch mismatch" }
+                git apply --unidiff-zero $patch
+                if ($LASTEXITCODE -ne 0) { throw "ipc-channel patch application failed" }
+            }
         } finally { Pop-Location }
         if (-not (Test-Path $vendor)) { New-Item -ItemType Directory -Path $vendor | Out-Null }
         Move-Item -Path $source -Destination $destination

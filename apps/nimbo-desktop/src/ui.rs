@@ -24,7 +24,17 @@ pub enum Action {
     SettingsChanged,
     ClearHistory,
     ClearSiteData,
+    #[cfg(windows)]
+    ListCredentials,
+    #[cfg(windows)]
+    SaveCredential(String, String),
+    #[cfg(windows)]
+    RemoveCredential(nimbo_vault::management::CredentialKey),
     ImportBookmarks,
+    ImportHistory,
+    ImportBookmarksHtml,
+    ExportBookmarksHtml,
+    ExportHistory,
     /// Search the page again, moving by this many matches.
     Find(i32),
     CloseFind,
@@ -56,6 +66,12 @@ pub struct State {
     pub file_path: String,
     pub find: Option<Find>,
     pub icons: HashMap<TabId, egui::TextureHandle>,
+    #[cfg(windows)]
+    pub credentials: Option<Vec<nimbo_vault::management::CredentialKey>>,
+    #[cfg(windows)]
+    pub credential_site: String,
+    #[cfg(windows)]
+    pub credential_user: String,
 }
 
 impl State {
@@ -109,6 +125,12 @@ pub fn apply_theme(ctx: &egui::Context, theme: Theme, accent: [u8; 3]) {
 
 /// Draw one pass. Returns the area left for the page, in points.
 pub fn draw(ui: &mut Ui, state: &mut State, mut model: Model<'_>, actions: &mut Vec<Action>) -> Rect {
+    #[cfg(windows)]
+    if model.profile.is_private() || !model.tabs.active().is_some_and(|tab| matches!(&tab.destination, Destination::Page(Page::Settings))) {
+        state.credentials = None;
+        state.credential_site.clear();
+        state.credential_user.clear();
+    }
     if !model.fullscreen {
         tab_strip(ui, model.tabs, &state.icons, actions);
         toolbar(ui, state, &model, actions);
@@ -128,7 +150,7 @@ pub fn draw(ui: &mut Ui, state: &mut State, mut model: Model<'_>, actions: &mut 
                     Page::NewTab => new_tab(ui, state, &model, actions),
                     Page::History => history(ui, state, &model, actions),
                     Page::Bookmarks => bookmarks(ui, &model, actions),
-                    Page::Settings => settings(ui, &mut model, actions),
+                    Page::Settings => settings(ui, state, &mut model, actions),
                 });
             },
             Destination::Web(url) if tab.view.is_none() => {
@@ -683,7 +705,10 @@ fn bookmarks(ui: &mut Ui, model: &Model<'_>, actions: &mut Vec<Action>) {
     });
 }
 
-fn settings(ui: &mut Ui, model: &mut Model<'_>, actions: &mut Vec<Action>) {
+fn settings(ui: &mut Ui, _state: &mut State, model: &mut Model<'_>, actions: &mut Vec<Action>) {
+    let private = model.profile.is_private();
+    #[cfg(windows)]
+    let credentials_available = !private;
     let before = model.profile.settings.clone();
     let settings = &mut model.profile.settings;
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -698,8 +723,29 @@ fn settings(ui: &mut Ui, model: &mut Model<'_>, actions: &mut Vec<Action>) {
             ui.color_edit_button_srgb(&mut settings.accent);
         });
         ui.checkbox(&mut settings.show_bookmarks_bar, "Mostrar barra de favoritos");
-        if ui.button("Importar favoritos do Chrome e do Edge").clicked() {
-            actions.push(Action::ImportBookmarks);
+        ui.add_space(12.0);
+        ui.strong("Importação e exportação");
+        ui.add_enabled_ui(!private, |ui| {
+            if ui.button("Importar favoritos do Chrome e do Edge").clicked() {
+                actions.push(Action::ImportBookmarks);
+            }
+            if ui.button("Importar favoritos de um arquivo HTML").clicked() {
+                actions.push(Action::ImportBookmarksHtml);
+            }
+            if ui.button("Importar histórico do Chrome (JSON)").clicked() {
+                actions.push(Action::ImportHistory);
+            }
+            if ui.button("Exportar favoritos (HTML)").clicked() {
+                actions.push(Action::ExportBookmarksHtml);
+            }
+            if ui.button("Exportar histórico (JSON)").clicked() {
+                actions.push(Action::ExportHistory);
+            }
+        });
+        if private {
+            ui.weak("Importação e exportação ficam indisponíveis na janela privada.");
+        } else {
+            ui.weak("Escolha um arquivo exportado; o Nimbo não lê senhas, cookies ou bancos de histórico de outros navegadores.");
         }
         ui.add_space(12.0);
         ui.strong("Pesquisa");
@@ -733,6 +779,11 @@ fn settings(ui: &mut Ui, model: &mut Model<'_>, actions: &mut Vec<Action>) {
         });
         ui.weak("O Nimbo não envia telemetria. Histórico, favoritos e ajustes ficam só neste computador.");
         ui.add_space(12.0);
+        #[cfg(windows)]
+        if credentials_available {
+            credential_settings(ui, _state, actions);
+            ui.add_space(12.0);
+        }
         ui.strong("Desempenho");
         ui.horizontal(|ui| {
             ui.label("Suspender abas paradas após (minutos, 0 desliga):");
@@ -742,6 +793,51 @@ fn settings(ui: &mut Ui, model: &mut Model<'_>, actions: &mut Vec<Action>) {
     });
     if *settings != before {
         actions.push(Action::SettingsChanged);
+    }
+}
+
+#[cfg(windows)]
+fn credential_settings(ui: &mut Ui, state: &mut State, actions: &mut Vec<Action>) {
+    ui.strong("Cofre de credenciais locais");
+    ui.weak("Protegido pelo usuário Windows deste perfil. Não realiza login automático, não preenche sites e não importa senhas de outros navegadores.");
+    if state.credentials.is_none() {
+        if ui.button("Abrir gerenciamento local").clicked() {
+            actions.push(Action::ListCredentials);
+        }
+        return;
+    }
+    ui.horizontal(|ui| {
+        if ui.button("Atualizar lista").clicked() { actions.push(Action::ListCredentials); }
+        if ui.button("Fechar gerenciamento").clicked() {
+            state.credentials = None;
+            state.credential_site.clear();
+            state.credential_user.clear();
+        }
+    });
+    let Some(keys) = &state.credentials else { return };
+    if keys.is_empty() { ui.weak("Nenhuma credencial guardada."); }
+    for key in keys {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(key.origin());
+            ui.label(key.display_username());
+            ui.label("••••••••"); // fixed mask, not the password length
+            if ui.button("Substituir").clicked() {
+                actions.push(Action::SaveCredential(key.origin().to_owned(), key.username().to_owned()));
+            }
+            if ui.button("Excluir").clicked() {
+                actions.push(Action::RemoveCredential(key.clone()));
+            }
+        });
+    }
+    ui.separator();
+    ui.label("Site HTTPS (somente origem; sem caminho, consulta ou fragmento)");
+    ui.add(TextEdit::singleline(&mut state.credential_site).char_limit(512).hint_text("https://exemplo.com"));
+    ui.label("Usuário");
+    ui.add(TextEdit::singleline(&mut state.credential_user).char_limit(255));
+    if ui.add_enabled(!state.credential_site.is_empty() && !state.credential_user.is_empty(),
+        egui::Button::new("Guardar ou substituir senha…")).clicked() {
+        actions.push(Action::SaveCredential(
+            std::mem::take(&mut state.credential_site), std::mem::take(&mut state.credential_user)));
     }
 }
 

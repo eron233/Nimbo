@@ -5,8 +5,11 @@
 mod arguments;
 mod browser;
 mod input;
+mod native_file_dialog;
 mod system;
 mod ui;
+#[cfg(windows)]
+mod vault_dialog;
 
 use std::any::Any;
 use std::error::Error;

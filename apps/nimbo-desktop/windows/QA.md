@@ -18,7 +18,17 @@ O workflow `desktop.yml` continua executando o smoke básico e o teste
   e os endereços restaurados. Abre uma janela privada com um perfil descartável
   e verifica que ela não criou esse perfil nem alterou a sessão normal.
 
-O artifact `windows-smoke` inclui `session/run-*/session-results.json` e PNGs da
+- `verify-package.ps1`: confere inventário exato, tamanho e SHA-256 da cópia
+  portátil. `package-tests.ps1` verifica também recusa a DLL faltante, inventário
+  duplicado, caminho relativo, tamanho e conteúdo adulterados.
+- `portable-smoke.ps1`: copia os quatro arquivos para um diretório temporário
+  com espaços, verifica sua identidade, usa uma pasta de trabalho separada
+  e PATH restrito ao Windows; executa a prova de sessão e comprova que as duas
+  DLLs ANGLE realmente foram carregadas da cópia portátil. Verifica novamente
+  o inventário após a execução.
+
+O artifact `windows-smoke` inclui `portable/run-*/portable-results.json`,
+`portable/run-*/session/run-*/session-results.json` e PNGs da
 janela própria do teste; sem perfis reais nem captura do desktop inteiro para
 esses testes novos. Falha de foco, de pintura, de persistência ou de encerramento
 é falha do teste, não pode ser convertida em PASS por inferência.
@@ -30,7 +40,7 @@ cd apps/nimbo-desktop
 cargo +1.95.0 build --release --locked --all-targets --message-format=json-render-diagnostics | Tee-Object -FilePath target/nimbo-build-messages.jsonl
 ./windows/package.ps1 -BuildMessages target/nimbo-build-messages.jsonl
 ./windows/test-qa-metrics.ps1
-./windows/session-smoke.ps1 -ExclusiveDesktop
+./windows/portable-smoke.ps1 -ExclusiveDesktop
 ```
 
 Use o binário empacotado pelo workflow quando disponível; não execute em uma
@@ -91,3 +101,8 @@ por número de abas nem se compara PSS do Linux.
 **Estado de evidência:** scripts elaborados e sintaxe/contabilidade verificadas
 independentemente; **não** há ainda resultado novo de execução Windows dessa
 prova de sessão ou do benchmark até a CI/rodada física emitir artifacts.
+
+A verificação SHA-256 confirma integridade em relação ao manifesto fornecido;
+não autentica autoria, não comprova assinatura de código nem substitui
+auditoria de segurança. Esta prova portátil roda apenas no ambiente de QA,
+sem instalar nada, sem publicar executável e sem alterar PATH do usuário.

@@ -60,6 +60,43 @@ try {
         }
     }
 
+    # Verify that a consumer independently rejects modified bytes, misleading
+    # lengths, duplicate/path-traversal inventory, extra files and missing DLLs.
+    $verified = & "$PSScriptRoot/verify-package.ps1" -Package $output
+    if ($verified.files.Count -ne 3) { throw 'Portable verifier did not confirm the exact binary inventory' }
+    $manifestPath = Join-Path $output 'sha256.json'
+    $goodManifest = Get-Content -LiteralPath $manifestPath -Raw
+    $verifiedExe = Join-Path $output 'nimbo.exe'
+    $goodExe = [IO.File]::ReadAllBytes($verifiedExe)
+    $tamperedExe = [byte[]]$goodExe.Clone()
+    $tamperedExe[511] = 255
+    [IO.File]::WriteAllBytes($verifiedExe, $tamperedExe)
+    Assert-Rejected { & "$PSScriptRoot/verify-package.ps1" -Package $output } 'same-size modified binary'
+    [IO.File]::WriteAllBytes($verifiedExe, $goodExe)
+    foreach ($mutation in 'length', 'path', 'duplicate', 'architecture') {
+        $bad = $goodManifest | ConvertFrom-Json -AsHashtable
+        switch ($mutation) {
+            'length' { $bad.files[0].bytes += 1 }
+            'path' { $bad.files[0].name = '../nimbo.exe' }
+            'duplicate' { $bad.files[1].name = $bad.files[0].name }
+            'architecture' { $bad.architecture = 'windows-x86' }
+        }
+        $bad | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $manifestPath -Encoding utf8
+        Assert-Rejected { & "$PSScriptRoot/verify-package.ps1" -Package $output } "modified manifest: $mutation"
+    }
+    Set-Content -LiteralPath $manifestPath -Value $goodManifest.TrimEnd() -Encoding utf8
+    $dll = Join-Path $output 'libEGL.dll'
+    $dllBytes = [IO.File]::ReadAllBytes($dll)
+    Remove-Item -LiteralPath $dll
+    Assert-Rejected { & "$PSScriptRoot/verify-package.ps1" -Package $output } 'missing package DLL'
+    [IO.File]::WriteAllBytes($dll, $dllBytes)
+    $extra = Join-Path $output 'unexpected.dll'
+    Set-Content -LiteralPath $extra -Value 'fixture'
+    Assert-Rejected { & "$PSScriptRoot/verify-package.ps1" -Package $output } 'unlisted package DLL'
+    Remove-Item -LiteralPath $extra
+    $null = & "$PSScriptRoot/verify-package.ps1" -Package $output
+    'ok: consumer verified exact manifest and rejected tampered portable package'
+
     Assert-Rejected { & "$PSScriptRoot/package.ps1" -Target $target -Output $output } 'ambiguous pair without Cargo output'
     New-BuildMessages $active $false
     Assert-Rejected { & "$PSScriptRoot/package.ps1" -Target $target -Output $output -BuildMessages $messages } 'failed Cargo build'
