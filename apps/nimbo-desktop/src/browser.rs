@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use euclid::{Point2D, Rect, Size2D};
 use nimbo::address::{Destination, Page};
+use nimbo::download_response::{DownloadCompletion, DownloadInbox, PendingDownload, MAX_BYTES};
 use nimbo::engine::{self, EngineOptions, Event, Host, ShieldRules};
 use nimbo::gate::{PUBLIC_WEB, Verdict};
 use nimbo::profile::{self, Profile};
@@ -37,6 +38,7 @@ const SELECT_RETRY: Duration = Duration::from_millis(150);
 #[derive(Debug)]
 pub enum Wake {
     Engine,
+    Download,
     Accessibility,
     AccessibilityAction(egui::accesskit::ActionRequest),
 }
@@ -67,6 +69,10 @@ pub struct Browser {
     // Fields drop in order: views and engine go before the graphics context and the window.
     tabs: Tabs<WebView>,
     state: ui::State,
+    // Cancel before dropping Servo's networking runtime.
+    download_inbox: Option<DownloadInbox>,
+    pending_download: Option<(TabId, PendingDownload)>,
+    active_download: Option<(TabId, servo::WebViewId, DownloadCompletion)>,
     host: Rc<Host>,
     servo: Servo,
     painter: egui_glow::Painter,
@@ -129,6 +135,14 @@ impl Browser {
         let rules = ShieldRules { enabled: profile.settings.block_ads, exceptions: profile.settings.shield_exceptions.clone() };
         let host = Host::new(page_context.clone(), Shield::new(profile.filter_lists()), rules, PUBLIC_WEB);
         host.set_scale(window.scale_factor() as f32);
+        // Only the Windows loopback lab subscribes. There is no page-side
+        // IPC and no public-web download path in this experimental build.
+        let download_inbox = if cfg!(windows) && !PUBLIC_WEB {
+            let proxy = proxy.clone();
+            DownloadInbox::subscribe_with_waker(move || {
+                let _ = proxy.send_event(Wake::Download);
+            }).ok()
+        } else { None };
         let options = EngineOptions { data: profile.dir().map(|d| d.join("engine")), multiprocess: true };
         let servo = engine::start(options, Box::new(Waker(proxy.clone())), &host);
 
@@ -146,6 +160,9 @@ impl Browser {
         let mut browser = Self {
             tabs,
             state: ui::State { notice, ..Default::default() },
+            download_inbox,
+            pending_download: None,
+            active_download: None,
             host,
             servo,
             painter,
@@ -193,6 +210,7 @@ impl Browser {
     pub fn on_wake(&mut self, event_loop: &ActiveEventLoop, wake: Wake) {
         match wake {
             Wake::Engine => self.pump(event_loop),
+            Wake::Download => self.poll_downloads(),
             Wake::Accessibility => self.refresh(),
             Wake::AccessibilityAction(request) => {
                 self.egui.on_accesskit_action_request(request);
@@ -208,6 +226,7 @@ impl Browser {
             self.apply(event);
         }
         self.sync();
+        self.poll_downloads();
         if self.tabs.is_empty() {
             self.exit(event_loop);
         }
@@ -471,6 +490,7 @@ impl Browser {
             self.forget_controls(&view);
         }
         self.tabs.close(id);
+        self.poll_downloads();
         self.state.icons.remove(&id);
         self.session_changed();
     }
@@ -598,6 +618,8 @@ impl Browser {
                     }
                 }
             },
+            Action::ConfirmDownload => self.confirm_download(),
+            Action::CancelDownload => self.cancel_download(),
             Action::ImportHistory => self.choose_profile_file(FileChoice::ImportHistory),
             Action::ImportBookmarksHtml => self.choose_profile_file(FileChoice::ImportBookmarks),
             Action::ExportBookmarksHtml => self.choose_profile_file(FileChoice::ExportBookmarks),
@@ -619,6 +641,123 @@ impl Browser {
             },
             Action::Answered => self.host.user_acted(),
         }
+    }
+
+    fn download_source_exists(&self, tab: TabId, webview: servo::WebViewId) -> bool {
+        self.tabs.iter().any(|entry| entry.id == tab
+            && entry.view.as_ref().is_some_and(|view| view.id() == webview))
+    }
+
+    /// Woken by the network offer and completion; no idle polling or
+    /// background download history. Never open a save dialog automatically.
+    fn poll_downloads(&mut self) {
+        if self.pending_download.as_ref().is_some_and(|(tab, offer)| {
+            offer.expired() || !self.download_source_exists(*tab, offer.source_webview())
+        }) {
+            self.pending_download.take();
+            self.state.download = None;
+            self.state.notice = Some("A oferta de download expirou ou a aba foi fechada.".into());
+            self.refresh();
+        }
+        if let Some((tab, webview, completion)) = &self.active_download {
+            if !self.download_source_exists(*tab, *webview) {
+                completion.cancel();
+            }
+            if let Some(result) = completion.poll() {
+                self.active_download.take();
+                self.state.download = None;
+                self.state.notice = Some(match result {
+                    Ok(saved) if saved.cleanup_warning.is_some() =>
+                        format!("Arquivo salvo ({} bytes); o arquivo temporário pode precisar de limpeza.", saved.bytes),
+                    Ok(saved) => format!("Arquivo salvo ({} bytes).", saved.bytes),
+                    Err(_) => "Download cancelado ou incompleto; nenhum arquivo final novo foi publicado.".into(),
+                });
+                self.refresh();
+            }
+        }
+        if self.pending_download.is_some() || self.active_download.is_some() {
+            return;
+        }
+        let Some(offer) = self.download_inbox.as_ref().and_then(DownloadInbox::poll) else { return };
+        let tab = self.tabs.iter().find(|tab| tab.view.as_ref().is_some_and(|view| {
+            view.id() == offer.source_webview()
+        })).map(|tab| tab.id);
+        let Some(tab) = tab else { return };
+        if offer.expired() || PUBLIC_WEB || !url::Url::parse(offer.source_url()).is_ok_and(|url| {
+            self.host.verdict(&url) == Verdict::Allow
+        }) {
+            offer.reject();
+            return;
+        }
+        self.state.download = Some(ui::DownloadNotice {
+            tab, source: offer.source_url().to_owned(), suggested: offer.suggestion().to_owned(),
+            expected: offer.expected(), saving: false, cancelling: false,
+        });
+        self.pending_download = Some((tab, offer));
+        if self.fullscreen {
+            self.set_fullscreen(false);
+        }
+        self.refresh();
+    }
+
+    fn confirm_download(&mut self) {
+        #[cfg(windows)]
+        {
+            let Some((tab, offer)) = self.pending_download.take() else { return };
+            let webview = offer.source_webview();
+            // The requesting tab must be active while selecting the exact
+            // destination; background pages can only display a pending offer.
+            if offer.expired() || !self.download_source_exists(tab, webview) ||
+                self.tabs.active().map(|entry| entry.id) != Some(tab) || PUBLIC_WEB
+            {
+                self.state.download = None;
+                return;
+            }
+            let owner = self.window.window_handle().ok().and_then(|handle| {
+                match handle.as_raw() {
+                    winit::raw_window_handle::RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+                    _ => None,
+                }
+            });
+            let Some(owner) = owner else {
+                self.state.download = None;
+                return;
+            };
+            match crate::native_file_dialog::choose_download(owner, offer.suggestion()) {
+                Ok(Some(path)) if !offer.expired() => {
+                    // Selecting Save in the native dialog is explicit consent
+                    // for this one path and original HTTP response.
+                    match offer.approve(&path, MAX_BYTES) {
+                        Ok(completion) => {
+                            if let Some(notice) = &mut self.state.download {
+                                notice.saving = true;
+                            }
+                            self.active_download = Some((tab, webview, completion));
+                            self.poll_downloads();
+                            return;
+                        }
+                        Err(_) => self.state.notice = Some("Destino inválido, já existente ou oferta expirada. Nenhum arquivo foi substituído.".into()),
+                    }
+                }
+                Ok(None) => offer.reject(),
+                Ok(Some(_)) => self.state.notice = Some("A oferta de download expirou. Inicie novamente se desejar.".into()),
+                Err(_) => self.state.notice = Some("Não foi possível selecionar o destino do download.".into()),
+            }
+            self.state.download = None;
+        }
+    }
+
+    fn cancel_download(&mut self) {
+        if let Some((_, offer)) = self.pending_download.take() {
+            offer.reject();
+            self.state.download = None;
+        } else if let Some((_, _, completion)) = &self.active_download {
+            completion.cancel();
+            if let Some(notice) = &mut self.state.download {
+                notice.cancelling = true;
+            }
+        }
+        self.refresh();
     }
 
     fn choose_profile_file(&mut self, choice: FileChoice) {
@@ -740,6 +879,7 @@ impl Browser {
                 self.perform(action);
             }
             self.sync();
+            self.poll_downloads();
             self.refresh();
         }
     }
@@ -1067,6 +1207,7 @@ impl Browser {
     }
 
     fn exit(&mut self, event_loop: &ActiveEventLoop) {
+        self.cancel_download();
         self.save_session();
         event_loop.exit();
     }

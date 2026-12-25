@@ -14,6 +14,10 @@ impl DownloadInbox {
         response::subscribe().map(Self)
     }
 
+    pub fn subscribe_with_waker(wake: impl Fn() + Send + Sync + 'static) -> io::Result<Self> {
+        response::subscribe_with_waker(wake).map(Self)
+    }
+
     pub fn is_busy(&self) -> bool {
         self.0.is_busy()
     }
@@ -35,6 +39,8 @@ pub struct PendingDownload {
 }
 
 impl PendingDownload {
+    pub fn expired(&self) -> bool { self.offer.expired() }
+
     pub fn source_webview(&self) -> servo::WebViewId {
         self.offer.source_webview
     }
@@ -92,19 +98,19 @@ impl response::ResponseSink for Sink {
 }
 
 pub struct DownloadCompletion {
-    done: mpsc::Receiver<io::Result<()>>,
+    done: response::Completion,
     result: mpsc::Receiver<SavedDownload>,
 }
 
 impl DownloadCompletion {
+    pub fn cancel(&self) { self.done.cancel(); }
+
     /// Poll once from the UI thread. None means the transfer is still active.
     /// A ready result must be consumed once and the handle then discarded.
     pub fn poll(&self) -> Option<io::Result<SavedDownload>> {
-        match self.done.try_recv() {
-            Ok(Ok(())) => Some(self.result.try_recv().map_err(io::Error::other)),
-            Ok(Err(error)) => Some(Err(error)),
-            Err(mpsc::TryRecvError::Empty) => None,
-            Err(mpsc::TryRecvError::Disconnected) => Some(Err(io::Error::other("download broker closed"))),
-        }
+        self.done.poll().map(|result| {
+            result?;
+            self.result.try_recv().map_err(io::Error::other)
+        })
     }
 }

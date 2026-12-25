@@ -38,7 +38,13 @@ fn answer(mut stream: TcpStream, seen: &Mutex<Vec<String>>) {
     let length = if path == "/truncated" { PAYLOAD.len()+10 } else { PAYLOAD.len() };
     let _ = write!(stream,
         "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nContent-Disposition: attachment; filename=\"local-fixture.txt\"\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n");
-    let _ = stream.write_all(PAYLOAD);
+    if path == "/slow" {
+        let _ = stream.write_all(&PAYLOAD[..5]);
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let _ = stream.write_all(&PAYLOAD[5..]);
+    } else {
+        let _ = stream.write_all(PAYLOAD);
+    }
 }
 
 struct Fixture(PathBuf);
@@ -129,5 +135,19 @@ pub(super) fn exercise(bench: &Bench) {
     assert!(request.approve(&target, 1).is_err());
     wait_idle(bench, &inbox);
     assert_eq!(std::fs::read_dir(&fixture.0).unwrap().count(), 0);
-    println!("ok: original Servo attachment requires consent, streams once, rejects incomplete/oversized transfers");
+    view.load(Url::parse(&format!("{base}/slow")).unwrap());
+    let request = offer(bench, &inbox);
+    let completion = request.approve(&target, 1024).unwrap();
+    bench.spin("staged download before cancellation", |_| {
+        std::fs::read_dir(&fixture.0).unwrap().count() > 0
+    });
+    completion.cancel();
+    bench.spin("explicit download cancellation", |_| match completion.poll() {
+        Some(result) => { assert!(result.is_err()); true },
+        None => false,
+    });
+    assert!(!target.exists());
+    assert_eq!(std::fs::read_dir(&fixture.0).unwrap().count(), 0, "cancelled stage must be removed");
+    wait_idle(bench, &inbox);
+    println!("ok: original Servo attachment requires consent, streams once, rejects incomplete/oversized transfers and cancels active streams");
 }

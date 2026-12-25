@@ -35,6 +35,8 @@ pub enum Action {
     ImportBookmarksHtml,
     ExportBookmarksHtml,
     ExportHistory,
+    ConfirmDownload,
+    CancelDownload,
     /// Search the page again, moving by this many matches.
     Find(i32),
     CloseFind,
@@ -51,6 +53,16 @@ pub struct Find {
     pub focus: bool,
 }
 
+/// Trusted chrome metadata, not an object provided by page JavaScript.
+pub struct DownloadNotice {
+    pub tab: TabId,
+    pub source: String,
+    pub suggested: String,
+    pub expected: Option<u64>,
+    pub saving: bool,
+    pub cancelling: bool,
+}
+
 #[derive(Default)]
 pub struct State {
     pub address: String,
@@ -58,6 +70,7 @@ pub struct State {
     /// Give the address bar the keyboard on the next pass.
     pub focus_address: bool,
     pub notice: Option<String>,
+    pub download: Option<DownloadNotice>,
     pub status: Option<String>,
     pub controls: Vec<(WebViewId, EmbedderControl)>,
     pub permissions: Vec<(WebViewId, PermissionRequest)>,
@@ -139,6 +152,7 @@ pub fn draw(ui: &mut Ui, state: &mut State, mut model: Model<'_>, actions: &mut 
         }
     }
     notices(ui, state);
+    download_notice(ui, state, model.tabs, actions);
     permission(ui, state, model.tabs, actions);
     find_bar(ui, state, actions);
     let content = ui.available_rect_before_wrap();
@@ -472,6 +486,48 @@ fn notices(ui: &mut Ui, state: &mut State) {
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(text).truncate()));
             });
+        });
+    });
+}
+
+fn download_notice(ui: &mut Ui, state: &State, tabs: &Tabs<WebView>, actions: &mut Vec<Action>) {
+    let Some(download) = &state.download else { return };
+    let frame = Frame::new().fill(ui.visuals().faint_bg_color).inner_margin(Margin::symmetric(12, 8));
+    Panel::top("download-consent").frame(frame).show(ui, |ui| {
+        ui.strong(if download.saving { "Download em andamento (laboratório local)" } else { "Oferta de download (laboratório local)" });
+        let tab = tabs.iter().find(|tab| tab.id == download.tab);
+        let tab_name = tab.map_or("Aba fechada".into(), |tab| shorten(tab.label(), 48));
+        ui.label(format!("Aba: {tab_name} · arquivo sugerido: {}", download.suggested));
+        // Source may be long. Scrollable text keeps the complete URL visible
+        // without allowing server text to consume the entire window.
+        egui::ScrollArea::vertical().id_salt("download-source").max_height(48.0).show(ui, |ui| {
+            ui.label(format!("Origem: {}", download.source));
+        });
+        ui.horizontal_wrapped(|ui| {
+            if download.cancelling {
+                ui.label("Cancelando…");
+                return;
+            }
+            if download.saving {
+                if ui.button("Cancelar download").clicked() {
+                    actions.push(Action::CancelDownload);
+                }
+                return;
+            }
+            ui.label(match download.expected {
+                Some(bytes) => format!("{bytes} bytes · oferta expira em até 25 s"),
+                None => "Tamanho desconhecido · limite de 128 MiB · oferta expira em até 25 s".into(),
+            });
+            if tabs.active().map(|tab| tab.id) == Some(download.tab) {
+                if ui.button("Escolher destino…").clicked() {
+                    actions.push(Action::ConfirmDownload);
+                }
+            } else if ui.button("Ir para aba de origem").clicked() {
+                actions.push(Action::Activate(download.tab));
+            }
+            if ui.button("Recusar").clicked() {
+                actions.push(Action::CancelDownload);
+            }
         });
     });
 }

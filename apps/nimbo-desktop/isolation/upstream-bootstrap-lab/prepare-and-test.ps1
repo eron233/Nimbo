@@ -27,9 +27,14 @@ if (-not (Test-Path $destination)) {
         Push-Location $source
         try {
             foreach ($patch in $patches) {
-                git apply --unidiff-zero --check $patch
+                # Windows Git checkout may convert nested patch files to CRLF.
+                # Git apply treats CR as payload recursing into extracted LF
+                # sources, so normalize only the patch's line endings first.
+                $normalized = Join-Path $stage ([IO.Path]::GetFileName($patch) + '.lf')
+                [IO.File]::WriteAllText($normalized, [IO.File]::ReadAllText($patch).Replace("`r`n", "`n"), [Text.UTF8Encoding]::new($false))
+                git -c core.autocrlf=false -c core.eol=lf apply --unidiff-zero --check $normalized
                 if ($LASTEXITCODE -ne 0) { throw "ipc-channel patch mismatch" }
-                git apply --unidiff-zero $patch
+                git -c core.autocrlf=false -c core.eol=lf apply --unidiff-zero $normalized
                 if ($LASTEXITCODE -ne 0) { throw "ipc-channel patch application failed" }
             }
         } finally { Pop-Location }

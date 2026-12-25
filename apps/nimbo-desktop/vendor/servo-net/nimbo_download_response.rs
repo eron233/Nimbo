@@ -5,7 +5,7 @@
 //! Narrow Nimbo laboratory download broker. The subscription lives only in
 //! the trusted networking process. No page/IPC entry point accepts a path.
 use std::io;
-use std::sync::{Mutex, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -24,9 +24,10 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub type Factory = Box<dyn FnOnce() -> io::Result<Box<dyn ResponseSink>> + Send>;
-type Completion = mpsc::Sender<io::Result<()>>;
+type Wake = Arc<dyn Fn() + Send + Sync>;
 
-static SUBSCRIBER: Mutex<Option<mpsc::SyncSender<Offer>>> = Mutex::new(None);
+struct Subscriber { sender: mpsc::SyncSender<Offer>, wake: Wake }
+static SUBSCRIBER: Mutex<Option<Subscriber>> = Mutex::new(None);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// Exactly one host inbox. Dropping an inbox drops/rejects queued offers.
@@ -34,12 +35,16 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 pub struct Inbox(mpsc::Receiver<Offer>);
 
 pub fn subscribe() -> io::Result<Inbox> {
+    subscribe_with_waker(|| {})
+}
+
+pub fn subscribe_with_waker(wake: impl Fn() + Send + Sync + 'static) -> io::Result<Inbox> {
     let mut slot = SUBSCRIBER.lock().map_err(|_| io::Error::other("download inbox poisoned"))?;
     if slot.is_some() {
         return Err(io::Error::other("download inbox already registered"));
     }
     let (tx, rx) = mpsc::sync_channel(1);
-    *slot = Some(tx);
+    *slot = Some(Subscriber { sender: tx, wake: Arc::new(wake) });
     Ok(Inbox(rx))
 }
 
@@ -79,40 +84,68 @@ pub struct Offer {
 struct Approval {
     max_bytes: u64,
     factory: Factory,
-    completion: Completion,
+    completion: mpsc::Sender<io::Result<()>>,
+    cancelled: Arc<AtomicBool>,
 }
 
 impl Offer {
+    pub fn expired(&self) -> bool { self.approval.is_closed() }
+
     /// The caller must have presented the source and exact absolute
     /// destination and obtained user consent before calling this.
     /// The sink factory executes only after consent is received by the
     /// original response, never after a timeout.
-    pub fn approve(self, max_bytes: u64, factory: Factory) -> io::Result<mpsc::Receiver<io::Result<()>>> {
+    pub fn approve(self, max_bytes: u64, factory: Factory) -> io::Result<Completion> {
         if max_bytes == 0 || max_bytes > MAX_BYTES ||
             self.expected.is_some_and(|length| length > max_bytes)
         {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid download limit"));
         }
         let (completion, result) = mpsc::channel();
-        self.approval.send(Approval { max_bytes, factory, completion })
+        let cancelled = Arc::new(AtomicBool::new(false));
+        self.approval.send(Approval { max_bytes, factory, completion, cancelled: cancelled.clone() })
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "download offer expired"))?;
-        Ok(result)
+        Ok(Completion { result, cancelled })
     }
 
     /// No file can be created by a rejected offer.
     pub fn reject(self) {}
 }
 
-struct Active;
+/// One completion handle, with independent chrome cancellation. Dropping
+/// the handle (for example when a tab closes) cancels an uncommitted transfer.
+pub struct Completion {
+    result: mpsc::Receiver<io::Result<()>>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Completion {
+    pub fn poll(&self) -> Option<io::Result<()>> {
+        match self.result.try_recv() {
+            Ok(result) => Some(result),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err(io::Error::other("download broker closed"))),
+        }
+    }
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+}
+impl Drop for Completion {
+    fn drop(&mut self) { self.cancel(); }
+}
+
+struct Active(Option<Wake>);
 impl Active {
     fn acquire() -> Option<Self> {
         ACTIVE.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .ok().map(|_| Self)
+            .ok().map(|_| Self(None))
     }
 }
 impl Drop for Active {
     fn drop(&mut self) {
         ACTIVE.store(false, Ordering::Release);
+        if let Some(wake) = &self.0 { wake(); }
     }
 }
 
@@ -200,7 +233,7 @@ pub(crate) async fn receive(
     // request before connecting. Scope this hook independently to loopback.
     let is_loopback = host.eq_ignore_ascii_case("localhost") ||
         host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok_and(|addr| addr.is_loopback());
-    if !is_loopback || !matches!(url.scheme(), "http" | "https") ||
+    if url.as_str().len() > 2048 || !is_loopback || !matches!(url.scheme(), "http" | "https") ||
         request.method != Method::GET || status != StatusCode::OK ||
         request.body.is_some() ||
         headers.contains_key(header::CONTENT_RANGE) ||
@@ -210,7 +243,7 @@ pub(crate) async fn receive(
         return;
     }
     let Some(expected) = expected_length(headers) else { return };
-    let Some(_active) = Active::acquire() else { return };
+    let Some(mut active) = Active::acquire() else { return };
     let (tx, rx) = oneshot::channel();
     let offer = Offer {
         source_url: url.to_string(),
@@ -219,24 +252,31 @@ pub(crate) async fn receive(
         expected,
         approval: tx,
     };
-    let delivered = SUBSCRIBER.lock().ok().and_then(|slot| {
-        slot.as_ref().map(|sender| sender.try_send(offer).is_ok())
-    }).unwrap_or(false);
-    if !delivered {
-        return;
-    }
+    let wake = SUBSCRIBER.lock().ok().and_then(|slot| {
+        slot.as_ref().and_then(|subscriber| {
+            subscriber.sender.try_send(offer).ok().map(|_| subscriber.wake.clone())
+        })
+    });
+    let Some(wake) = wake else { return };
+    active.0 = Some(wake.clone());
+    // Notify chrome without keeping the subscriber mutex locked.
+    wake();
 
     let consent = tokio::select! {
         approval = tokio::time::timeout(CONSENT_TIMEOUT, rx) => approval.ok().and_then(Result::ok),
-        _ = wait_cancelled(cancellation) => None,
+        _ = wait_cancelled(cancellation, None) => None,
     };
-    let Some(Approval { max_bytes, factory, completion }) = consent else { return };
-    let result = save(body, expected, max_bytes, factory, cancellation).await;
+    let Some(Approval { max_bytes, factory, completion, cancelled }) = consent else { return };
+    let result = save(body, expected, max_bytes, factory, cancellation, &cancelled).await;
     let _ = completion.send(result);
 }
 
-async fn wait_cancelled(cancellation: &CancellationListener) {
-    while !cancellation.cancelled() {
+fn is_cancelled(cancellation: &CancellationListener, local: Option<&AtomicBool>) -> bool {
+    cancellation.cancelled() || local.is_some_and(|flag| flag.load(Ordering::Acquire))
+}
+
+async fn wait_cancelled(cancellation: &CancellationListener, local: Option<&AtomicBool>) {
+    while !is_cancelled(cancellation, local) {
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
 }
@@ -251,22 +291,26 @@ async fn save(
     max_bytes: u64,
     factory: Factory,
     cancellation: &CancellationListener,
+    local: &AtomicBool,
 ) -> io::Result<()> {
-    if cancellation.cancelled() {
+    if is_cancelled(cancellation, Some(local)) {
         return Err(cancelled());
     }
     let mut sink = tokio::task::spawn_blocking(factory).await.map_err(io::Error::other)??;
     let deadline = tokio::time::Instant::now() + TRANSFER_TIMEOUT;
     let mut received = 0u64;
     loop {
-        if cancellation.cancelled() {
+        if is_cancelled(cancellation, Some(local)) {
             return Err(cancelled());
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "download transfer timeout"));
         }
         let until = deadline.min(tokio::time::Instant::now() + IDLE_TIMEOUT);
         let chunk = tokio::select! {
             result = tokio::time::timeout_at(until, body.next()) =>
                 result.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "download body timeout"))?,
-            _ = wait_cancelled(cancellation) => return Err(cancelled()),
+            _ = wait_cancelled(cancellation, Some(local)) => return Err(cancelled()),
         };
         let Some(chunk) = chunk else { break };
         let chunk = chunk?;
@@ -280,7 +324,7 @@ async fn save(
             Ok::<_, io::Error>(sink)
         }).await.map_err(io::Error::other)??;
     }
-    if cancellation.cancelled() {
+    if is_cancelled(cancellation, Some(local)) {
         return Err(cancelled());
     }
     if expected.is_some_and(|length| received != length) {
