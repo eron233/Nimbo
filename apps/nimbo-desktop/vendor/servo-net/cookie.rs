@@ -10,7 +10,6 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::SystemTime;
 
 use cookie::Cookie;
-use log::{Level, debug, log_enabled};
 use malloc_size_of_derive::MallocSizeOf;
 use net_traits::pub_domains::is_pub_domain;
 use net_traits::{CookieSource, ends_with_ignore_ascii_case};
@@ -335,16 +334,6 @@ impl ServoCookie {
 
     /// <http://tools.ietf.org/html/rfc6265#section-5.4> step 1
     pub fn appropriate_for_url(&self, url: &ServoUrl, source: CookieSource) -> bool {
-        if log_enabled!(Level::Debug) {
-            debug!(
-                " === SENT COOKIE : {} {} {:?} {:?}",
-                self.cookie.name(),
-                self.cookie.value(),
-                self.cookie.domain(),
-                self.cookie.path()
-            );
-        }
-
         let domain = url.host_str();
         // Either: The cookie's host-only-flag is true and the canonicalized host of the
         // retrieval's URI is identical to the cookie's domain

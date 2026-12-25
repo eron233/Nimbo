@@ -110,3 +110,42 @@ read-only o cache do desktop, não publica cache de build experimental e
 preserva diagnósticos do compilador. O manifesto temporário conserva `vault`
 nas exclusões existentes e o patch `servo-net`. Nenhuma alteração no workflow
 normal do desktop.
+
+## Recorte de transporte runtime Windows: dados apenas, sem OOB
+
+O terceiro patch `ipc-channel-0.23.2-runtime.patch` acrescenta um modo
+explícito **child → broker** ao `MessageReader` real da crate. A criação
+usa `platform::channel()` original; o endpoint emissor é entregue pelo
+broker por capacidade, o receptor mantém o estado privado. Neste modo,
+`get_message` seleciona o parser restrito **antes** de `Message::from_bytes`,
+`oob_data`, `recover_handles`, `OpenProcess`, `DuplicateHandle` ou
+`MapViewOfFile`. O header é lido com endian explícito (dois `u32` LE,
+8 bytes), exige `oob_len = 0`, limita o payload a 64 KiB e valida os
+comprimentos antes de alocar/ler o corpo. Ausência de corpo, header ou
+payload incompleto respeita um único prazo e cancela/espera o I/O; qualquer
+falha fecha definitivamente o receptor. Frames válidos podem ser repetidos,
+inclusive de tamanho zero. O sender não aceita handles e não fragmenta;
+qualquer escrita parcial o revoga. O receptor jamais desserializa o conteúdo
+genérico: só entrega bytes para um verificador de mensagens autorizado.
+
+O executável independente `runtime-safety` é executado por
+`prepare-and-test.ps1` após o bootstrap anterior. Um AppContainer recebe seis
+endpoints reais e escreve dados válidos, uma estrutura postcard com a forma
+exata do OOB legado (PID, handle de canal, região de memória com comprimento
+forjado e large-data receiver), headers com `u32::MAX`/payload acima do teto,
+e dados incompletos. O receptor deve rejeitar as declarações hostis antes de
+ler seus corpos e se fechar sem fallback, enquanto os frames válidos de até
+64 KiB são recebidos. O teste de prazo mantém o emissor aberto. Nenhum número
+de handle forjado é usado para abrir ou mapear recursos.
+
+Este modo **não é a integração do runtime do Servo**: o sender síncrono foi
+restrito à direção filho → broker, não serve como envio privilegiado a um
+filho que não lê; não há `IpcReceiverSet`, roteamento de mensagens,
+capabilities OOB em tempo de execução, mensagens validadas por origem nem
+transferência de memória compartilhada. Não há mudança no leitor legado
+para endpoints de uso normal, e os canais importados no bootstrap do Servo
+não se tornam restritos automaticamente. A próxima etapa deve registrar
+cada endpoint na fronteira correta e substituir as mensagens com OOB por
+identificadores de capacidades brokerados (sem PIDs no wire), além de validar
+payload antes de desserialização e executar provas de autoridade por origem.
+Não iniciar ScriptThread nem liberar navegação pública com o recorte isolado.

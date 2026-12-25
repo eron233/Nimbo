@@ -64,7 +64,8 @@ fechados (o harness **não encerra** instâncias abertas previamente):
 Para uma primeira checagem mais curta, use `-TabCounts 1,3 -Rounds 1 -Samples 3`.
 A configuração padrão realiza 1, 5 e 10 abas, três rodadas, ordem alternada
 Nimbo/Chrome, cinco amostras de processo por rodada. Para cada contagem os dois
-processos recebem os mesmos arquivos HTML (DOM/CSS/JS inline, hashes no JSON),
+processos recebem os mesmos bytes HTML (DOM/CSS/JS inline, hashes no JSON)
+por HTTP em um servidor sintético em 127.0.0.1 com porta dinâmica,
 perfis novos e a mesma dimensão de janela. Cada aba é efetivamente ativada e
 verificada pelo título após JS e cor na tela, evitando comparar dez abas
 visíveis de um navegador com dez abas apenas registradas e nunca carregadas do
@@ -90,6 +91,9 @@ por número de abas nem se compara PSS do Linux.
   diferente; não é comparação de latência isolada de carregamento.
 - Tempo da sequência: mesmos atalhos/ordem de visita, incluindo overhead de
   automação. Não é latência interna pura do motor.
+- Cada rota HTTP de fixture é registrada em memória, não é um caminho de disco.
+  Respostas usam Cache-Control:no-store; o JSON registra a contagem GET por
+  rota/execução e exige que cada aba tenha sido obtida do servidor.
 - Perfil de Chrome novo com flags registradas para pular a primeira execução,
   não sincronizar e limitar rede própria em segundo plano. O cache do sistema
   é deixado intacto, com alternância de ordem; não significa ausência total
@@ -143,3 +147,32 @@ downloads de páginas públicas ou homologação em hardware físico.
 **Evidência atual:** sintaxe PowerShell e servidor de fixture isolados
 verificados. A execução do fluxo de interface nativa precisa ocorrer em
 Windows x64 com desktop interativo; até lá, não declarar aprovação de GUI.
+
+## Fixtures HTTP para a GUI
+
+A navegação `file:` está bloqueada pelo gate e pelo Servo, inclusive arquivos
+locais. O smoke de janela, sessão/restauração, pacote portátil e comparação
+com Chrome usam agora `qa-http-fixture.ps1`, um servidor in-memory restrito
+ao endereço numérico `127.0.0.1`, em porta dinâmica, sem DNS e sem diretório
+de arquivos servido. Apenas rotas HTML explicitamente registradas existem.
+O mesmo servidor fica ativo enquanto o teste de sessão fecha e reabre o
+navegador; a restauração deve recuperar os mesmos URLs e receber novamente
+as páginas. O benchmark mantém o mesmo servidor e os mesmos bytes para os
+dois navegadores em cada contagem de abas, e registra os GETs por execução.
+
+Execute a prova independente do fixture com:
+
+```powershell
+./windows/test-qa-http-fixture.ps1
+```
+
+Ela verifica hashes exatos, contagens GET, resposta HEAD, no-store, rejeição
+de rotas desconhecidas/traversal/duplicadas e fechamento do listener mesmo
+com cliente ocioso. Não abre nenhum navegador e não depende de rede externa.
+O servidor de downloads continua sendo seu fixture separado, restrito a
+loopback; os URLs `file:` em testes de rejeição de importação/gate permanecem
+de propósito. Nenhum gate foi relaxado.
+
+**Estado de evidência:** prova do fixture e sintaxe PowerShell verificadas
+isoladamente; a execução das interfaces reais continua dependente da CI
+Windows x64 com desktop interativo.

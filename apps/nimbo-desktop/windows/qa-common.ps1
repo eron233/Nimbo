@@ -6,6 +6,7 @@ if (-not $IsWindows -or [Runtime.InteropServices.RuntimeInformation]::OSArchitec
     throw 'This QA harness only supports Windows x64.'
 }
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+. "$PSScriptRoot/qa-http-fixture.ps1"
 if (-not ('NimboQa.Native' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
@@ -280,7 +281,7 @@ function Measure-QaColor($Run, $Expected, [string]$ScreenshotPath) {
     } finally { $graphics.Dispose(); $image.Dispose() }
 }
 
-function New-QaPages([string]$Scratch, [int]$Count, [switch]$Workload) {
+function New-QaPages([string]$Scratch, [int]$Count, [switch]$Workload, [Parameter(Mandatory)]$Fixture) {
     $colors = @('169b59','2358ab','b46718','8b359b','157d8e','a33356','436219','743d22','0350a8','655313')
     $pages = [Collections.Generic.List[object]]::new()
     for ($i=0; $i -lt $Count; $i++) {
@@ -288,7 +289,7 @@ function New-QaPages([string]$Scratch, [int]$Count, [switch]$Workload) {
         $rgb = @(0,2,4 | ForEach-Object { [Convert]::ToInt32($hex.Substring($_,2),16) })
         $title = "Nimbo-QA-$($i+1)-$([Guid]::NewGuid().ToString('N').Substring(0,8))"
         $path = Join-Path $Scratch "page-$($i+1).html"
-        # Inline-only, deterministic load: no network, native extensions, autoplay or credentials.
+        # Inline-only deterministic HTML: numeric loopback HTTP, no external resources, autoplay or credentials.
         # Visible title and dominant colour establish that JS executed and pixels reached the desktop.
         $rows = if ($Workload) { 800 + ($i % 3) * 600 } else { 20 }
         $html = @"
@@ -307,8 +308,12 @@ document.documentElement.style.background='#$hex';document.body.style.background
 document.title='$title';
 </script></body></html>
 "@
-        [IO.File]::WriteAllText($path,$html,[Text.UTF8Encoding]::new($false))
-        $pages.Add([pscustomobject]@{index=$i+1; title=$title; rgb=$rgb; url=([Uri]$path).AbsoluteUri; rows=$rows; sha256=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash})
+        $bytes = [Text.UTF8Encoding]::new($false).GetBytes($html)
+        [IO.File]::WriteAllBytes($path,$bytes)
+        $route = "/page-$($i+1)-$([Guid]::NewGuid().ToString('N')).html"
+        $url = $Fixture.Register($route,$bytes)
+        $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+        $pages.Add([pscustomobject]@{index=$i+1; title=$title; rgb=$rgb; route=$route; url=$url; rows=$rows; sha256=$hash})
     }
     return $pages.ToArray()
 }

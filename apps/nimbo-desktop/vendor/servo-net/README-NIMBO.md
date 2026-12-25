@@ -65,3 +65,21 @@ This closes an unchecked refresh IPC path (and its invalid-ID panic). It
 does not authenticate pipeline/origin, protect other messages from the
 shared ResourceManager channels, or repair upstream nested-slice data
 access semantics. Those remain mandatory work before public-web.
+
+## Trusted cookie/cache administration channel
+
+The ResourceManager now has separate public/private administrative receivers
+whose senders are retained only by the trusted `ResourceThreads` instance
+and skipped by serde. Servo's content bootstrap serializes InitialScriptState
+with a ResourceThreads clone, but the admin sender is absent. The trusted
+network/site-data managers route cookie and cache administration through the
+admin methods. Renderer-shared channels cannot use privileged CookieSource::HTTP
+or emit embedder cookie-operation callbacks. Normal document.cookie and
+CookieStore NonHTTP requests continue on their existing channel. WebDriver's
+privileged cookie operations in a renderer are intentionally denied in this
+laboratory; an authenticated trusted automation path is future work.
+
+This is receiver-bound administration only. The ordinary renderer still
+claims its own URLs/pipeline IDs, and other shared request classes (including
+history, shutdown, service-worker mediators and HTTP fetch) require a broader
+authenticated broker. No public browsing is authorized.

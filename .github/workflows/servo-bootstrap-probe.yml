@@ -6,6 +6,8 @@ on:
     paths:
       - '.github/workflows/servo-bootstrap-probe.yml'
       - 'apps/nimbo-desktop/isolation/upstream-bootstrap-lab/prepare-servo-probe.ps1'
+      - 'apps/nimbo-desktop/isolation/upstream-bootstrap-lab/prepare-and-test.ps1'
+      - 'apps/nimbo-desktop/isolation/upstream-bootstrap-lab/ipc-channel-*.patch'
       - 'apps/nimbo-desktop/isolation/upstream-bootstrap-lab/servo-content-probe.rs'
       - 'apps/nimbo-desktop/isolation/upstream-bootstrap-lab/servo-*-probe.patch'
 permissions:

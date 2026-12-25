@@ -7,7 +7,8 @@ if ($env:OS -ne "Windows_NT") { throw "Windows validation only" }
 Set-Location $PSScriptRoot
 $patches = @(
     (Join-Path $PSScriptRoot "ipc-channel-0.23.2-bootstrap.patch"),
-    (Join-Path $PSScriptRoot "ipc-channel-0.23.2-content.patch")
+    (Join-Path $PSScriptRoot "ipc-channel-0.23.2-content.patch"),
+    (Join-Path $PSScriptRoot "ipc-channel-0.23.2-runtime.patch")
 )
 $vendor = Join-Path $PSScriptRoot "vendor"
 $destination = Join-Path $vendor "ipc-channel-0.23.2"
@@ -46,5 +47,7 @@ if (-not (Test-Path $destination)) {
 }
 cargo +1.95.0 fetch --locked --target x86_64-pc-windows-msvc
 if ($LASTEXITCODE -ne 0) { throw "locked fetch failed" }
-cargo +1.95.0 run --locked --offline --target x86_64-pc-windows-msvc
+cargo +1.95.0 run --locked --offline --target x86_64-pc-windows-msvc --bin nimbo-ipc-upstream-bootstrap-lab
 if ($LASTEXITCODE -ne 0) { throw "upstream IPC bootstrap validation failed" }
+cargo +1.95.0 run --locked --offline --target x86_64-pc-windows-msvc --bin runtime-safety
+if ($LASTEXITCODE -ne 0) { throw "upstream IPC restricted runtime validation failed" }

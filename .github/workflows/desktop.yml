@@ -69,6 +69,8 @@ jobs:
         run: ./windows/package-tests.ps1
       - name: Test Windows QA resource accounting
         run: ./windows/test-qa-metrics.ps1
+      - name: Test numeric loopback QA fixture
+        run: ./windows/test-qa-http-fixture.ps1
       - name: Gather the program and its libraries
         run: ./windows/package.ps1 -BuildMessages target/nimbo-build-messages.jsonl
       - name: Open the window and check the screen

@@ -69,6 +69,10 @@ use crate::protocols::ProtocolRegistry;
 use crate::request_interceptor::RequestInterceptor;
 use crate::websocket_loader::create_handshake_request;
 
+#[path = "nimbo_resource_scope.rs"]
+mod nimbo_resource_scope;
+use nimbo_resource_scope::{Partition, Route};
+
 /// Load a file with CA certificate and produce a RootCertStore with the results.
 fn load_root_cert_store_from_file(file_path: String) -> io::Result<Vec<CertificateDer<'static>>> {
     let mut pem = BufReader::new(File::open(file_path)?);
@@ -105,7 +109,7 @@ pub fn new_resource_threads(
         })
         .unwrap_or_default();
 
-    let (public_core, private_core) = new_core_resource_thread(
+    let (public, private) = new_core_resource_threads_with_admin(
         devtools_sender,
         time_profiler_chan,
         mem_profiler_chan,
@@ -116,8 +120,8 @@ pub fn new_resource_threads(
         protocols,
     );
     (
-        ResourceThreads::new(public_core),
-        ResourceThreads::new(private_core),
+        public,
+        private,
         async_runtime,
     )
 }
@@ -134,8 +138,28 @@ pub fn new_core_resource_thread(
     ignore_certificate_errors: bool,
     protocols: Arc<ProtocolRegistry>,
 ) -> (CoreResourceThread, CoreResourceThread) {
+    let (public, private) = new_core_resource_threads_with_admin(
+        devtools_sender, time_profiler_chan, mem_profiler_chan, embedder_proxy,
+        config_dir, ca_certificates, ignore_certificate_errors, protocols,
+    );
+    (public.core_thread, private.core_thread)
+}
+
+#[expect(clippy::too_many_arguments)]
+fn new_core_resource_threads_with_admin(
+    devtools_sender: Option<crossbeam_channel::Sender<DevtoolsMessage>>,
+    time_profiler_chan: ProfilerChan,
+    mem_profiler_chan: MemProfilerChan,
+    embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
+    config_dir: Option<PathBuf>,
+    ca_certificates: CACertificates<'static>,
+    ignore_certificate_errors: bool,
+    protocols: Arc<ProtocolRegistry>,
+) -> (ResourceThreads, ResourceThreads) {
     let (public_setup_chan, public_setup_port) = generic_channel::channel().unwrap();
     let (private_setup_chan, private_setup_port) = generic_channel::channel().unwrap();
+    let (public_admin_chan, public_admin_port) = generic_channel::channel().unwrap();
+    let (private_admin_chan, private_admin_port) = generic_channel::channel().unwrap();
     let (report_chan, report_port) = generic_channel::channel().unwrap();
     let (revoke_sender, revoke_receiver) = generic_channel::channel().unwrap();
     let (refresh_sender, refresh_receiver) = generic_channel::channel().unwrap();
@@ -169,6 +193,8 @@ pub fn new_core_resource_thread(
                     channel_manager.start(
                         public_setup_port,
                         private_setup_port,
+                        public_admin_port,
+                        private_admin_port,
                         report_port,
                         revoke_receiver,
                         refresh_receiver,
@@ -182,7 +208,10 @@ pub fn new_core_resource_thread(
             );
         })
         .expect("Thread spawning failed");
-    (public_setup_chan, private_setup_chan)
+    (
+        ResourceThreads::new_with_admin(public_setup_chan, public_admin_chan),
+        ResourceThreads::new_with_admin(private_setup_chan, private_admin_chan),
+    )
 }
 
 struct ResourceChannelManager {
@@ -253,6 +282,8 @@ impl ResourceChannelManager {
         &mut self,
         public_receiver: GenericReceiver<CoreResourceMsg>,
         private_receiver: GenericReceiver<CoreResourceMsg>,
+        public_admin_receiver: GenericReceiver<CoreResourceMsg>,
+        private_admin_receiver: GenericReceiver<CoreResourceMsg>,
         memory_reporter: GenericReceiver<CoreResourceMsg>,
         revoke_receiver: GenericReceiver<CoreResourceMsg>,
         refresh_receiver: GenericReceiver<CoreResourceMsg>,
@@ -269,6 +300,8 @@ impl ResourceChannelManager {
         let mut rx_set = GenericReceiverSet::new();
         let private_id = rx_set.add(private_receiver);
         let public_id = rx_set.add(public_receiver);
+        let public_admin_id = rx_set.add(public_admin_receiver);
+        let private_admin_id = rx_set.add(private_admin_receiver);
         let reporter_id = rx_set.add(memory_reporter);
         let revoker_id = rx_set.add(revoke_receiver);
         let refresh_id = rx_set.add(refresh_receiver);
@@ -322,11 +355,22 @@ impl ResourceChannelManager {
                                 log::error!("memory reporter should only send CollectMemoryReport");
                             }
                         } else {
-                            let group = if id == private_id {
-                                &private_http_state
-                            } else {
-                                assert_eq!(id, public_id);
-                                &public_http_state
+                            // The selected receiver, not a claimed message field,
+                            // determines privilege and partition.
+                            let Some(route) = Route::select(
+                                &id, &public_id, &private_id,
+                                &public_admin_id, &private_admin_id,
+                            ) else {
+                                Self::deny_wrong_channel(msg);
+                                continue;
+                            };
+                            if !route.permits(msg.requires_trusted_resource_channel()) {
+                                Self::deny_wrong_channel(msg);
+                                continue;
+                            }
+                            let group = match route.partition {
+                                Partition::Public => &public_http_state,
+                                Partition::Private => &private_http_state,
                             };
                             if !self.process_msg(msg, group, Arc::clone(&protocols)) {
                                 return;
@@ -337,6 +381,27 @@ impl ResourceChannelManager {
             }
         }
         log::info!("Resource thread terminated");
+    }
+
+    fn deny_wrong_channel(msg: CoreResourceMsg) {
+        // Empty replies for synchronous cookie reads, never data. Dropping
+        // other response senders wakes the caller with disconnection instead
+        // of silently mutating state. Do not emit forged embedder callbacks.
+        match msg {
+            CoreResourceMsg::GetCookieStringForUrl(_, consumer, _) => {
+                consumer.send_or_ignore(None);
+            },
+            CoreResourceMsg::GetCookiesForUrl(_, consumer, _) => {
+                consumer.send_or_ignore(Vec::new());
+            },
+            CoreResourceMsg::ListCookies(consumer) => {
+                consumer.send_or_ignore(Vec::new());
+            },
+            CoreResourceMsg::GetCacheEntries(consumer) => {
+                consumer.send_or_ignore(Vec::new());
+            },
+            _ => {},
+        }
     }
 
     fn process_report(

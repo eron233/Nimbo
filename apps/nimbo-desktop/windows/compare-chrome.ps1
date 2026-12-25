@@ -46,11 +46,11 @@ $document = [ordered]@{
     chrome_file_version = (Get-Item -LiteralPath $ChromeExe).VersionInfo.FileVersion
     chrome_switches = $chromeSwitches
     profile_policy = 'fresh synthetic profile each run; no sign-in; Chrome background networking disabled for this laboratory run'
-    workload_policy = 'identical local HTML files for both browsers per count; every tab activated and verified by JS title and painted pixels; default memory policy may suspend previously visited tabs; no external websites'
+    workload_policy = 'identical in-memory HTTP loopback HTML fixtures for both browsers per count; every tab activated and verified by JS title and painted pixels; default memory policy may suspend previously visited tabs; no external websites'
     timing_policy = 'observed wall time includes GUI input/polling; first-visible includes each browser native startup behaviour, not equivalent single-page load latency for multi-tab runs'
     memory_policy = 'sum PrivateMemorySize64 (private committed bytes) and WorkingSet64 (resident, includes shared pages); never compare with Linux PSS; neither is total physical RAM uniquely attributable to the browser'
     cpu_policy = 'difference in TotalProcessorTime of stable subtree across timed samples / elapsed wall time / logical CPUs; churn or inaccessible process means sample incomplete'
-    cache_policy = 'new browser profile per run, OS file cache not flushed; browser order alternates by round'
+    cache_policy = 'new browser profile per run, loopback response Cache-Control:no-store; OS cache not flushed; browser order alternates by round'
     scope_limits = 'No GPU, GPU memory, network, energy, real-world public sites, speedometer or physical reference hardware claims unless measured separately. Hosted-runner samples do not represent the i3-2120.'
     config = @{tab_counts=$TabCounts;rounds=$Rounds;settle_seconds=$SettleSeconds;samples=$Samples;interval_seconds=$SampleSeconds;requested_width=$Width;requested_height=$Height}
     workloads = [Collections.Generic.List[object]]::new()
@@ -58,7 +58,7 @@ $document = [ordered]@{
 }
 function Save-Comparison { $document | ConvertTo-Json -Depth 14 | Set-Content -LiteralPath $measurementFile -Encoding utf8 }
 
-function Run-Comparison([string]$Browser, [int]$Round, [object[]]$Pages) {
+function Run-Comparison([string]$Browser, [int]$Round, [object[]]$Pages, $Fixture) {
     if (Get-Process nimbo,chrome -ErrorAction SilentlyContinue) { throw 'Unexpected browser process exists between runs.' }
     $count = $Pages.Count
     $profile = Join-Path $scratch "$Browser-$count-$Round"
@@ -72,6 +72,7 @@ function Run-Comparison([string]$Browser, [int]$Round, [object[]]$Pages) {
     $document.runs.Add($entry)
     $run = $null
     try {
+        $beforeCounts = @(Get-QaFixtureCounts $Fixture $Pages)
         $urls = @($Pages | ForEach-Object { $_.url })
         $startup = [Diagnostics.Stopwatch]::StartNew()
         if ($Browser -eq 'nimbo') {
@@ -110,6 +111,14 @@ function Run-Comparison([string]$Browser, [int]$Round, [object[]]$Pages) {
             $before = $after; $previousAt = $now
         }
         try { Close-QaProcess $run -RequireCleanExit } finally { $run = $null }
+        $afterCounts = @(Get-QaFixtureCounts $Fixture $Pages -RequireVisited)
+        $entry.fixture_requests = @(
+            for ($i=0; $i -lt $afterCounts.Count; $i++) {
+                $delta = $afterCounts[$i].requests - $beforeCounts[$i].requests
+                if ($delta -lt 1) { throw "Browser did not retrieve fixture page $($afterCounts[$i].index) in this run." }
+                [pscustomobject]@{index=$afterCounts[$i].index;sha256=$afterCounts[$i].sha256;requests=$delta}
+            }
+        )
         $entry.status = 'pass'
         "$Browser / $count tabs / round ${Round}: visited every tab; $(@($entry.intervals | Where-Object complete).Count)/$Samples stable process-tree samples"
     } catch {
@@ -124,12 +133,15 @@ try {
     foreach ($count in $TabCounts) {
         $pageFolder = Join-Path $scratch "fixture-$count"
         New-Item -ItemType Directory -Path $pageFolder | Out-Null
-        $pages = @(New-QaPages $pageFolder $count -Workload)
-        $document.workloads.Add([pscustomobject]@{tabs=$count;pages=@($pages | Select-Object index,rows,sha256)})
-        for ($round=1; $round -le $Rounds; $round++) {
-            $order = if ($round % 2 -eq 1) { @('nimbo','chrome') } else { @('chrome','nimbo') }
-            foreach ($browser in $order) { Run-Comparison $browser $round $pages }
-        }
+        $fixture = New-QaHttpFixture
+        try {
+            $pages = @(New-QaPages $pageFolder $count -Workload -Fixture $fixture)
+            $document.workloads.Add([pscustomobject]@{tabs=$count;pages=@($pages | Select-Object index,rows,sha256)})
+            for ($round=1; $round -le $Rounds; $round++) {
+                $order = if ($round % 2 -eq 1) { @('nimbo','chrome') } else { @('chrome','nimbo') }
+                foreach ($browser in $order) { Run-Comparison $browser $round $pages $fixture }
+            }
+        } finally { $fixture.Dispose() }
     }
     # Only produce directly comparable medians for pairs with the same dimensions
     # and complete stable resource samples. Raw runs remain present even if excluded.

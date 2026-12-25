@@ -249,7 +249,7 @@ impl BlobTokenCommunicator {
 impl BlobToken {
     fn refresh(&self) -> Result<Self, &'static str> {
         let (new_token_sender, new_token_receiver) =
-            generic_channel::channel().map_err(|_| "Blob refresh channel unavailable")?;
+            generic_channel::channel().ok_or("Blob refresh channel unavailable")?;
         let refresh_request = BlobTokenRefreshRequest {
             blob_id: self.file_id,
             current_token: self.token,

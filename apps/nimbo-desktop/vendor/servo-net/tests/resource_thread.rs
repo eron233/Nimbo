@@ -257,3 +257,72 @@ fn test_blob_refresh_ipc_requires_existing_exact_scope_and_survives_denial() {
     resource.send(CoreResourceMsg::Exit(sender)).unwrap();
     receiver.recv().unwrap();
 }
+
+#[test]
+fn test_serialized_resource_handle_loses_admin_and_http_cookie_privilege() {
+    use cookie::Cookie;
+    use std::time::Duration;
+    use net_traits::{CookieOperationId, CookieSource, ResourceThreads};
+    use servo_url::ServoUrl;
+
+    let timeout = Duration::from_secs(5);
+    let (tx, _rx) = generic_channel::channel().unwrap();
+    let (mtx, _mrx) = generic_channel::channel().unwrap();
+    let (proxy, embedder_receiver) = crate::create_generic_embedder_proxy_and_receiver();
+    let (trusted, private, mut runtime) = net::resource_thread::new_resource_threads(
+        None,
+        ProfilerChan(Some(tx)),
+        MemProfilerChan(mtx),
+        proxy,
+        None,
+        None,
+        false,
+        std::sync::Arc::new(ProtocolRegistry::default()),
+    );
+
+    let url = ServoUrl::parse("http://localhost/").unwrap();
+    let mut secret = Cookie::new("protected", "synthetic");
+    secret.set_http_only(true);
+    trusted.set_cookie_for_url_sync(url.clone(), secret, CookieSource::HTTP);
+    trusted.set_cookie_for_url_sync(url.clone(), Cookie::new("visible", "synthetic"), CookieSource::HTTP);
+
+    assert_eq!(trusted.cookies_for_url(url.clone(), CookieSource::HTTP).len(), 2);
+    assert_eq!(trusted.cookies_for_url(url.clone(), CookieSource::NonHTTP).len(), 1);
+    assert!(private.cookies_for_url(url.clone(), CookieSource::HTTP).is_empty());
+
+    // Use actual IPC serialization, even in this same-process fixture:
+    // a ResourceThreads clone is trusted; its wire representation is not.
+    let (wire_tx, wire_rx) = ipc_channel::ipc::channel::<ResourceThreads>().unwrap();
+    wire_tx.send(trusted.clone()).unwrap();
+    let renderer = wire_rx.recv().unwrap();
+    assert!(renderer.cookies_for_url(url.clone(), CookieSource::HTTP).is_empty());
+
+    let read_raw = |source| {
+        let (sender, receiver) = generic_channel::channel().unwrap();
+        renderer.core_thread.send(CoreResourceMsg::GetCookieStringForUrl(
+            url.clone(), sender, source,
+        )).unwrap();
+        receiver.try_recv_timeout(timeout).unwrap()
+    };
+
+    assert!(read_raw(CookieSource::HTTP).is_none());
+    let ordinary = read_raw(CookieSource::NonHTTP).unwrap();
+    assert!(ordinary.contains("visible=synthetic"));
+    assert!(!ordinary.contains("protected"));
+
+    // A renderer using the core sender cannot clear the global jar or
+    // impersonate a trusted embedder cookie-operation callback.
+    renderer.core_thread.send(CoreResourceMsg::DeleteCookies(None, None)).unwrap();
+    renderer.core_thread.send(CoreResourceMsg::EmbedderClearCookies(CookieOperationId(99))).unwrap();
+    // Barrier on the same renderer channel.
+    assert!(read_raw(CookieSource::NonHTTP).unwrap().contains("visible=synthetic"));
+    assert_eq!(trusted.cookies_for_url(url.clone(), CookieSource::HTTP).len(), 2);
+    assert!(embedder_receiver.try_recv().is_err(), "forged embedder callback was emitted");
+
+    trusted.clear_cookies();
+    assert!(trusted.cookies_for_url(url, CookieSource::HTTP).is_empty());
+    let (sender, receiver) = generic_channel::oneshot().unwrap();
+    trusted.core_thread.send(CoreResourceMsg::Exit(sender)).unwrap();
+    receiver.recv().unwrap();
+    runtime.shutdown();
+}

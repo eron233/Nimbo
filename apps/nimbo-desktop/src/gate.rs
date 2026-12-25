@@ -59,6 +59,10 @@ mod interception_tests;
 mod blob_capability_tests;
 
 #[cfg(test)]
+#[path = "../vendor/servo-net/nimbo_resource_scope.rs"]
+mod resource_scope_tests;
+
+#[cfg(test)]
 #[path = "../vendor/servo-net/nimbo_handle_proof.rs"]
 mod handle_proof;
 

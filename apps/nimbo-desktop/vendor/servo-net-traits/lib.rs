@@ -590,19 +590,36 @@ pub type CoreResourceThread = GenericSender<CoreResourceMsg>;
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ResourceThreads {
     pub core_thread: CoreResourceThread,
+    // A trusted, process-local capability. InitialScriptState serializes
+    // ResourceThreads into each content process; never serialize this sender.
+    #[serde(skip)]
+    trusted_admin_thread: Option<CoreResourceThread>,
 }
 
 impl ResourceThreads {
     pub fn new(core_thread: CoreResourceThread) -> ResourceThreads {
-        ResourceThreads { core_thread }
+        ResourceThreads { core_thread, trusted_admin_thread: None }
+    }
+
+    /// Called only by the trusted resource-thread factory. Cloning inside the
+    /// embedder preserves authority, IPC serialization does not.
+    pub fn new_with_admin(core_thread: CoreResourceThread, admin: CoreResourceThread) -> Self {
+        Self { core_thread, trusted_admin_thread: Some(admin) }
+    }
+
+    fn send_admin(&self, msg: CoreResourceMsg) -> SendResult {
+        match &self.trusted_admin_thread {
+            Some(sender) => sender.send(msg),
+            None => Err(servo_base::generic_channel::SendError::Disconnected),
+        }
     }
 
     pub fn cache_entries(&self) -> Vec<CacheEntryDescriptor> {
         let (sender, receiver) = generic_channel::channel().unwrap();
-        let _ = self
-            .core_thread
-            .send(CoreResourceMsg::GetCacheEntries(sender));
-        receiver.recv().unwrap()
+        if self.send_admin(CoreResourceMsg::GetCacheEntries(sender)).is_err() {
+            return Vec::new();
+        }
+        receiver.recv().unwrap_or_default()
     }
 
     pub fn clear_cache(&self) {
@@ -613,43 +630,42 @@ impl ResourceThreads {
         // back to the originating thread, this code will need to be revisited
         // to avoid potential deadlocks.
         let (sender, receiver) = generic_channel::channel().unwrap();
-        let _ = self
-            .core_thread
-            .send(CoreResourceMsg::ClearCache(Some(sender)));
-        let _ = receiver.recv();
+        if self.send_admin(CoreResourceMsg::ClearCache(Some(sender))).is_ok() {
+            let _ = receiver.recv();
+        }
     }
 
     pub fn cookies(&self) -> Vec<SiteDescriptor> {
         let (sender, receiver) = generic_channel::channel().unwrap();
-        let _ = self.core_thread.send(CoreResourceMsg::ListCookies(sender));
-        receiver.recv().unwrap()
+        if self.send_admin(CoreResourceMsg::ListCookies(sender)).is_err() {
+            return Vec::new();
+        }
+        receiver.recv().unwrap_or_default()
     }
 
     pub fn clear_cookies_for_sites(&self, sites: &[&str]) {
         let sites = sites.iter().map(|site| site.to_string()).collect();
         let (sender, receiver) = generic_channel::channel().unwrap();
-        let _ = self
-            .core_thread
-            .send(CoreResourceMsg::DeleteCookiesForSites(sites, sender));
-        let _ = receiver.recv();
+        if self.send_admin(CoreResourceMsg::DeleteCookiesForSites(sites, sender)).is_ok() {
+            let _ = receiver.recv();
+        }
     }
 
     pub fn clear_cookies(&self) {
         let (sender, receiver) = generic_channel::channel().unwrap();
-        let _ = self
-            .core_thread
-            .send(CoreResourceMsg::DeleteCookies(None, Some(sender)));
-        let _ = receiver.recv();
+        if self.send_admin(CoreResourceMsg::DeleteCookies(None, Some(sender))).is_ok() {
+            let _ = receiver.recv();
+        }
     }
 
     pub fn cookies_for_url(&self, url: ServoUrl, source: CookieSource) -> Vec<Cookie<'static>> {
         let (sender, receiver) = generic_channel::channel().unwrap();
-        let _ = self
-            .core_thread
-            .send(CoreResourceMsg::GetCookiesForUrl(url, sender, source));
+        if self.send_admin(CoreResourceMsg::GetCookiesForUrl(url, sender, source)).is_err() {
+            return Vec::new();
+        }
         receiver
             .recv()
-            .unwrap()
+            .unwrap_or_default()
             .into_iter()
             .map(|cookie| cookie.into_inner())
             .collect()
@@ -657,14 +673,13 @@ impl ResourceThreads {
 
     pub fn clear_session_cookies(&self) {
         let (sender, receiver) = generic_channel::channel().unwrap();
-        let _ = self
-            .core_thread
-            .send(CoreResourceMsg::DeleteSessionCookies(sender));
-        let _ = receiver.recv();
+        if self.send_admin(CoreResourceMsg::DeleteSessionCookies(sender)).is_ok() {
+            let _ = receiver.recv();
+        }
     }
 
     pub fn set_cookie_for_url(&self, url: ServoUrl, cookie: Cookie<'static>, source: CookieSource) {
-        let _ = self.core_thread.send(CoreResourceMsg::SetCookieForUrl(
+        let _ = self.send_admin(CoreResourceMsg::SetCookieForUrl(
             url,
             Serde(cookie),
             source,
@@ -679,13 +694,14 @@ impl ResourceThreads {
         source: CookieSource,
     ) {
         let (sender, receiver) = generic_channel::channel().unwrap();
-        let _ = self.core_thread.send(CoreResourceMsg::SetCookieForUrl(
+        if self.send_admin(CoreResourceMsg::SetCookieForUrl(
             url,
             Serde(cookie),
             source,
             Some(sender),
-        ));
-        let _ = receiver.recv();
+        )).is_ok() {
+            let _ = receiver.recv();
+        }
     }
 
     pub fn cookies_for_url_async(
@@ -695,8 +711,7 @@ impl ResourceThreads {
         source: CookieSource,
     ) {
         let _ = self
-            .core_thread
-            .send(CoreResourceMsg::EmbedderGetCookiesForUrl(id, url, source));
+            .send_admin(CoreResourceMsg::EmbedderGetCookiesForUrl(id, url, source));
     }
 
     pub fn set_cookie_for_url_async(
@@ -707,8 +722,7 @@ impl ResourceThreads {
         source: CookieSource,
     ) {
         let _ = self
-            .core_thread
-            .send(CoreResourceMsg::EmbedderSetCookieForUrl(
+            .send_admin(CoreResourceMsg::EmbedderSetCookieForUrl(
                 id,
                 url,
                 Serde(cookie),
@@ -718,20 +732,17 @@ impl ResourceThreads {
 
     pub fn clear_cookies_async(&self, id: CookieOperationId) {
         let _ = self
-            .core_thread
-            .send(CoreResourceMsg::EmbedderClearCookies(id));
+            .send_admin(CoreResourceMsg::EmbedderClearCookies(id));
     }
 
     pub fn clear_session_cookies_async(&self, id: CookieOperationId) {
         let _ = self
-            .core_thread
-            .send(CoreResourceMsg::EmbedderClearSessionCookies(id));
+            .send_admin(CoreResourceMsg::EmbedderClearSessionCookies(id));
     }
 
     pub fn store_cache_to_disk(&self, sender: GenericSender<()>) {
         let _ = self
-            .core_thread
-            .send(CoreResourceMsg::StoreCacheToDisk(sender));
+            .send_admin(CoreResourceMsg::StoreCacheToDisk(sender));
     }
 }
 
@@ -878,6 +889,33 @@ pub enum CoreResourceMsg {
     RevokeTokenForFile(BlobTokenRevocationRequest),
     RefreshTokenForFile(BlobTokenRefreshRequest),
     StoreCacheToDisk(GenericSender<()>),
+}
+
+impl CoreResourceMsg {
+    /// Nimbo: cookie/cache administration and privileged cookie access
+    /// belong to the trusted embedder, not a renderer's shared core sender.
+    /// This does not authenticate ordinary document.cookie origins.
+    pub fn requires_trusted_resource_channel(&self) -> bool {
+        matches!(self,
+            Self::EmbedderGetCookiesForUrl(..)
+            | Self::EmbedderSetCookieForUrl(..)
+            | Self::EmbedderClearCookies(..)
+            | Self::EmbedderClearSessionCookies(..)
+            | Self::GetCookiesForUrl(..)
+            | Self::SetCookieForUrl(..)
+            | Self::GetCookieStringForUrl(_, _, CookieSource::HTTP)
+            | Self::SetCookiesForUrl(_, _, CookieSource::HTTP)
+            | Self::SetCookieForUrlAsync(_, _, _, CookieSource::HTTP)
+            | Self::DeleteCookiesForSites(..)
+            | Self::DeleteCookies(..)
+            | Self::DeleteSessionCookies(..)
+            | Self::DeleteCookie(..)
+            | Self::ListCookies(..)
+            | Self::GetCacheEntries(..)
+            | Self::ClearCache(..)
+            | Self::StoreCacheToDisk(..)
+        )
+    }
 }
 
 #[derive(Deserialize, MallocSizeOf, Serialize)]

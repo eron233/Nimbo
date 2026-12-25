@@ -1,0 +1,140 @@
+diff --git a/src/platform/mod.rs b/src/platform/mod.rs
+index 8cf4330..5a2fc12 100644
+--- a/src/platform/mod.rs
++++ b/src/platform/mod.rs
+@@ -69,0 +70,2 @@ pub use windows::{windows_bootstrap_channel, WindowsBootstrapReceiver, WindowsBo
++#[cfg(all(not(feature = "force-inprocess"), target_os = "windows"))]
++pub use windows::{windows_restricted_runtime_channel, WindowsRestrictedRuntimeSender, WindowsRestrictedRuntimeReceiver, WINDOWS_RESTRICTED_RUNTIME_MAX};
+diff --git a/src/platform/windows/mod.rs b/src/platform/windows/mod.rs
+index ad8bcfe..ebaf04e 100644
+--- a/src/platform/windows/mod.rs
++++ b/src/platform/windows/mod.rs
+@@ -285,0 +286,73 @@ fn bootstrap_read_exact(
++/// Narrow child-to-broker runtime data channel. This uses the crate's actual
++/// Windows endpoint factory and MessageReader, but refuses every OOB vector
++/// before postcard, OpenProcess, DuplicateHandle or MapViewOfFile can run.
++/// It is not the general Servo transport: no channel/mapping transfer, no
++/// generic deserialization of untrusted payloads, and no receiver-set support.
++pub const WINDOWS_RESTRICTED_RUNTIME_MAX: usize = 64 * 1024;
++const RESTRICTED_RUNTIME_HEADER: usize = 8;
++
++pub fn windows_restricted_runtime_channel() -> io::Result<(WindowsRestrictedRuntimeSender, WindowsRestrictedRuntimeReceiver)> {
++    let (sender, receiver) = channel()?;
++    let mut reader = receiver.reader.into_inner();
++    reader.restricted_runtime = true;
++    Ok((WindowsRestrictedRuntimeSender { handle: Some(sender.handle) }, WindowsRestrictedRuntimeReceiver { reader: Some(reader) }))
++}
++
++/// Only intended for the child -> trusted broker direction. The synchronous
++/// writer may block on backpressure, so a privileged browser must not use this
++/// API to write toward a potentially unresponsive child.
++pub struct WindowsRestrictedRuntimeSender { handle: Option<WinHandle> }
++
++impl WindowsRestrictedRuntimeSender {
++    pub fn into_owned_handle(mut self) -> io::Result<std::os::windows::io::OwnedHandle> {
++        self.handle.take().map(into_owned).ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "restricted sender revoked"))
++    }
++
++    /// # Safety
++    /// The handle must be a fresh sender created by the trusted broker with
++    /// `windows_restricted_runtime_channel`, never selected by wire data.
++    pub unsafe fn from_owned_handle(handle: std::os::windows::io::OwnedHandle) -> Self {
++        use std::os::windows::io::IntoRawHandle;
++        Self { handle: Some(WinHandle::new(HANDLE(handle.into_raw_handle()))) }
++    }
++
++    /// A bounded in-band frame: two explicit LE u32 words and data. The
++    /// second word (legacy OOB length) is always zero. There is no method to
++    /// attach a raw handle, PID, mapping or fragment receiver.
++    pub fn send(&mut self, payload: &[u8]) -> io::Result<()> {
++        if payload.len() > WINDOWS_RESTRICTED_RUNTIME_MAX {
++            return Err(io::Error::new(io::ErrorKind::InvalidInput, "restricted runtime payload bound"));
++        }
++        let mut frame = Vec::with_capacity(RESTRICTED_RUNTIME_HEADER + payload.len());
++        frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
++        frame.extend_from_slice(&0u32.to_le_bytes());
++        frame.extend_from_slice(payload);
++        let handle = self.handle.as_ref().ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "restricted sender revoked"))?;
++        let mut written = 0u32;
++        let result = unsafe { WriteFile(handle.as_raw(), Some(&frame), Some(&mut written), None) }
++            .map_err(io::Error::from)
++            .and_then(|()| if written as usize == frame.len() { Ok(()) } else { Err(io::Error::new(io::ErrorKind::WriteZero, "partial restricted frame")) });
++        if result.is_err() { drop(self.handle.take()); }
++        result
++    }
++}
++
++/// Trusted broker-side receiver, isolated from the legacy parser even if the
++/// child directly writes arbitrary bytes. A malformed or incomplete frame
++/// irreversibly closes this endpoint; a caller may then revoke its page job.
++pub struct WindowsRestrictedRuntimeReceiver { reader: Option<MessageReader> }
++
++impl WindowsRestrictedRuntimeReceiver {
++    pub fn recv(&mut self, timeout: Duration) -> io::Result<Vec<u8>> {
++        if timeout.is_zero() || timeout > Duration::from_secs(60) {
++            return Err(io::Error::new(io::ErrorKind::InvalidInput, "restricted runtime deadline out of range"));
++        }
++        let reader = self.reader.as_mut().ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "restricted runtime receiver revoked"))?;
++        let result = reader.read_restricted_runtime(timeout);
++        if result.is_err() { drop(self.reader.take()); }
++        result.map(|message| message.data)
++    }
++
++    pub fn is_closed(&self) -> bool { self.reader.is_none() }
++}
++
+@@ -695,0 +769,2 @@ struct MessageReader {
++    // Set only by the explicit broker-side runtime constructor, never wire data.
++    restricted_runtime: bool,
+@@ -771,0 +847 @@ impl MessageReader {
++            restricted_runtime: false,
+@@ -1092,0 +1169,40 @@ impl MessageReader {
++    /// Validate the fixed header before allocating for its declared data or
++    /// invoking any legacy parser. This is explicit endian decoding rather
++    /// than the old unaligned cast of a byte slice to a Rust MessageHeader.
++    fn restricted_runtime_size(&self) -> Result<Option<usize>, WinIpcError> {
++        if self.read_buf.len() < RESTRICTED_RUNTIME_HEADER { return Ok(None); }
++        let data = u32::from_le_bytes(self.read_buf[..4].try_into().expect("fixed header")) as usize;
++        let oob = u32::from_le_bytes(self.read_buf[4..8].try_into().expect("fixed header"));
++        if oob != 0 { return Err(WinIpcError::RestrictedFrame("raw OOB forbidden")); }
++        if data > WINDOWS_RESTRICTED_RUNTIME_MAX { return Err(WinIpcError::RestrictedFrame("payload bound")); }
++        Ok(Some(RESTRICTED_RUNTIME_HEADER + data))
++    }
++
++    fn get_restricted_runtime_message(&mut self) -> Result<Option<IpcMessage>, WinIpcError> {
++        let Some(size) = self.restricted_runtime_size()? else { return Ok(None); };
++        if self.read_buf.len() < size { return Ok(None); }
++        let data = self.read_buf[RESTRICTED_RUNTIME_HEADER..size].to_vec();
++        self.read_buf.drain(..size);
++        Ok(Some(IpcMessage::from_data(data)))
++    }
++
++    fn read_restricted_runtime(&mut self, timeout: Duration) -> io::Result<IpcMessage> {
++        // This mode never uses legacy async-buffer management or receiver sets.
++        // The locked reader owns one fresh overlapped endpoint. Read each
++        // frame under a single deadline and drain cancellation before release.
++        if !self.restricted_runtime || self.r#async.is_some() || !self.read_buf.is_empty() || self.entry_id.is_some() {
++            return Err(io::Error::new(io::ErrorKind::InvalidData, "restricted receiver state"));
++        }
++        let started = std::time::Instant::now();
++        self.read_buf.resize(RESTRICTED_RUNTIME_HEADER, 0);
++        bootstrap_read_exact(&self.handle, &mut self.read_buf, started, timeout)?;
++        // Calls real MessageReader::get_message, but the audited policy branch
++        // below rejects OOB and oversize declarations immediately, even when
++        // a malicious sender never transmits the declared body.
++        if let Some(message) = self.get_message()? { return Ok(message); }
++        let size = self.restricted_runtime_size()?.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "restricted missing header"))?;
++        self.read_buf.resize(size, 0);
++        bootstrap_read_exact(&self.handle, &mut self.read_buf[RESTRICTED_RUNTIME_HEADER..], started, timeout)?;
++        self.get_message()?.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "restricted missing body"))
++    }
++
+@@ -1097,0 +1214,3 @@ impl MessageReader {
++        if self.restricted_runtime {
++            return self.get_restricted_runtime_message();
++        }
+@@ -2352,0 +2472,2 @@ pub enum WinIpcError {
++    #[error("Restricted runtime frame rejected: {0}.")]
++    RestrictedFrame(&'static str),
+@@ -2394,0 +2516 @@ impl From<WinIpcError> for io::Error {
++            WinIpcError::RestrictedFrame(reason) => io::Error::new(io::ErrorKind::InvalidData, reason),

@@ -11,3 +11,8 @@ publish = false
 nimbo-isolation = { path = ".." }
 ipc-channel = { path = "vendor/ipc-channel-0.23.2" }
 serde = "1"
+postcard = { version = "1.1", default-features = false, features = ["use-std"] }
+
+[[bin]]
+name = "runtime-safety"
+path = "src/runtime-safety.rs"

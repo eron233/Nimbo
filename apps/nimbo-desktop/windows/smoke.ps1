@@ -1,3 +1,4 @@
+#Requires -Version 7.0
 # Opens the packaged browser on a real Windows desktop and checks what reaches the screen.
 # The page starts red and its script paints it green, so green proves layout, script and drawing.
 param(
@@ -6,6 +7,9 @@ param(
     [int]$TimeoutSeconds = 60
 )
 $ErrorActionPreference = 'Stop'
+if (-not $IsWindows) { throw 'The Windows smoke requires Windows.' }
+if (Get-Process nimbo -ErrorAction SilentlyContinue) { throw 'An existing Nimbo process is running.' }
+. "$PSScriptRoot/qa-http-fixture.ps1"
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 Add-Type -Namespace Nimbo -Name Native -MemberDefinition @'
 [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
@@ -16,8 +20,7 @@ $Evidence = (Resolve-Path $Evidence).Path
 $exe = (Resolve-Path "$Package/nimbo.exe").Path
 $scratch = Join-Path ([IO.Path]::GetTempPath()) "nimbo-smoke-$PID"
 New-Item -ItemType Directory $scratch | Out-Null
-$page = Join-Path $scratch 'page.html'
-Set-Content -LiteralPath $page -Encoding utf8 @'
+$html = @'
 <!doctype html><meta charset="utf-8"><title>Nimbo no Windows</title>
 <body style="margin:0;background:#ff0000;font:48px sans-serif">
 <p>Nimbo no Windows</p><script>document.body.style.background = "#00c853"</script>
@@ -45,10 +48,14 @@ function Save-Screen([string]$Name) {
 
 $clock = [Diagnostics.Stopwatch]::StartNew()
 $errors = Join-Path $Evidence 'stderr.txt'
-$url = ([Uri]$page).AbsoluteUri
-$nimbo = Start-Process $exe -ArgumentList '--profile', "$scratch\profile", $url -PassThru -RedirectStandardError $errors
-$null = $nimbo.Handle # Keeps the exit code readable after the process ends.
+$fixture = $null
+$nimbo = $null
 try {
+    $fixture = New-QaHttpFixture
+    $route = '/smoke.html'
+    $url = $fixture.Register($route,[Text.UTF8Encoding]::new($false).GetBytes($html))
+    $nimbo = Start-Process $exe -ArgumentList '--profile', ('"' + (Join-Path $scratch 'profile') + '"'), $url -PassThru -RedirectStandardError $errors
+    $null = $nimbo.Handle # Keeps the exit code readable after the process ends.
     $share = 0
     while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds -and -not $nimbo.HasExited) {
         $share = Save-Screen 'page.png'
@@ -56,6 +63,7 @@ try {
         Start-Sleep -Milliseconds 500
     }
     if ($nimbo.HasExited) { throw "Nimbo closed by itself with code $($nimbo.ExitCode)." }
+    if ($fixture.Count($route) -lt 1) { throw 'The screen sample did not come from the HTTP fixture.' }
     if ($share -le 0.25) { throw "The page did not reach the screen: green share $([Math]::Round($share, 3))." }
     # A small copy in the log, for reviews without access to the artifact storage.
     $full = [Drawing.Image]::FromFile((Join-Path $Evidence 'page.png'))
@@ -89,7 +97,7 @@ try {
     'ok: closed cleanly, no process left behind'
 
     # A browser that is killed must take its pages along.
-    $nimbo = Start-Process $exe -ArgumentList '--profile', "$scratch\profile", $url -PassThru
+    $nimbo = Start-Process $exe -ArgumentList '--profile', ('"' + (Join-Path $scratch 'profile') + '"'), $url -PassThru
     $clock.Restart()
     while (@(Get-Process nimbo -ErrorAction SilentlyContinue).Count -lt 2) {
         if ($clock.Elapsed.TotalSeconds -gt $TimeoutSeconds) { throw 'No page process started.' }
@@ -99,8 +107,15 @@ try {
     Start-Sleep -Seconds 2
     if (Get-Process nimbo -ErrorAction SilentlyContinue) { throw 'Page processes survived a killed browser.' }
     'ok: a killed browser takes its pages along'
+    [ordered]@{url=$url; requests=$fixture.Count($route); sha256=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.UTF8Encoding]::new($false).GetBytes($html)))} |
+        ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Evidence 'smoke-fixture.json') -Encoding utf8
 } finally {
     if (Test-Path $errors) { Get-Content $errors -Tail 40 }
-    if (-not $nimbo.HasExited) { $nimbo.Kill($true) }
-    Remove-Item -Recurse -Force $scratch -ErrorAction SilentlyContinue
+    try {
+        if ($nimbo -and -not $nimbo.HasExited) { $nimbo.Kill($true) }
+    } finally { try {
+        if ($fixture) { $fixture.Dispose() }
+    } finally {
+        Remove-Item -Recurse -Force $scratch -ErrorAction SilentlyContinue
+    } }
 }

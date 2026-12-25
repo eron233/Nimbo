@@ -19,3 +19,8 @@ Nimbo changes:
 
 This is an exact-scope refresh capability, not authenticated renderer origin,
 not full Blob access control, and not a process sandbox.
+
+Round 4: `ResourceThreads` retains an admin sender with `#[serde(skip)]`;
+trusted cookie/cache APIs use it and `CoreResourceMsg` classifies privileged
+operations. The paired net resource thread enforces the actual receiver role
+and partition. Ordinary renderer origin validation is not claimed.

@@ -20,6 +20,7 @@ $scratch = New-QaScratch
 $profile = Join-Path $scratch 'profile'
 $privateProfile = Join-Path $scratch 'private-profile'
 $run = $null
+$fixture = $null
 $result = [ordered]@{
     schema = 1; status = 'running'; platform = 'Windows x64'; started_utc = [DateTime]::UtcNow.ToString('o')
     binary_sha256 = (Get-FileHash $exe -Algorithm SHA256).Hash
@@ -27,7 +28,9 @@ $result = [ordered]@{
 }
 function Check-Page([string]$Name, $Page) {
     $ready = Wait-QaPage $run @($Page) $TimeoutSeconds (Join-Path $Evidence "$Name.png")
-    $result.checks.Add([pscustomobject]@{name=$Name; status='pass'; page=$ready.index; colour_share=$ready.colour_share; observed_ms=$ready.elapsed_ms})
+    $requests = $fixture.Count($Page.route)
+    if ($requests -lt 1) { throw "Visible page $($Page.index) never requested from fixture." }
+    $result.checks.Add([pscustomobject]@{name=$Name; status='pass'; page=$ready.index; colour_share=$ready.colour_share; observed_ms=$ready.elapsed_ms; fixture_requests=$requests})
     "ok: $Name (tab $($ready.index), visible colour $([Math]::Round($ready.colour_share,3)))"
 }
 function Check-Session([string]$Name,[int]$Count,[int]$Active) {
@@ -58,7 +61,8 @@ function Check-Session([string]$Name,[int]$Count,[int]$Active) {
     throw "Could not prove ${Name}: expected $Count tabs, active index $Active, original order."
 }
 try {
-    $pages = @(New-QaPages $scratch 3)
+    $fixture = New-QaHttpFixture
+    $pages = @(New-QaPages $scratch 3 -Fixture $fixture)
     $urls = @($pages | ForEach-Object { $_.url })
     $run = Start-QaProcess $exe (@('--profile',$profile) + $urls) $profile $LaunchDirectory
     $null = Wait-QaPage $run $pages $TimeoutSeconds (Join-Path $Evidence 'first-visible.png')
@@ -92,6 +96,7 @@ try {
     Check-Page 'select-second' $pages[1]
     try { Close-QaProcess $run -RequireCleanExit } finally { $run = $null }
     Check-Session 'persisted-tabs-and-selection' 3 1
+    $result.initial_fixture_counts = @(Get-QaFixtureCounts $fixture $pages -RequireVisited)
 
     # Fresh process, same synthetic profile, no CLI addresses supplied.
     $run = Start-QaProcess $exe @('--profile',$profile) $profile $LaunchDirectory
@@ -102,6 +107,12 @@ try {
     Check-Page 'restored-third' $pages[2]
     try { Close-QaProcess $run -RequireCleanExit } finally { $run = $null }
 
+    $result.restored_fixture_counts = @(Get-QaFixtureCounts $fixture $pages -RequireVisited)
+    foreach ($page in $pages) {
+        if ($fixture.Count($page.route) -le $result.initial_fixture_counts[$page.index-1].requests) {
+            throw "Restored tab $($page.index) was not retrieved again from the live fixture."
+        }
+    }
     $before = (Get-FileHash -LiteralPath (Join-Path $profile 'session.json') -Algorithm SHA256).Hash
     $run = Start-QaProcess $exe @('--private','--profile',$privateProfile,$pages[0].url) $privateProfile $LaunchDirectory
     Check-Page 'private-tab' $pages[0]
@@ -111,6 +122,10 @@ try {
     if ((Get-FileHash -LiteralPath (Join-Path $profile 'session.json') -Algorithm SHA256).Hash -ne $before) {
         throw 'Private browsing mutated the normal profile session.'
     }
+    if ($fixture.Count($pages[0].route) -le $result.restored_fixture_counts[0].requests) {
+        throw 'Private tab did not retrieve the local fixture.'
+    }
+    $result.final_fixture_counts = @(Get-QaFixtureCounts $fixture $pages -RequireVisited)
     $result.checks.Add([pscustomobject]@{name='private-profile-not-written';status='pass'})
     'ok: private window did not touch either synthetic profile'
     $result.status = 'pass'
@@ -119,9 +134,15 @@ try {
     $result.error = $_.Exception.Message
     throw
 } finally {
-    try { if ($run) { Close-QaProcess $run } } finally {
+    try { if ($run) { Close-QaProcess $run } } finally { try {
+        if ($fixture) { $fixture.Dispose() }
+    } catch {
+        $result.status='fail'
+        $result.error=$_.Exception.Message
+        throw
+    } finally {
         $result.finished_utc = [DateTime]::UtcNow.ToString('o')
         $result | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $Evidence 'session-results.json') -Encoding utf8
         Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
-    }
+    } }
 }
