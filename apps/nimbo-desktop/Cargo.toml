@@ -12,6 +12,8 @@ description = "Nimbo: privacy-first desktop browser on the Servo engine"
 [patch.crates-io]
 # surfman 0.14.0 with one change, in src/angle/connection.rs: draw on Intel graphics when present.
 surfman = { path = "vendor/surfman" }
+# servo-net 0.9.0 with current-URL redirect interception; see vendor/servo-net/README-NIMBO.md.
+servo-net = { path = "vendor/servo-net" }
 
 [lib]
 name = "nimbo"

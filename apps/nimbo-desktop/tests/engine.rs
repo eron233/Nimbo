@@ -56,6 +56,11 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<String>>) {
     let Some(path) = lines.next().and_then(|l| l.split(' ').nth(1).map(str::to_owned)) else { return };
     lines.take_while(|l| !l.is_empty()).for_each(drop);
     log.lock().unwrap().push(path.clone());
+    // Redirect to an ad script without exposing its destination in the initial URL.
+    if path == "/ad-redirect" {
+        let _ = write!(stream, "HTTP/1.1 302 Found\r\nLocation: /ads/redirected.js\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        return;
+    }
     // `/to?ADDRESS` redirects there.
     if let Some(target) = path.strip_prefix("/to?") {
         let _ = write!(stream, "HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
@@ -68,6 +73,7 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<String>>) {
         "/one" => ("200 OK", "text/html", "<title>one</title>"),
         "/two" => ("200 OK", "text/html", "<title>two</title>"),
         "/three" => ("200 OK", "text/html", "<title>three</title>"),
+        "/verified-target" => ("200 OK", "text/html", "<title>redirect destination</title>"),
         "/text" => ("200 OK", "text/html", TEXT),
         "/contract-cache" => ("200 OK", "text/html", "<!doctype html><title>contract</title>"),
         "/popup" => ("200 OK", "text/html", "<title>p</title><script>window.open('/')</script>"),
@@ -238,8 +244,8 @@ fn main() {
     bench.spin("refusal of a public site", |b| b.locked.borrow().contains(&direct) && b.complete.get());
     println!("ok: public navigation is refused");
 
-    // Servo reports redirects under their original address; the request gate refuses them,
-    // and the connection layer remains closed as defense in depth.
+    // The vendored Servo adapter reports actual redirect targets. The gate
+    // rejects external ones; the connection layer remains closed as defense in depth.
     bench.load(&view, &base);
     let attempts = format!(
         "window.left = 0; const done = () => window.left++;
@@ -256,18 +262,44 @@ fn main() {
     }
     bench.load(&view, &format!("{base}/to?{outside}/navigation"));
     assert_eq!(*leaked.lock().unwrap(), Vec::<String>::new(), "requests left the machine's loopback");
+    assert!(
+        bench.locked.borrow().contains(&format!("{outside}/navigation")),
+        "external redirect target did not pass through the request gate"
+    );
     println!("ok: redirects, fetch, images and WebSocket cannot reach public addresses");
 
-    // Servo exposes the original URL for a redirect. Until it supplies the current
-    // target, even a redirect on the same loopback server must fail closed.
-    let local_redirect = format!("/to?{base}/unverified-target");
+    // Normal local redirects remain functional: both the initial request and
+    // the actual destination must be seen and the latter must be rendered.
+    let local_redirect = format!("/to?{base}/verified-target");
     bench.load(&view, &format!("{base}{local_redirect}"));
     {
         let requests = seen.lock().unwrap();
         assert!(requests.contains(&local_redirect), "redirect origin was not requested");
-        assert!(!requests.iter().any(|p| p == "/unverified-target"), "an unverified redirect target was contacted");
+        assert!(requests.iter().any(|p| p == "/verified-target"), "allowed redirect target was not contacted");
     }
-    println!("ok: redirects with an unverified target are refused even on loopback");
+    assert_eq!(view.page_title().as_deref(), Some("redirect destination"));
+    println!("ok: loopback redirect reaches its verified target");
+
+    // The ad blocker must evaluate the destination of a redirect too, not
+    // merely its initial URL. Remove the earlier per-site exception.
+    bench.host.rules.borrow_mut().exceptions.remove("127.0.0.1");
+    bench.load(&view, &base);
+    let blocked_before = bench.blocked.get();
+    let script = format!(
+        "window.redirectedDone = false; const s = document.createElement('script'); s.onload=s.onerror=()=>window.redirectedDone = true; s.src='{base}/ad-redirect'; document.head.append(s); 0"
+    );
+    bench.script(&view, &script);
+    let start = Instant::now();
+    while bench.script(&view, "window.redirectedDone") != JSValue::Boolean(true) {
+        assert!(start.elapsed() < LIMIT, "redirected script did not complete");
+    }
+    assert!(bench.blocked.get() > blocked_before);
+    {
+        let requests = seen.lock().unwrap();
+        assert!(requests.iter().any(|p| p == "/ad-redirect"), "initial script request was not received");
+        assert!(!requests.iter().any(|p| p == "/ads/redirected.js"), "redirect bypassed the Shield");
+    }
+    println!("ok: redirected ad script is blocked before retrieval");
 
     bench.load(&view, &format!("{base}/popup"));
     bench.spin("popup refusal", |b| b.popups.get() == 1);

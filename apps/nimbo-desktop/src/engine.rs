@@ -208,8 +208,8 @@ impl WebViewDelegate for Host {
         }
     }
 
-    /// Every request passes here. Servo 0.9 reports a redirect under its original address,
-    /// so gate::check_request refuses redirects rather than trusting an unknown target.
+    /// Every request passes here. Our vendored servo-net reports the current
+    /// target at every redirect, so both the gate and Shield can check it.
     /// `start` also keeps the connection-layer restriction active.
     fn load_web_resource(&self, view: WebView, load: WebResourceLoad) {
         let request = load.request();

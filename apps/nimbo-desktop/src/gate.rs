@@ -25,15 +25,11 @@ pub fn check(url: &Url, public_web: bool) -> Verdict {
     }
 }
 
-/// Servo 0.9 exposes the original URL and whether a redirect happened, not
-/// the new target. A permitted original URL is not authority to contact an
-/// unknown target. Fail closed until the adapter supplies the current URL
-/// on every redirect, even for an experimental public-web build.
-pub fn check_request(url: &Url, public_web: bool, is_redirect: bool) -> Verdict {
-    if is_redirect {
-        return Verdict::Forbidden;
-    }
-    check(url, public_web)
+/// The vendored Servo network adapter supplies the current URL (not the
+/// original URL), including at every redirect. Apply the same restrictions
+/// independently to each target before it is contacted.
+pub fn check_request(current_url: &Url, public_web: bool, _is_redirect: bool) -> Verdict {
+    check(current_url, public_web)
 }
 
 /// Do not turn a web address into a network file share or another ambiguous
@@ -156,13 +152,14 @@ mod tests {
     }
 
     #[test]
-    fn redirect_with_only_original_address_is_not_authorized() {
-        let original = Url::parse("http://127.0.0.1:9000/redirect").unwrap();
-        assert_eq!(check_request(&original, false, false), Verdict::Allow);
-        assert_eq!(check_request(&original, false, true), Verdict::Forbidden);
-        assert_eq!(check_request(&original, true, true), Verdict::Forbidden);
-        let outside = Url::parse("https://example.com/document").unwrap();
-        assert_eq!(check_request(&outside, false, false), Verdict::Locked);
+    fn every_redirect_target_has_to_pass_the_same_policy() {
+        // The vendored network adapter must supply the actual current URL.
+        let local_target = Url::parse("http://127.0.0.1:9000/destination").unwrap();
+        assert_eq!(check_request(&local_target, false, true), Verdict::Allow);
+        let outside_target = Url::parse("https://example.com/document").unwrap();
+        assert_eq!(check_request(&outside_target, false, true), Verdict::Locked);
+        let remote_file = Url::parse("file://server.invalid/share/document.html").unwrap();
+        assert_eq!(check_request(&remote_file, false, true), Verdict::Forbidden);
     }
 
     #[test]
