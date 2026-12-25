@@ -256,7 +256,7 @@ impl DownloadTransfer {
         #[cfg(windows)]
         {
             let file = self.file.as_ref().ok_or_else(|| io::Error::other("download is no longer active"))?;
-            file.sync_all()?;
+            file.sync_all().map_err(|err| windows::operation_error("flush staging stream", err))?;
             let filename = self.final_path.file_name().ok_or_else(|| invalid("missing filename"))?;
             self.pinned.publish(file, &self.stage_name, filename)?;
             // Publication renamed the exact file, so Drop must not delete it.
@@ -377,14 +377,23 @@ mod windows {
     #[repr(C)]
     struct IoStatusBlock { status_or_pointer: usize, information: usize }
 
-    // Win32 FILE_RENAME_INFO has a trailing UTF-16 array. The union at
-    // offset zero is four bytes; flags=0 means ReplaceIfExists=FALSE.
+    // Native FILE_RENAME_INFORMATION has a trailing UTF-16 array. On
+    // Windows x64 the union is four bytes; flags=0 is ReplaceIfExists=FALSE.
+    // Allow two extra UTF-16 units for native minimum size/padding and NUL.
     #[repr(C)]
     struct RenameInfo {
         flags: u32,
         root_directory: Handle,
         file_name_length: u32,
-        file_name: [u16; 255],
+        file_name: [u16; 257],
+    }
+
+    #[repr(C)]
+    struct RenameInfoBase {
+        flags: u32,
+        root_directory: Handle,
+        file_name_length: u32,
+        file_name: [u16; 1],
     }
 
     #[link(name = "kernel32")]
@@ -404,7 +413,21 @@ mod windows {
             share: u32, disposition: u32, options: u32,
             ea_buffer: *mut c_void, ea_length: u32,
         ) -> i32;
+        fn NtSetInformationFile(file: Handle, status: *mut IoStatusBlock,
+            information: *const c_void, length: u32, information_class: i32) -> i32;
         fn RtlNtStatusToDosError(status: i32) -> u32;
+    }
+
+    pub(super) fn operation_error(operation: &'static str, error: io::Error) -> io::Error {
+        // Windows API errors have no local path; retain category and code.
+        io::Error::new(error.kind(), format!("{operation}: {error}"))
+    }
+
+    fn native_error(operation: &'static str, status: i32) -> io::Error {
+        // SAFETY: pure NTSTATUS-to-Win32 mapping.
+        let code = unsafe { RtlNtStatusToDosError(status) };
+        let error = io::Error::from_raw_os_error(code as i32);
+        io::Error::new(error.kind(), format!("{operation}: NTSTATUS 0x{:08X}; {error}", status as u32))
     }
 
     // No name-based reopen through the mutable directory tree. NT's
@@ -552,22 +575,36 @@ mod windows {
             // publication. Fail closed on filesystems without named streams.
             let zone_name = format!("{stage}:Zone.Identifier");
             let mut zone = relative(self.dir(), OsStr::new(&zone_name), GENERIC_WRITE,
-                SHARE_DELETE, FILE_CREATE, FILE_NON_DIRECTORY_FILE)?;
-            zone.write_all(b"[ZoneTransfer]\r\nZoneId=3\r\n")?;
-            zone.sync_all()?;
+                SHARE_DELETE, FILE_CREATE, FILE_NON_DIRECTORY_FILE)
+                .map_err(|err| operation_error("create MOTW stream", err))?;
+            zone.write_all(b"[ZoneTransfer]\r\nZoneId=3\r\n")
+                .map_err(|err| operation_error("write MOTW stream", err))?;
+            zone.sync_all().map_err(|err| operation_error("flush MOTW stream", err))?;
 
             let units: Vec<u16> = name.encode_wide().collect();
             if units.is_empty() || units.len() > 255 { return Err(invalid("invalid destination name")); }
-            let mut info = RenameInfo { flags: 0, root_directory: self.dir().as_raw_handle(),
-                file_name_length: (units.len() * 2) as u32, file_name: [0;255] };
+            // Win32 SetFileInformationByHandle(FileRenameInfo) returned
+            // ERROR_INVALID_PARAMETER with a non-null RootDirectory in Windows
+            // CI. Use the documented native same-directory form instead:
+            // RootDirectory=NULL + simple leaf, with the source handle retained.
+            // The kernel keeps the original parent; no pathname is reopened.
+            // https://learn.microsoft.com/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information
+            let mut info = RenameInfo { flags: 0, root_directory: null_mut(),
+                file_name_length: (units.len() * 2) as u32, file_name: [0;257] };
             info.file_name[..units.len()].copy_from_slice(&units);
-            let length = size_of::<RenameInfo>();
-            // SAFETY: live file and root handles. The name is single validated
-            // leaf, exact byte count and repr(C) with correctly aligned fields.
-            // FileRenameInfo=3, ReplaceIfExists=false. Never follows final-name
-            // reparse points because an existing target (of any type) fails.
-            if unsafe { SetFileInformationByHandle(file.as_raw_handle(), 3, (&info as *const RenameInfo).cast(), length as u32) } == 0 {
-                return Err(io::Error::last_os_error());
+            // Native contract requires sizeof(FILE_RENAME_INFORMATION) plus
+            // the exact filename byte length; buffer includes padding/NUL.
+            let length = size_of::<RenameInfoBase>() + units.len() * 2;
+            debug_assert!(length <= size_of::<RenameInfo>());
+            let mut status = IoStatusBlock { status_or_pointer: 0, information: 0 };
+            // SAFETY: live synchronous DELETE-capable source handle; simple
+            // validated leaf, exact byte count and aligned repr(C) buffer.
+            // FileRenameInformation=10, ReplaceIfExists=FALSE. No existing
+            // destination, regardless of object type, can be overwritten.
+            let result = unsafe { NtSetInformationFile(file.as_raw_handle(), &mut status,
+                (&info as *const RenameInfo).cast(), length as u32, 10) };
+            if result < 0 {
+                return Err(native_error("publish same-directory rename", result));
             }
             Ok(())
         }
@@ -578,7 +615,7 @@ mod windows {
         // SAFETY: live handle opened for DELETE; FILE_DISPOSITION_INFO is
         // one Windows BOOLEAN. Class 4 schedules deletion at close by identity.
         if unsafe { SetFileInformationByHandle(file.as_raw_handle(), 4, (&delete as *const u8).cast(), size_of::<u8>() as u32) } == 0 {
-            return Err(io::Error::last_os_error());
+            return Err(operation_error("discard staging stream", io::Error::last_os_error()));
         }
         Ok(())
     }
