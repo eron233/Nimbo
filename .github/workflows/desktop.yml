@@ -78,6 +78,8 @@ jobs:
         run: ./windows/portable-smoke.ps1 -ExclusiveDesktop
       - name: Verify import file dialog consent and cancellation
         run: ./windows/import-dialog-smoke.ps1 -ExclusiveDesktop
+      - name: Verify actual download save, refusal and native cancellation
+        run: ./windows/download-dialog-smoke.ps1 -ExclusiveDesktop
       - name: Keep the screenshot
         if: always() && steps.smoke.outcome != 'skipped'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

@@ -62,3 +62,51 @@ isolado. Em especial, os canais exportados são da inicialização, com receptor
 novos, não endpoints arbitrários já utilizados. O IPC normal continua
 exigindo revisão de autorização, framing, OOB e shared memory antes de aceitar
 tráfego de uma página comprometida. Não habilita navegação pública.
+
+## Prova de entrada do Servo 0.9 (separada, cara; Windows)
+
+`./prepare-servo-probe.ps1 -DisposableCheckout` baixa os pacotes exatos
+`servo`, `servo-constellation`, `servo-base` 0.9.0, confere os SHA-256 do
+lock do desktop e aplica os três patches de prova. Em um checkout descartável
+acrescenta somente temporariamente os patches e alvo de teste ao Cargo.toml,
+restaurando manifesto, lock e teste ao final. Não usa esse caminho para o
+binário de distribuição. O build recompila dependências reversas do Servo e
+precisa do runner Windows do desktop; não faz parte do CI leve da ponte.
+
+A prova instrumenta o ponto **real** `spawn_multiprocess` da constellation,
+quando `EventLoop::spawn_in_process` acaba de criar o
+`UnprivilegedContent::ScriptEventLoop`. A callback envia esse valor real pelo
+broker e inicia o próprio executável de teste com o `--content-process`
+original, dentro de AppContainer. O filho chama o verdadeiro
+`servo::run_content_process` com hook de recepção instalado; o valor real é
+decodificado, seus `Opts`/`Preferences` inicializados e a execução termina
+antes de `script::init`, de IPC runtime ou de qualquer script. A callback
+só considera sucesso o código de saída zero do filho. O pai recusa
+continuar a criação do WebView e não há fallback ao spawn legado. Não existe
+uma simulação do tipo `UnprivilegedContent` nessa prova.
+
+Ao desserializar o conteúdo, `servo-base::generic_channel::use_ipc()`
+ainda não pode consultar `Opts`: o Servo original inicializa opções
+**depois** de receber o conteúdo. Os tipos GenericSender/Receiver/Callback/
+LazyCallback/SharedMemory têm variantes InProcess/Crossbeam que convertem
+endereços serializados em ponteiros; o patch força IPC dentro do escopo TLS
+de bootstrap, sem gravar decisão temporária no cache `OnceLock`. Assim as
+variantes locais são recusadas inclusive antes da inicialização das opções.
+O escopo fecha os recursos locais restantes mesmo quando uma implementação
+serde falha, e exporta apenas receptores novos sem leituras assíncronas ou
+bytes pendentes. Isso não torna seguro o protocolo IPC normal, que ainda
+precisa de controle de capacidades, validação de mensagens, direções,
+revisão de direitos de memória compartilhada e autoridades por origem.
+
+A prova full-engine não foi compilada/executada neste executor cloud (não
+há capacidade para construir Servo). O recorte independente de
+ipc-channel + adaptador foi verificado com `cargo check --locked --offline
+--target x86_64-pc-windows-msvc`; execução do teste full-engine depende de
+runner Windows com a cadeia completa do desktop. Não tratar como evidência
+até o log de saída zero, nem remover o gate de navegação pública.
+
+CI dedicada: workflow `Servo isolated content bootstrap probe`, acionada manualmente (`workflow_dispatch`) ou por mudanças só nos arquivos da prova, em Windows Server 2022 com Rust 1.95.0. Reaproveita
+read-only o cache do desktop, não publica cache de build experimental e
+preserva diagnósticos do compilador. O manifesto temporário conserva `vault`
+nas exclusões existentes e o patch `servo-net`. Nenhuma alteração no workflow
+normal do desktop.

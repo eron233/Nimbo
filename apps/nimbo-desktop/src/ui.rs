@@ -22,6 +22,7 @@ pub enum Action {
     RemoveBookmark(String),
     ToggleShield(String),
     SettingsChanged,
+    SuspendBackground,
     ClearHistory,
     ClearSiteData,
     #[cfg(windows)]
@@ -438,6 +439,11 @@ fn menu(ui: &mut Ui, model: &Model<'_>, actions: &mut Vec<Action>) {
             actions.push(Action::Reopen);
         }
         ui.separator();
+        if ui.button("Suspender abas em segundo plano").on_hover_text(
+            "Libera as abas ociosas; preserva abas fixadas, com mídia, edição, navegação ou operação pendente. As páginas suspensas serão recarregadas."
+        ).clicked() {
+            actions.push(Action::SuspendBackground);
+        }
         for (page, shortcut) in [(Page::History, "Ctrl+H"), (Page::Bookmarks, "Ctrl+Shift+O"), (Page::Settings, "")] {
             if ui.add(egui::Button::new(page.title()).shortcut_text(shortcut)).clicked() {
                 actions.push(Action::OpenTab(Destination::Page(page)));

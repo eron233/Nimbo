@@ -402,13 +402,7 @@ impl Profile {
         let Some(destination) = self.dir.as_ref().map(|dir| dir.join("history.jsonl")) else {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "Importação de histórico indisponível no modo privado."));
         };
-        #[cfg(windows)]
-        if matches!(source.components().next(), Some(std::path::Component::Prefix(prefix))
-            if matches!(prefix.kind(), std::path::Prefix::UNC(..) | std::path::Prefix::VerbatimUNC(..)
-                | std::path::Prefix::DeviceNS(..) | std::path::Prefix::Verbatim(..)))
-        {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Escolha um arquivo de histórico local."));
-        }
+        validate_exchange_path(source, true)?;
         let metadata = ordinary_metadata(source).filter(|m| m.is_file())
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Escolha um arquivo JSON de histórico comum, não um link ou pasta."))?;
         if source == destination || fs::canonicalize(source).ok().zip(fs::canonicalize(&destination).ok())
@@ -823,27 +817,27 @@ fn escape_bookmark_html(text: &str) -> String {
 /// Explicit exchange uses ordinary local paths, never device namespaces,
 /// alternate data streams, network prefixes, links or reparse point ancestors.
 fn validate_exchange_path(path: &Path, source: bool) -> io::Result<()> {
-    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "Escolha um arquivo local comum, sem links ou caminhos de dispositivo.");
-    let absolute = std::path::absolute(path)?;
+    let invalid = exchange_path_error;
     #[cfg(windows)]
     {
         use std::path::{Component, Prefix};
-        for component in absolute.components() {
-            match component {
-                Component::Prefix(prefix) if !matches!(prefix.kind(), Prefix::Disk(_)) => return Err(invalid()),
-                Component::Normal(name) => {
-                    let name = name.to_string_lossy();
-                    let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
-                    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-                        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
-                            && stem.get(3..).is_some_and(|suffix| matches!(suffix, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")));
-                    if reserved || name.contains(':') || name.ends_with([' ', '.']) || name.chars().any(char::is_control) {
-                        return Err(invalid());
-                    }
-                },
-                Component::ParentDir => return Err(invalid()),
-                _ => {}
-            }
+        // Reject disallowed raw prefixes before absolutizing the path and
+        // reject parent traversal before Windows can normalize it away.
+        if path.components().any(|component| matches!(component, Component::ParentDir)) {
+            return Err(invalid());
+        }
+        if let Some(Component::Prefix(prefix)) = path.components().next()
+            && (!matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) || !path.is_absolute())
+        {
+            return Err(invalid());
+        }
+    }
+    let absolute = std::path::absolute(path)?;
+    #[cfg(windows)]
+    {
+        let drive = exchange_local_drive(&absolute)?;
+        if !windows_local_drive(drive, source) {
+            return Err(invalid());
         }
     }
     if absolute.file_name().is_none() { return Err(invalid()); }
@@ -856,6 +850,66 @@ fn validate_exchange_path(path: &Path, source: bool) -> io::Result<()> {
         if ancestor != absolute && !metadata.is_dir() { return Err(invalid()); }
     }
     Ok(())
+}
+
+fn exchange_path_error() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, "Escolha um arquivo local comum, sem links ou caminhos de dispositivo.")
+}
+
+#[cfg(windows)]
+fn exchange_local_drive(path: &Path) -> io::Result<u8> {
+    use std::path::{Component, Prefix};
+    let invalid = exchange_path_error;
+    let mut components = path.components();
+    let drive = match components.next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) => drive,
+            _ => return Err(invalid()),
+        },
+        _ => return Err(invalid()),
+    };
+    if components.next() != Some(Component::RootDir) { return Err(invalid()); }
+    for component in components {
+        match component {
+            Component::Normal(name) => {
+                let name = name.to_str().ok_or_else(invalid)?;
+                let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+                let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+                    || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+                        && stem.get(3..).is_some_and(|suffix| matches!(suffix, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")));
+                if reserved || name.ends_with([' ', '.']) ||
+                    name.chars().any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
+                {
+                    return Err(invalid());
+                }
+            },
+            _ => return Err(invalid()),
+        }
+    }
+    if path.file_name().is_none() { return Err(invalid()); }
+    Ok(drive)
+}
+
+/// Check Windows' classification before traversing even the first ancestor.
+/// A mapped network drive can look like a local drive letter to Path.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn windows_local_drive(letter: u8, source: bool) -> bool {
+    #[link(name = "kernel32")]
+    unsafe extern "system" { fn GetDriveTypeW(root: *const u16) -> u32; }
+    if !letter.is_ascii_alphabetic() { return false; }
+    let root = [u16::from(letter.to_ascii_uppercase()), b':' as u16, b'\\' as u16, 0];
+    // SAFETY: root is a live, NUL-terminated, four-unit drive path; this
+    // synchronous Win32 function reads it and returns a drive classification.
+    let kind = unsafe { GetDriveTypeW(root.as_ptr()) };
+    local_drive_kind(kind, source)
+}
+
+#[cfg(windows)]
+fn local_drive_kind(kind: u32, source: bool) -> bool {
+    // DRIVE_REMOVABLE=2, DRIVE_FIXED=3, DRIVE_REMOTE=4,
+    // DRIVE_CDROM=5, DRIVE_RAMDISK=6. Unknown/no-root/remote fail closed.
+    matches!(kind, 2 | 3 | 6) || (source && kind == 5)
 }
 
 fn import_limit() -> io::Error {
@@ -1456,7 +1510,30 @@ mod tests {
         for invalid in [dir.0.join("file.html:stream"), dir.0.join("NUL.html"), PathBuf::from(r"\\.\NUL"), PathBuf::from(r"\\invalid.example\share\bookmarks.html")] {
             assert_eq!(p.import_bookmarks_html(&invalid).unwrap_err().kind(), io::ErrorKind::InvalidInput);
             assert_eq!(p.export_bookmarks_html(&invalid).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+            assert_eq!(p.import_chrome_history(&invalid).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+            assert_eq!(p.export_chrome_history(&invalid).unwrap_err().kind(), io::ErrorKind::InvalidInput);
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn exchange_windows_local_drive_policy_and_verbatim_disk_are_consistent() {
+        assert_eq!(exchange_local_drive(Path::new(r"C:\Synthetic\Histórico.json")).unwrap(), b'C');
+        assert_eq!(exchange_local_drive(Path::new(r"\\?\C:\Synthetic\Histórico.json")).unwrap(), b'C');
+        for invalid in [r"\\?\UNC\fake.example\share\file.html", r"C:\Synthetic\..\file.html",
+                        r"C:\Synthetic\CONIN$.json", r"C:\Synthetic\name. ", r"C:\Synthetic\a.html:stream"] {
+            assert!(exchange_local_drive(Path::new(invalid)).is_err(), "{invalid}");
+        }
+        for kind in [0, 1, 4, 7] { // includes DRIVE_REMOTE, without contacting a real network
+            assert!(!local_drive_kind(kind, true));
+            assert!(!local_drive_kind(kind, false));
+        }
+        for kind in [2, 3, 6] {
+            assert!(local_drive_kind(kind, true));
+            assert!(local_drive_kind(kind, false));
+        }
+        assert!(local_drive_kind(5, true));
+        assert!(!local_drive_kind(5, false));
     }
 
     #[test]

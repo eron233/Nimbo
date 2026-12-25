@@ -1,0 +1,42 @@
+diff --git a/lib.rs b/lib.rs
+index 71e2d2f..1d4e41a 100644
+--- a/lib.rs
++++ b/lib.rs
+@@ -119,0 +120,4 @@ pub use crate::servo::run_content_process;
++#[cfg(all(feature = "multiprocess", target_os = "windows"))]
++pub use crate::servo::install_windows_content_receive_probe;
++#[cfg(all(feature = "multiprocess", target_os = "windows"))]
++pub use servo_constellation::{UnprivilegedContent, install_windows_content_spawn_probe};
+diff --git a/servo.rs b/servo.rs
+index 702b156..2ef4277 100644
+--- a/servo.rs
++++ b/servo.rs
+@@ -1434,0 +1435,14 @@ fn set_logger(script_to_constellation_sender: ScriptToConstellationSender) {
++/// Laboratory-only receiver hook at the real content-process entry point.
++/// It receives the exact UnprivilegedContent through the external broker,
++/// initializes options/preferences and stops before script execution. The
++/// general IPC transport is not safe across the Windows isolation boundary.
++#[cfg(all(feature = "multiprocess", target_os = "windows"))]
++pub type WindowsContentReceiveProbe = fn() -> std::io::Result<UnprivilegedContent>;
++#[cfg(all(feature = "multiprocess", target_os = "windows"))]
++static WINDOWS_CONTENT_RECEIVE_PROBE: std::sync::OnceLock<WindowsContentReceiveProbe> = std::sync::OnceLock::new();
++
++#[cfg(all(feature = "multiprocess", target_os = "windows"))]
++pub fn install_windows_content_receive_probe(probe: WindowsContentReceiveProbe) -> std::io::Result<()> {
++    WINDOWS_CONTENT_RECEIVE_PROBE.set(probe).map_err(|_| std::io::Error::other("content receive probe already installed"))
++}
++
+@@ -1437,0 +1452,13 @@ pub fn run_content_process(token: String) {
++    #[cfg(target_os = "windows")]
++    if let Some(probe) = WINDOWS_CONTENT_RECEIVE_PROBE.get() {
++        assert_eq!(token, "nimbo-brokered-bootstrap-probe-v1");
++        let content = probe().expect("brokered content bootstrap failed");
++        assert!(content.opts().multiprocess);
++        opts::initialize_options(content.opts());
++        prefs::set(content.prefs().clone());
++        // Drop endpoint capabilities before any script thread or other
++        // ordinary IPC can run, returning without the unsafe old protocol.
++        drop(content);
++        return;
++    }
++

@@ -593,6 +593,15 @@ impl Browser {
                     view.reload();
                 }
             },
+            Action::SuspendBackground => {
+                let protected = self.protected_tabs();
+                let count = self.suspend_idle(Instant::now(), Duration::ZERO, &protected);
+                self.state.notice = Some(if count == 0 {
+                    "Nenhuma aba em segundo plano pode ser suspensa agora.".into()
+                } else {
+                    format!("{count} aba(s) em segundo plano suspensa(s). Reabrem ao selecionar; não há garantia de preservar o estado da página.")
+                });
+            },
             Action::SettingsChanged => self.settings_changed(),
             Action::ClearHistory => {
                 let cleared = self.profile.clear_history();
@@ -608,6 +617,9 @@ impl Browser {
                 self.state.notice = Some(message.into());
             },
             Action::ImportBookmarks => {
+                if !self.tabs.active().is_some_and(|tab| matches!(&tab.destination, Destination::Page(Page::Settings))) {
+                    return;
+                }
                 if self.profile.is_private() {
                     self.state.notice = Some("Importação indisponível na janela privada.".into());
                 } else {
@@ -1180,6 +1192,31 @@ impl Browser {
         true
     }
 
+    /// Do not discard the renderer while its trusted download consent,
+    /// native dialog, or permission action still needs the view.
+    fn protected_tabs(&self) -> Vec<TabId> {
+        self.tabs.iter().filter(|tab| {
+            self.pending_download.as_ref().is_some_and(|(id, _)| *id == tab.id)
+                || self.active_download.as_ref().is_some_and(|(id, _, _)| *id == tab.id)
+                || tab.view.as_ref().is_some_and(|view| {
+                    self.state.controls.iter().any(|(id, _)| *id == view.id())
+                        || self.state.permissions.iter().any(|(id, _)| *id == view.id())
+                })
+        }).map(|tab| tab.id).collect()
+    }
+
+    fn suspend_idle(&mut self, now: Instant, limit: Duration, protected: &[TabId]) -> usize {
+        let mut count = 0;
+        for id in self.tabs.idle_excluding(now, limit, protected) {
+            if let Some(view) = self.tabs.get_mut(id).and_then(|t| t.view.take()) {
+                self.forget_controls(&view);
+                count += 1;
+            }
+        }
+        if count > 0 { self.refresh(); }
+        count
+    }
+
     /// Run due work and return when to wake next; `None` sleeps until something happens.
     pub fn on_idle(&mut self) -> Option<Instant> {
         let now = Instant::now();
@@ -1193,14 +1230,11 @@ impl Browser {
         let limit = Duration::from_secs(u64::from(self.profile.settings.suspend_after_minutes) * 60);
         let mut suspend_at = None;
         if !limit.is_zero() {
-            for id in self.tabs.idle(now, limit) {
-                if let Some(view) = self.tabs.get_mut(id).and_then(|t| t.view.take()) {
-                    self.forget_controls(&view);
-                    self.refresh();
-                }
-            }
-            // Only the oldest background tab that could be suspended matters.
-            let eligible = self.tabs.idle(now, Duration::ZERO);
+            let protected = self.protected_tabs();
+            self.suspend_idle(now, limit, &protected);
+            // Only an eligible background tab contributes a wake deadline.
+            // Pending operations will wake the browser normally when they finish.
+            let eligible = self.tabs.idle_excluding(now, Duration::ZERO, &protected);
             suspend_at = self.tabs.iter().filter(|t| eligible.contains(&t.id)).map(|t| t.last_active + limit).min();
         }
         [self.repaint_at, self.session_due, suspend_at].into_iter().flatten().min()

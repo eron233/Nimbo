@@ -12,3 +12,7 @@ mod arguments;
 #[cfg(all(test, windows))]
 #[path = "../../src/native_file_dialog.rs"]
 pub mod native_file_dialog;
+
+#[cfg(test)]
+#[path = "../../src/tabs.rs"]
+pub mod tabs;

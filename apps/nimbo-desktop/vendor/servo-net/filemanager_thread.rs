@@ -19,7 +19,7 @@ use net_traits::filemanager_thread::{
 use net_traits::response::{Response, ResponseBody};
 use parking_lot::{Mutex, RwLock};
 use profile_traits::generic_callback::GenericCallback;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use servo_arc::Arc as ServoArc;
 use servo_base::generic_channel::GenericSender;
 use servo_url::ImmutableOrigin;
@@ -31,6 +31,10 @@ use crate::async_runtime::spawn_task;
 use crate::embedder::NetToEmbedderMsg;
 use crate::fetch::methods::{CancellationListener, Data, RangeRequestBounds};
 use crate::protocols::get_range_request_bounds;
+
+#[path = "nimbo_blob_capability.rs"]
+mod nimbo_blob_capability;
+use nimbo_blob_capability::CapabilitySet;
 
 pub const FILE_CHUNK_SIZE: usize = 32768; // 32 KB
 
@@ -51,7 +55,7 @@ struct FileStoreEntry {
     is_valid_url: AtomicBool,
     /// UUIDs of fetch instances that acquired an interest in this file,
     /// when the url was still valid.
-    outstanding_tokens: FxHashSet<Uuid>,
+    outstanding_tokens: CapabilitySet<Uuid>,
 }
 
 /// File backend implementation
@@ -95,8 +99,12 @@ impl FileManager {
         });
     }
 
-    pub(crate) fn get_token_for_file(&self, file_id: &Uuid, allow_revoked: bool) -> FileTokenCheck {
-        self.store.get_token_for_file(file_id, allow_revoked)
+    pub(crate) fn get_token_for_file(&self, file_id: &Uuid) -> FileTokenCheck {
+        self.store.get_token_for_file(file_id)
+    }
+
+    pub(crate) fn refresh_token_for_file(&self, file_id: &Uuid, held: &Uuid) -> Option<Uuid> {
+        self.store.refresh_token_for_file(file_id, held)
     }
 
     pub(crate) fn invalidate_token(&self, token: &FileTokenCheck, file_id: &Uuid) {
@@ -168,17 +176,19 @@ impl FileManager {
                 let _ = sender.send(self.store.set_blob_url_validity(true, &id, &origin));
             },
             FileManagerThreadMsg::GetTokenForFile(id, sender) => {
-                let token = match self.get_token_for_file(&id, false) {
+                let token = match self.get_token_for_file(&id) {
                     FileTokenCheck::Required(token) => Some(token),
                     _ => None,
                 };
 
                 let communicator = self.blob_token_communicator.lock();
-                let _ = sender.send(GetTokenForFileReply {
+                if sender.send(GetTokenForFileReply {
                     token,
                     revoke_sender: communicator.revoke_sender.clone(),
                     refresh_sender: communicator.refresh_token_sender.clone(),
-                });
+                }).is_err() && let Some(token) = token {
+                    self.invalidate_token(&FileTokenCheck::Required(token), &id);
+                }
             },
             FileManagerThreadMsg::RevokeTokenForFile(token, id) => {
                 self.invalidate_token(&FileTokenCheck::Required(token), &id);
@@ -375,55 +385,64 @@ impl FileManagerStore {
         }
     }
 
+    fn backing_id(
+        entries: &FxHashMap<Uuid, FileStoreEntry>,
+        requested_id: &Uuid,
+    ) -> Option<Uuid> {
+        match &entries.get(requested_id)?.file_impl {
+            FileImpl::Sliced(parent, _) => Some(*parent),
+            FileImpl::Memory(_) => Some(*requested_id),
+        }
+    }
+
     fn invalidate_token(&self, token: &FileTokenCheck, file_id: &Uuid) {
         if let FileTokenCheck::Required(token) = token {
             let mut entries = self.entries.write();
-            if let Some(entry) = entries.get_mut(file_id) {
-                entry.outstanding_tokens.remove(token);
+            let Some(backing_id) = Self::backing_id(&entries, file_id) else { return; };
+            if let Some(entry) = entries.get_mut(&backing_id) {
+                if !entry.outstanding_tokens.revoke(*file_id, *token) {
+                    return;
+                }
 
                 // Check if there are references left.
                 let zero_refs = entry.refs.load(Ordering::Acquire) == 0;
-
-                // Check if no other fetch has acquired a token for this file.
                 let no_outstanding_tokens = entry.outstanding_tokens.is_empty();
-
-                // Check if there is still a blob URL outstanding.
                 let valid = entry.is_valid_url.load(Ordering::Acquire);
-
-                // Can we remove this file?
-                let do_remove = zero_refs && no_outstanding_tokens && !valid;
-
-                if do_remove {
-                    entries.remove(file_id);
+                if zero_refs && no_outstanding_tokens && !valid {
+                    entries.remove(&backing_id);
                 }
             }
         }
     }
 
-    pub(crate) fn get_token_for_file(&self, file_id: &Uuid, allow_revoked: bool) -> FileTokenCheck {
+    pub(crate) fn get_token_for_file(&self, file_id: &Uuid) -> FileTokenCheck {
         let mut entries = self.entries.write();
-        let parent_id = match entries.get(file_id) {
-            Some(entry) => {
-                if let FileImpl::Sliced(ref parent_id, _) = entry.file_impl {
-                    Some(*parent_id)
-                } else {
-                    None
-                }
-            },
-            None => return FileTokenCheck::ShouldFail,
+        let Some(backing_id) = Self::backing_id(&entries, file_id) else {
+            return FileTokenCheck::ShouldFail;
         };
-        let file_id = parent_id.as_ref().unwrap_or(file_id);
-
-        if let Some(entry) = entries.get_mut(file_id) {
-            if !allow_revoked && !entry.is_valid_url.load(Ordering::Acquire) {
-                log::warn!("Refusing to grant token for revoked blob url: {file_id:?}");
-                return FileTokenCheck::ShouldFail;
-            }
+        // Check the originally requested entry, not merely a still-valid
+        // backing parent. A directly revoked slice cannot mint a new claim.
+        if !entries.get(file_id).is_some_and(|entry| entry.is_valid_url.load(Ordering::Acquire)) {
+            return FileTokenCheck::ShouldFail;
+        }
+        if let Some(entry) = entries.get_mut(&backing_id) {
             let token = Uuid::new_v4();
-            entry.outstanding_tokens.insert(token);
-            return FileTokenCheck::Required(token);
+            if entry.outstanding_tokens.issue(*file_id, token) {
+                return FileTokenCheck::Required(token);
+            }
         }
         FileTokenCheck::ShouldFail
+    }
+
+    fn refresh_token_for_file(&self, file_id: &Uuid, held: &Uuid) -> Option<Uuid> {
+        let mut entries = self.entries.write();
+        let backing_id = Self::backing_id(&entries, file_id)?;
+        let entry = entries.get_mut(&backing_id)?;
+        let replacement = Uuid::new_v4();
+        // Only a live token for this exact URL may preserve a revoked entry.
+        // Checking/issuing under the same lock avoids racing token revocation.
+        entry.outstanding_tokens.refresh(*file_id, *held, replacement)
+            .then_some(replacement)
     }
 
     fn insert(&self, id: Uuid, entry: FileStoreEntry) {

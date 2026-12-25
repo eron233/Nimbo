@@ -111,13 +111,13 @@ pub(super) fn exercise(bench: &Bench) {
     assert_ne!(view.page_title().as_deref(), Some("must never render"));
     std::fs::remove_file(&target).unwrap();
 
-    view.load(Url::parse(&format!("{base}/rejected")).unwrap());
+    let _rejected = bench.host.open(&bench.servo, Url::parse(&format!("{base}/rejected")).unwrap());
     offer(bench, &inbox).reject();
     wait_idle(bench, &inbox);
     assert_eq!(std::fs::read_dir(&fixture.0).unwrap().count(), 0);
     assert_eq!(seen.lock().unwrap().iter().filter(|path| *path == "/rejected").count(), 1);
 
-    view.load(Url::parse(&format!("{base}/truncated")).unwrap());
+    let _truncated = bench.host.open(&bench.servo, Url::parse(&format!("{base}/truncated")).unwrap());
     let request = offer(bench, &inbox);
     let result = request.approve(&target, 1024).unwrap();
     bench.spin("truncated body rejection", |_| match result.poll() {
@@ -130,12 +130,12 @@ pub(super) fn exercise(bench: &Bench) {
     assert_eq!(std::fs::read_dir(&fixture.0).unwrap().count(), 0, "incomplete stage must be removed");
     wait_idle(bench, &inbox);
 
-    view.load(Url::parse(&format!("{base}/over-limit")).unwrap());
+    let _over_limit = bench.host.open(&bench.servo, Url::parse(&format!("{base}/over-limit")).unwrap());
     let request = offer(bench, &inbox);
     assert!(request.approve(&target, 1).is_err());
     wait_idle(bench, &inbox);
     assert_eq!(std::fs::read_dir(&fixture.0).unwrap().count(), 0);
-    view.load(Url::parse(&format!("{base}/slow")).unwrap());
+    let _slow = bench.host.open(&bench.servo, Url::parse(&format!("{base}/slow")).unwrap());
     let request = offer(bench, &inbox);
     let completion = request.approve(&target, 1024).unwrap();
     bench.spin("staged download before cancellation", |_| {

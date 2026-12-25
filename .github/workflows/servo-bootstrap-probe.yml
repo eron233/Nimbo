@@ -1,0 +1,59 @@
+name: Servo isolated content bootstrap probe
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev, validation, main]
+    paths:
+      - '.github/workflows/servo-bootstrap-probe.yml'
+      - 'apps/nimbo-desktop/isolation/upstream-bootstrap-lab/prepare-servo-probe.ps1'
+      - 'apps/nimbo-desktop/isolation/upstream-bootstrap-lab/servo-content-probe.rs'
+      - 'apps/nimbo-desktop/isolation/upstream-bootstrap-lab/servo-*-probe.patch'
+permissions:
+  contents: read
+concurrency:
+  group: servo-bootstrap-probe-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  windows:
+    # This can rebuild Servo reverse dependencies; deliberately separate from
+    # the normal desktop build/cache publication and the lightweight IPC lab.
+    runs-on: windows-2022
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: apps/nimbo-desktop/isolation/upstream-bootstrap-lab
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: 1
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.95.0 --profile minimal
+      - name: Restore desktop build cache read-only
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.cargo/registry
+            apps/nimbo-desktop/target/release
+          key: desktop-windows-2022-1.95.0-${{ hashFiles('apps/nimbo-desktop/Cargo.lock', 'apps/nimbo-desktop/Cargo.toml', 'apps/nimbo-desktop/vendor/**') }}
+          restore-keys: desktop-windows-2022-1.95.0-
+      - name: Probe real Servo content startup inside AppContainer
+        run: ./prepare-servo-probe.ps1 -DisposableCheckout
+      - name: Verify desktop source and manifests restored
+        if: always()
+        working-directory: apps/nimbo-desktop
+        run: |
+          $changed = git status --porcelain -- Cargo.toml Cargo.lock tests/servo_content_probe.rs
+          if ($changed) { throw "Temporary probe edits not restored: $changed" }
+      - name: Preserve compiler diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: servo-bootstrap-build-diagnostics
+          path: |
+            apps/nimbo-desktop/target/servo-probe-build.jsonl
+            apps/nimbo-desktop/target/servo-probe-runtime-*.log
+          if-no-files-found: ignore
+          retention-days: 14

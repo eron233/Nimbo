@@ -17,6 +17,8 @@ No Windows, o Nimbo desenha com Direct3D 11 por meio do ANGLE. `windows/package.
 
 - Só as páginas a um passo de distância no histórico da aba ficam vivas; voltar mais do que isso recarrega a página, e o que foi digitado nela se perde.
 - A coleta de lixo do JavaScript roda mais cedo que no padrão do Servo.
+- A interface espera por eventos e prazos necessários, não executa uma animação contínua quando ociosa.
+- A suspensão automática e o comando do menu **Suspender abas em segundo plano** descartam apenas views elegíveis: abas ativas, fixadas, com mídia, edição detectada, carregamento, navegação, download, permissão ou diálogo pendente são preservadas. Ao selecionar uma aba suspensa, o endereço é recarregado; não é uma garantia de preservar o estado de JavaScript ou formulário não detectado. O impacto de RAM/CPU dessa alteração ainda precisa ser medido em Windows.
 
 Efeito medido em Linux virtual, depois de 15 páginas pesadas na mesma aba, em memória privada da árvore de processos: de 714 MiB para 302 a 316 MiB. Uma página que cria objetos sem parar gastou de 7% a 15% mais CPU. Os limites ficam em `limit_memory`, em `src/engine.rs`.
 
@@ -26,13 +28,17 @@ Efeito medido em Linux virtual, depois de 15 páginas pesadas na mesma aba, em m
 
 ## Sites externos
 
-Só endereços deste computador abrem. O Servo 0.9 não oferece isolamento de processos utilizável no Windows nem no Linux, então uma falha explorada no motor teria acesso à conta do usuário. O recurso de compilação `public-web` remove a trava; serve só para desenvolvimento e não deve ser distribuído.
+Somente o laboratório loopback deste computador está autorizado. O recurso experimental `public-web` não deve ser distribuído: mesmo quando compilado, o transporte HTTP(S)/WebSocket vendorizado continua limitado ao loopback. As provas AppContainer e do transporte IPC upstream são isoladas; ainda não demonstram que o processo de conteúdo completo do Servo ou todos os seus canais de runtime estejam devidamente protegidos.
+
+O renderer não recebe acesso direto a caminhos locais ou seleção de arquivos; a interface confiável tem diálogos próprios. Redirecionamentos são avaliados pelo endereço corrente no Servo-net e o interceptor falha fechado, mas isso não é um broker de rede autenticado por origem.
 
 ## Limites conhecidos do Servo 0.9
 
-- Redirecionamentos chegam ao navegador com o endereço original. A trava de sites externos age também na conexão; o bloqueador de anúncios não vê o destino.
+- A correção da URL corrente de redirecionamento e o bloqueio de arquivos já estão no código vendorizado; o teste gráfico/integração da revisão mais recente no Windows é pendente.
 - Uma página que cai em segundo plano só é percebida na interação seguinte.
 - Fora do Windows, encerrar o navegador à força deixa os processos das páginas abertos.
 - `take_screenshot` às vezes nunca responde; os testes leem os pixels desenhados.
-- Sem downloads, gerenciador de senhas e extensões. Do Chrome e do Edge, só importa favoritos.
+- Downloads experimentais: somente GET de navegação top-level loopback com resposta HTTP 200 attachment, tamanho declarado/chunked sem encoding, até 128 MiB; consentimento nativo e caminho selecionado em NTFS local fixo, sem sobrescrever nem abrir automaticamente; proteção por handles e marca de origem (MOTW) aguardam execução Windows. Não é download manager geral; teste Windows integrado pendente.
+- Cofre DPAPI Windows com cadastro manual consentido, sem importação de senhas ou autopreenchimento. Importação de favoritos Chrome/Edge e troca explícita de favoritos HTML/histórico JSON; sem importar cookies, tokens ou sessões. Testes de dados sintéticos passaram; o fluxo gráfico da revisão atual ainda está pendente.
+- Sem suporte a extensões.
 - A busca na página roda dentro da própria página: um site malicioso pode ver o texto buscado e falsear a contagem. Não alcança quadros (`iframe`).

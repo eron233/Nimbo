@@ -50,3 +50,18 @@ fixtures and must never be used for real TLS. LICENSE-MPL is included locally.
 
 Nimbo's external browsing gate remains closed. Redirect policy is not process
 isolation or a file/network broker; the public-web release gate still applies.
+
+## Blob capability IPC scope
+
+Nimbo patches the same published `servo-net-traits` wire types throughout
+the desktop dependency graph. The resource thread now checks that a
+refresh request presents an outstanding token for the exact original Blob
+ID; a different ID, invalid token, or vanished claimant cannot mint a
+replacement. Revocation requires the same scope. The backing entry stores
+at most 4096 live claims; initial issuance refuses a revoked requested URL.
+A valid pre-existing token can refresh after URL revocation.
+
+This closes an unchecked refresh IPC path (and its invalid-ID panic). It
+does not authenticate pipeline/origin, protect other messages from the
+shared ResourceManager channels, or repair upstream nested-slice data
+access semantics. Those remain mandatory work before public-web.

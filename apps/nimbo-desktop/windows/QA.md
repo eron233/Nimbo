@@ -106,3 +106,40 @@ A verificação SHA-256 confirma integridade em relação ao manifesto fornecido
 não autentica autoria, não comprova assinatura de código nem substitui
 auditoria de segurança. Esta prova portátil roda apenas no ambiente de QA,
 sem instalar nada, sem publicar executável e sem alterar PATH do usuário.
+
+## Download de anexo: consentimento nativo e resposta original
+
+Em desktop Windows x64 **exclusivo de teste**, após empacotar o binário:
+
+```powershell
+./windows/download-dialog-smoke.ps1 -ExclusiveDesktop
+```
+
+O script inicia seu próprio servidor HTTP em `127.0.0.1` com porta dinâmica
+e quatro respostas artificiais `Content-Disposition: attachment`. Cada caso
+abre o Nimbo empacotado com um perfil temporário independente. O painel deve
+mostrar a origem da resposta e o botão de consentimento identificáveis por
+UI Automation. O teste não envia entrada a janelas de outros processos,
+não usa dados reais, nem contata sites públicos.
+
+- **Salvar:** aciona o diálogo nativo pertencente à janela Nimbo, escolhe
+  um caminho novo dentro da pasta artificial, valida SHA-256 dos bytes
+  recebidos e `Zone.Identifier` (zona 3).
+- **Cancelar:** abre o diálogo nativo e o cancela; não deve publicar arquivo
+  nem deixar estágio temporário.
+- **Arquivo existente:** tenta consentir para um sentinela já existente;
+  o navegador deve rejeitar sem alterar seu hash. Um diálogo de substituição
+  inesperado falha de forma segura (o script não confirma sobrescrita).
+- **Recusar:** rejeita a oferta diretamente no painel sem abrir o seletor.
+
+Cada caso exige exatamente uma requisição HTTP de anexo. A evidência de
+sucesso fica em `target/smoke/download-dialog/run-*/download-dialog-results.json`
+e registra hash do executável, contagens e hashes sintéticos, sem caminhos
+ou conteúdos pessoais. O teste não substitui o teste de motor
+`download_contract` (truncamento, limite e cancelamento ativo), nem comprova
+isolamento de processos, proteção integral do destino por handle/volume,
+downloads de páginas públicas ou homologação em hardware físico.
+
+**Evidência atual:** sintaxe PowerShell e servidor de fixture isolados
+verificados. A execução do fluxo de interface nativa precisa ocorrer em
+Windows x64 com desktop interativo; até lá, não declarar aprovação de GUI.

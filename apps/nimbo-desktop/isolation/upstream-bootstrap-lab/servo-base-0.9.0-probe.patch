@@ -1,0 +1,12 @@
+diff --git a/generic_channel/mod.rs b/generic_channel/mod.rs
+index de6fa10..9e27fc8 100644
+--- a/generic_channel/mod.rs
++++ b/generic_channel/mod.rs
+@@ -42,0 +43,7 @@ fn use_ipc() -> bool {
++    // The child has not initialized Opts yet while decoding UnprivilegedContent.
++    // Never deserialize in-process pointer variants during this cross-process
++    // scope, and do not cache the temporary decision as its permanent mode.
++    #[cfg(target_os = "windows")]
++    if ipc_channel::ipc::windows_content_bootstrap_active() {
++        return true;
++    }

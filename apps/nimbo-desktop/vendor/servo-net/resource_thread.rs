@@ -300,14 +300,16 @@ impl ResourceChannelManager {
                                 continue;
                             };
 
-                            let FileTokenCheck::Required(refreshed_token) = self
-                                .resource_manager
-                                .filemanager
-                                .get_token_for_file(&refresh_request.blob_id, true)
-                            else {
-                                unreachable!();
-                            };
-                            let _ = refresh_request.new_token_sender.send(refreshed_token);
+                            let refreshed_token = self.resource_manager.filemanager
+                                .refresh_token_for_file(&refresh_request.blob_id, &refresh_request.current_token);
+                            if refresh_request.new_token_sender.send(refreshed_token).is_err()
+                                && let Some(token) = refreshed_token
+                            {
+                                // The claimant vanished; do not leak a newly issued token.
+                                self.resource_manager.filemanager.invalidate_token(
+                                    &FileTokenCheck::Required(token), &refresh_request.blob_id,
+                                );
+                            }
                         } else if id == reporter_id {
                             if let CoreResourceMsg::CollectMemoryReport(report_chan) = msg {
                                 self.process_report(
@@ -816,7 +818,7 @@ impl CoreResourceManager {
                     log::warn!(
                         "Failed to claim blob URL entry of valid blob URL before passing it to `net`. This causes race conditions."
                     );
-                    (self.filemanager.get_token_for_file(&id, false), Some(id))
+                    (self.filemanager.get_token_for_file(&id), Some(id))
                 } else {
                     (FileTokenCheck::ShouldFail, None)
                 }

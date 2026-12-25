@@ -171,3 +171,89 @@ fn test_parse_hostsfile_with_end_of_line_whitespace() {
         *hosts_table.get("servo.test.server").unwrap()
     );
 }
+
+#[test]
+fn test_blob_refresh_ipc_requires_existing_exact_scope_and_survives_denial() {
+    use std::time::Duration;
+    use net_traits::BlobTokenRefreshRequest;
+    use net_traits::blob_url_store::BlobBuf;
+    use net_traits::filemanager_thread::FileManagerThreadMsg;
+    use servo_url::ServoUrl;
+    use uuid::Uuid;
+
+    let timeout = Duration::from_secs(5);
+    let (tx, _rx) = generic_channel::channel().unwrap();
+    let (mtx, _mrx) = generic_channel::channel().unwrap();
+    let (resource, _private) = new_core_resource_thread(
+        None,
+        ProfilerChan(Some(tx)),
+        MemProfilerChan(mtx),
+        create_generic_embedder_proxy(),
+        None,
+        CACertificates::Default,
+        false,
+        std::sync::Arc::new(ProtocolRegistry::default()),
+    );
+    let origin = ServoUrl::parse("http://localhost").unwrap().origin();
+    let file = Uuid::new_v4();
+    let other = Uuid::new_v4();
+    for id in [file, other] {
+        let body = BlobBuf {
+            filename: None,
+            type_string: "text/plain".into(),
+            size: 1,
+            bytes: vec![42],
+        };
+        resource.send(CoreResourceMsg::ToFileManager(
+            FileManagerThreadMsg::PromoteMemory(id, body, true, origin.clone())
+        )).unwrap();
+    }
+    let (sender, receiver) = generic_channel::channel().unwrap();
+    resource.send(CoreResourceMsg::ToFileManager(
+        FileManagerThreadMsg::GetTokenForFile(file, sender)
+    )).unwrap();
+    let grant = receiver.try_recv_timeout(timeout).unwrap();
+    let token = grant.token.unwrap();
+
+    let refresh = |id, held| {
+        let (new_token_sender, receiver) = generic_channel::channel().unwrap();
+        grant.refresh_sender.send(CoreResourceMsg::RefreshTokenForFile(
+            BlobTokenRefreshRequest { blob_id: id, current_token: held, new_token_sender }
+        )).unwrap();
+        receiver.try_recv_timeout(timeout).unwrap()
+    };
+
+    assert_eq!(refresh(Uuid::new_v4(), token), None, "unknown ID");
+    assert_eq!(refresh(other, token), None, "different known ID");
+    assert_eq!(refresh(file, Uuid::new_v4()), None, "unknown token");
+    let (sender, receiver) = generic_channel::channel().unwrap();
+    resource.send(CoreResourceMsg::ToFileManager(
+        FileManagerThreadMsg::RevokeBlobURL(file, origin, sender)
+    )).unwrap();
+    receiver.try_recv_timeout(timeout).unwrap().unwrap();
+
+    // A held token preserves a revoked URL during transfer; new issuance does not.
+    let (sender, receiver) = generic_channel::channel().unwrap();
+    resource.send(CoreResourceMsg::ToFileManager(
+        FileManagerThreadMsg::GetTokenForFile(file, sender)
+    )).unwrap();
+    assert!(receiver.try_recv_timeout(timeout).unwrap().token.is_none());
+    let replacement = refresh(file, token).expect("live held claim can refresh after URL revoke");
+    assert_ne!(token, replacement);
+
+    resource.send(CoreResourceMsg::ToFileManager(
+        FileManagerThreadMsg::RevokeTokenForFile(token, file)
+    )).unwrap();
+    // Wait on the same resource channel to ensure revocation preceded refresh.
+    let (sender, receiver) = generic_channel::channel().unwrap();
+    resource.send(CoreResourceMsg::ToFileManager(
+        FileManagerThreadMsg::GetTokenForFile(file, sender)
+    )).unwrap();
+    let _ = receiver.try_recv_timeout(timeout).unwrap();
+    assert_eq!(refresh(file, token), None, "revoked token cannot refresh");
+    assert!(refresh(file, replacement).is_some(), "broker remains live after denials");
+
+    let (sender, receiver) = generic_channel::oneshot().unwrap();
+    resource.send(CoreResourceMsg::Exit(sender)).unwrap();
+    receiver.recv().unwrap();
+}

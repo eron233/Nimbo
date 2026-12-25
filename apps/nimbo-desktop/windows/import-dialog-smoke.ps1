@@ -1,6 +1,6 @@
 #Requires -Version 7.0
-# Exercise the real history importer button and native cancellation; never select
-# data from an existing Chrome profile or send keyboard input to an unknown window.
+# Exercise real native imports, cancellation and private settings with synthetic
+# fixtures only. Never select data from an existing browser or send input to an unknown window.
 param(
     [string]$Package = "$PSScriptRoot/../target/nimbo-windows",
     [string]$Evidence = "$PSScriptRoot/../target/smoke/import-dialog",
@@ -54,14 +54,14 @@ $run = $null
 $buttonName = 'Importar histórico do Chrome (JSON)'
 $dialogTitle = 'Importar histórico do Chrome'
 $result = [ordered]@{
-    schema=1; platform='Windows x64'; status='running'; started_utc=[DateTime]::UtcNow.ToString('o')
+    schema=2; platform='Windows x64'; status='running'; started_utc=[DateTime]::UtcNow.ToString('o')
     binary_sha256=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
     checks=[Collections.Generic.List[object]]::new()
 }
 
-function Get-Importer([IntPtr]$Handle) {
+function Get-Importer([IntPtr]$Handle, [string]$Name=$buttonName) {
     $root = [Windows.Automation.AutomationElement]::FromHandle($Handle)
-    $nameCondition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $buttonName)
+    $nameCondition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $Name)
     $typeCondition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
     $condition = [Windows.Automation.AndCondition]::new($nameCondition,$typeCondition)
     return $root.FindFirst([Windows.Automation.TreeScope]::Descendants,$condition)
@@ -80,12 +80,12 @@ function Wait-Settings($Run) {
     throw 'The real Configurações window was not displayed.'
 }
 
-function Is-OwnedDialog([IntPtr]$Dialog, [IntPtr]$Browser, [int]$PidValue) {
+function Is-OwnedDialog([IntPtr]$Dialog, [IntPtr]$Browser, [int]$PidValue, [string]$Title=$dialogTitle) {
     return $Dialog -ne [IntPtr]::Zero -and $Dialog -ne $Browser -and
         [NimboImportQa.Native]::OwnerPid($Dialog) -eq $PidValue -and
         [NimboImportQa.Native]::GetWindow($Dialog,4) -eq $Browser -and # GW_OWNER
         [NimboImportQa.Native]::ClassName($Dialog) -ceq '#32770' -and
-        [NimboImportQa.Native]::Title($Dialog) -ceq $dialogTitle
+        [NimboImportQa.Native]::Title($Dialog) -ceq $Title
 }
 
 function Get-HistoryFingerprint([string]$ProfilePath) {
@@ -96,42 +96,109 @@ function Get-HistoryFingerprint([string]$ProfilePath) {
     return 'absent'
 }
 
-try {
-    $run = Start-QaProcess $exe @('--profile',$profile,'nimbo://settings') $profile
-    $window = Wait-Settings $run
-    $before = Get-HistoryFingerprint $profile
+function Open-QaPicker($Run, [IntPtr]$Window, [string]$Name, [string]$Title) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $button = $null
     do {
-        try { $button = Get-Importer $window } catch [Windows.Automation.ElementNotAvailableException] { $button=$null }
+        try { $button = Get-Importer $Window $Name } catch [Windows.Automation.ElementNotAvailableException] { $button=$null }
         if ($button -and $button.Current.IsEnabled -and -not $button.Current.IsOffscreen) { break }
         Start-Sleep -Milliseconds 200
     } while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds)
     if (-not $button -or -not $button.Current.IsEnabled -or $button.Current.IsOffscreen) {
-        throw 'The history import button is missing, disabled or outside the viewport.'
+        throw 'The requested import button is missing, disabled or outside the viewport.'
     }
-
-    # The button is identified through AccessKit/UIA, not hard-coded screen
-    # coordinates. InvokePattern could block while the provider opens its modal
-    # dialog; click the UIA clickable point only if it lies on the owned window.
+    # Use the clickable point of this exact AccessKit button, only while the
+    # expected browser is foreground and its own HWND is under the pointer.
     $point = $button.GetClickablePoint()
     $x=[int][Math]::Round($point.X); $y=[int][Math]::Round($point.Y)
-    if ([NimboQa.Native]::GetForegroundWindow() -ne $window -or
-        [NimboImportQa.Native]::WindowAt($x,$y) -ne $window) {
+    if ([NimboQa.Native]::GetForegroundWindow() -ne $Window -or
+        [NimboImportQa.Native]::WindowAt($x,$y) -ne $Window) {
         throw 'Import button is not in the reachable foreground browser window.'
     }
     if (-not [NimboImportQa.Native]::SetCursorPos($x,$y)) { throw 'Cannot reach the UI Automation import button.' }
-    [NimboImportQa.Native]::mouse_event(2,0,0,0,[UIntPtr]::Zero) # MOUSEEVENTF_LEFTDOWN
-    [NimboImportQa.Native]::mouse_event(4,0,0,0,[UIntPtr]::Zero) # MOUSEEVENTF_LEFTUP
+    [NimboImportQa.Native]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+    [NimboImportQa.Native]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
     $clock.Restart()
-    $dialog = [IntPtr]::Zero
     do {
-        Assert-QaAlive $run
+        Assert-QaAlive $Run
         $candidate = [NimboQa.Native]::GetForegroundWindow()
-        if (Is-OwnedDialog $candidate $window $run.Root.Id) { $dialog=$candidate; break }
+        if (Is-OwnedDialog $candidate $Window $Run.Root.Id $Title) { return $candidate }
         Start-Sleep -Milliseconds 150
     } while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds)
-    if ($dialog -eq [IntPtr]::Zero) { throw 'No expected owned Win32 history import dialog opened.' }
+    throw 'No expected owned Win32 import dialog opened.'
+}
+
+function Wait-QaPickerClosed($Run, [IntPtr]$Window, [IntPtr]$Dialog, [string]$Title) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Assert-QaAlive $Run
+        if ([NimboQa.Native]::GetForegroundWindow() -eq $Window -and
+            -not (Is-OwnedDialog $Dialog $Window $Run.Root.Id $Title)) { return }
+        Start-Sleep -Milliseconds 200
+    } while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+    throw 'The owned picker did not return to Configurações.'
+}
+
+function Select-QaFixture($Run, [IntPtr]$Window, [IntPtr]$Dialog, [string]$Title, [string]$Fixture) {
+    # Only accept the exact synthetic fixture generated below, inside this
+    # random scratch directory. Do not enumerate the dialog's file listings.
+    $fixturePath = (Resolve-Path -LiteralPath $Fixture).Path
+    $expectedParent = (Resolve-Path -LiteralPath $scratch).Path
+    if ((Split-Path -Parent $fixturePath) -cne $expectedParent -or
+        (Split-Path -Leaf $fixturePath) -cnotin @('synthetic-history.json','synthetic-bookmarks.html')) {
+        throw 'Refusing to send a non-synthetic file to the import dialog.'
+    }
+    if ([NimboQa.Native]::GetForegroundWindow() -ne $Dialog -or
+        -not (Is-OwnedDialog $Dialog $Window $Run.Root.Id $Title)) {
+        throw 'The expected dialog lost focus; no fixture path was entered.'
+    }
+    $root = [Windows.Automation.AutomationElement]::FromHandle($Dialog)
+    # Common Item Dialog's file-name control is ID 1148. On some Windows
+    # versions this is the edit itself; on others it contains the edit.
+    # ID 1 is the affirmative Open pushbutton. Never guess by screen position.
+    $filenameId=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty,'1148')
+    $editType=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Edit)
+    $buttonId=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty,'1')
+    $buttonType=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Button)
+    $confirmCondition=[Windows.Automation.AndCondition]::new($buttonId,$buttonType)
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $edit=$null
+    $confirm=$null
+    do {
+        $fileControl=$root.FindFirst([Windows.Automation.TreeScope]::Descendants,$filenameId)
+        if ($fileControl) {
+            if ($fileControl.Current.ControlType -eq [Windows.Automation.ControlType]::Edit) { $edit=$fileControl }
+            else { $edit=$fileControl.FindFirst([Windows.Automation.TreeScope]::Descendants,$editType) }
+        }
+        $confirm=$root.FindFirst([Windows.Automation.TreeScope]::Descendants,$confirmCondition)
+        if ($edit -and $confirm -and $edit.Current.IsEnabled -and $confirm.Current.IsEnabled) { break }
+        Start-Sleep -Milliseconds 150
+    } while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+    if (-not $edit -or -not $confirm -or -not $edit.Current.IsEnabled -or -not $confirm.Current.IsEnabled) {
+        throw 'Cannot safely identify the native file-name edit and Open button.'
+    }
+    if ([NimboQa.Native]::GetForegroundWindow() -ne $Dialog -or
+        -not (Is-OwnedDialog $Dialog $Window $Run.Root.Id $Title)) {
+        throw 'The owned picker lost focus before entering the fixture.'
+    }
+    $value=[Windows.Automation.ValuePattern]$edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+    if ($value.Current.IsReadOnly) { throw 'The native file-name edit is read-only.' }
+    $value.SetValue($fixturePath)
+    if ($value.Current.Value -cne $fixturePath -or
+        [NimboQa.Native]::GetForegroundWindow() -ne $Dialog -or
+        -not (Is-OwnedDialog $Dialog $Window $Run.Root.Id $Title)) {
+        throw 'The native dialog did not retain the verified synthetic file path.'
+    }
+    $invoke=[Windows.Automation.InvokePattern]$confirm.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
+    $invoke.Invoke()
+    Wait-QaPickerClosed $Run $Window $Dialog $Title
+}
+
+try {
+    $run = Start-QaProcess $exe @('--profile',$profile,'nimbo://settings') $profile
+    $window = Wait-Settings $run
+    $before = Get-HistoryFingerprint $profile
+    $dialog = Open-QaPicker $run $window $buttonName $dialogTitle
     $result.checks.Add([pscustomobject]@{name='opened-native-import-dialog';status='pass';class='#32770';title=$dialogTitle})
     # Verify again immediately before sending Escape. Nothing is typed into a
     # file picker, no file path is read and no screenshot of file listings taken.
@@ -139,19 +206,73 @@ try {
         throw 'The expected history import dialog lost focus; refusing to send Escape.'
     }
     [Windows.Forms.SendKeys]::SendWait('{ESC}')
-    $clock.Restart()
-    do {
-        Assert-QaAlive $run
-        if ([NimboQa.Native]::GetForegroundWindow() -eq $window -and
-            -not (Is-OwnedDialog $dialog $window $run.Root.Id)) { break }
-        Start-Sleep -Milliseconds 200
-    } while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds)
-    if ([NimboQa.Native]::GetForegroundWindow() -ne $window -or (Is-OwnedDialog $dialog $window $run.Root.Id)) {
-        throw 'The history picker did not cancel and return to Configurações.'
-    }
-    try { Close-QaProcess $run -RequireCleanExit } finally { $run=$null }
+    Wait-QaPickerClosed $run $window $dialog $dialogTitle
     if ((Get-HistoryFingerprint $profile) -ne $before) { throw 'History was changed despite cancellation.' }
     $result.checks.Add([pscustomobject]@{name='cancelled-with-no-history-write';status='pass'})
+
+    # A real import through the normal Settings UI, not a CLI shortcut or a
+    # mock profile method. Only synthetic URLs and file contents are provided.
+    $historyFixture=Join-Path $scratch 'synthetic-history.json'
+    @'
+{"Browser History":[
+{"url":"https://first.example/","title":"Primeiro","time_usec":1000000},
+{"url":"https://second.example/","title":"Segundo","time_usec":2000000},
+{"url":"https://FIRST.example/","title":"Duplicado","time_usec":1000100},
+{"url":"javascript:alert(1)","title":"Ignorado","time_usec":3000000}]}
+'@ | Set-Content -LiteralPath $historyFixture -Encoding utf8
+    $historySourceHash=(Get-FileHash -LiteralPath $historyFixture -Algorithm SHA256).Hash
+    $dialog=Open-QaPicker $run $window $buttonName $dialogTitle
+    Select-QaFixture $run $window $dialog $dialogTitle $historyFixture
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $historyPath=Join-Path $profile 'history.jsonl'
+    do {
+        Assert-QaAlive $run
+        if ((Get-HistoryFingerprint $profile) -ne $before -and (Test-Path -LiteralPath $historyPath -PathType Leaf)) { break }
+        Start-Sleep -Milliseconds 150
+    } while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+    if (-not (Test-Path -LiteralPath $historyPath -PathType Leaf)) { throw 'The selected history fixture was never persisted.' }
+    $visits=@(Get-Content -LiteralPath $historyPath | ForEach-Object { ConvertFrom-Json -InputObject $_ })
+    if ($visits.Count -ne 2 -or $visits[0].address -cne 'https://first.example/' -or
+        $visits[0].title -cne 'Primeiro' -or $visits[0].at -ne 1 -or
+        $visits[1].address -cne 'https://second.example/' -or $visits[1].at -ne 2 -or
+        (Get-FileHash -LiteralPath $historyFixture -Algorithm SHA256).Hash -cne $historySourceHash) {
+        throw 'History import did not persist the exact safe, deduplicated synthetic records.'
+    }
+    $result.checks.Add([pscustomobject]@{name='selected-history-fixture-persisted';status='pass';records=2;source_unchanged=$true})
+
+    $bookmarksFixture=Join-Path $scratch 'synthetic-bookmarks.html'
+    @'
+<!DOCTYPE NETSCAPE-Bookmark-file-1>
+<TITLE>Bookmarks</TITLE>
+<H1>Bookmarks</H1>
+<DL><p>
+    <DT><A HREF="https://one.example/?a=1&b=2">Pão &amp; café</A>
+    <DT><A HREF="https://ONE.example/?a=1&b=2">Duplicado</A>
+    <DT><A HREF="https://two.example/" ADD_DATE="1">Segundo</A>
+    <DT><A HREF="file:///C:/Synthetic/private.txt">Ignorado</A>
+</DL><p>
+'@ | Set-Content -LiteralPath $bookmarksFixture -Encoding utf8
+    $bookmarksSourceHash=(Get-FileHash -LiteralPath $bookmarksFixture -Algorithm SHA256).Hash
+    $bookmarkButton='Importar favoritos de um arquivo HTML'
+    $bookmarkTitle='Importar favoritos de um arquivo HTML'
+    $dialog=Open-QaPicker $run $window $bookmarkButton $bookmarkTitle
+    Select-QaFixture $run $window $dialog $bookmarkTitle $bookmarksFixture
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $bookmarksPath=Join-Path $profile 'bookmarks.json'
+    do {
+        Assert-QaAlive $run
+        if (Test-Path -LiteralPath $bookmarksPath -PathType Leaf) { break }
+        Start-Sleep -Milliseconds 150
+    } while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+    if (-not (Test-Path -LiteralPath $bookmarksPath -PathType Leaf)) { throw 'The selected bookmarks fixture was never persisted.' }
+    $bookmarks=@(ConvertFrom-Json -InputObject (Get-Content -LiteralPath $bookmarksPath -Raw))
+    if ($bookmarks.Count -ne 2 -or $bookmarks[0].address -cne 'https://one.example/?a=1&b=2' -or
+        $bookmarks[0].title -cne 'Pão & café' -or $bookmarks[1].address -cne 'https://two.example/' -or
+        (Get-FileHash -LiteralPath $bookmarksFixture -Algorithm SHA256).Hash -cne $bookmarksSourceHash) {
+        throw 'HTML import did not persist the exact safe, deduplicated synthetic bookmarks.'
+    }
+    $result.checks.Add([pscustomobject]@{name='selected-html-bookmarks-fixture-persisted';status='pass';records=2;source_unchanged=$true})
+    try { Close-QaProcess $run -RequireCleanExit } finally { $run=$null }
 
     # A separate private profile must not offer an enabled history import.
     $run = Start-QaProcess $exe @('--profile',$private,'--private','nimbo://settings') $private
@@ -167,13 +288,16 @@ try {
         Start-Sleep -Milliseconds 200
     } while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds)
     if (-not $settings) { throw 'Cannot validate private settings accessibility tree.' }
-    $button = Get-Importer $window
-    if ($button -and $button.Current.IsEnabled) { throw 'Private window permits history import.' }
+    foreach ($name in @($buttonName,'Importar favoritos do Chrome e do Edge','Importar favoritos de um arquivo HTML',
+                        'Exportar favoritos (HTML)','Exportar histórico (JSON)')) {
+        $button = Get-Importer $window $name
+        if ($button -and $button.Current.IsEnabled) { throw 'Private window permits profile exchange.' }
+    }
     try { Close-QaProcess $run -RequireCleanExit } finally { $run=$null }
     if (Test-Path -LiteralPath $private) { throw 'Opening private settings created a persistent profile.' }
     $result.checks.Add([pscustomobject]@{name='private-import-unavailable';status='pass'})
     $result.status='pass'
-    'ok: native history picker opens and cancels without data mutation; private import unavailable'
+    'ok: native picker cancellation and actual synthetic history/HTML imports; private profile exchange unavailable'
 } catch {
     $result.status='fail'; $result.error=$_.Exception.Message
     throw

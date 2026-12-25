@@ -1,11 +1,58 @@
 diff --git a/src/ipc.rs b/src/ipc.rs
-index faffbcf..34af414 100644
+index faffbcf..863e33d 100644
 --- a/src/ipc.rs
 +++ b/src/ipc.rs
-@@ -39,0 +40,88 @@ thread_local! {
+@@ -39,0 +40,137 @@ thread_local! {
 +#[cfg(all(windows, not(feature = "force-inprocess")))]
 +thread_local! {
 +    static WINDOWS_CONTENT_ROLES: RefCell<Option<Vec<Option<bool>>>> = const { RefCell::new(None) };
++    static WINDOWS_CONTENT_ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
++}
++
++/// True only while this thread serializes/deserializes the cross-process
++/// bootstrap. Servo's generic-channel adapters use this to refuse in-process
++/// pointer representations even before global process options are initialized.
++#[cfg(all(windows, not(feature = "force-inprocess")))]
++pub fn windows_content_bootstrap_active() -> bool {
++    WINDOWS_CONTENT_ACTIVE.with(std::cell::Cell::get)
++}
++
++#[cfg(all(windows, not(feature = "force-inprocess")))]
++struct WindowsContentScope;
++
++#[cfg(all(windows, not(feature = "force-inprocess")))]
++impl WindowsContentScope {
++    fn enter() -> io::Result<Self> {
++        if WINDOWS_CONTENT_ACTIVE.with(|active| active.replace(true)) {
++            return Err(io::Error::new(io::ErrorKind::InvalidData, "nested content bootstrap"));
++        }
++        // Legacy IPC serializations may have left handles in TLS on failure.
++        // Never grant stale resources or overwrite an in-progress decode.
++        let empty = OS_IPC_CHANNELS_FOR_SERIALIZATION.with(|r| r.borrow().is_empty())
++            && OS_IPC_SHARED_MEMORY_REGIONS_FOR_SERIALIZATION.with(|r| r.borrow().is_empty())
++            && OS_IPC_CHANNELS_FOR_DESERIALIZATION.with(|r| r.borrow().is_empty())
++            && OS_IPC_SHARED_MEMORY_REGIONS_FOR_DESERIALIZATION.with(|r| r.borrow().is_empty())
++            && WINDOWS_CONTENT_ROLES.with(|r| r.borrow().is_none());
++        if !empty {
++            WINDOWS_CONTENT_ACTIVE.with(|active| active.set(false));
++            return Err(io::Error::new(io::ErrorKind::InvalidData, "stale IPC serializer state before bootstrap"));
++        }
++        Ok(Self)
++    }
++}
++
++#[cfg(all(windows, not(feature = "force-inprocess")))]
++impl Drop for WindowsContentScope {
++    fn drop(&mut self) {
++        // Fail closed even on a panic in trusted custom serde; no resource
++        // survives in a thread-local slot to contaminate a later bootstrap.
++        OS_IPC_CHANNELS_FOR_SERIALIZATION.with(RefCell::take);
++        OS_IPC_SHARED_MEMORY_REGIONS_FOR_SERIALIZATION.with(RefCell::take);
++        OS_IPC_CHANNELS_FOR_DESERIALIZATION.with(RefCell::take);
++        OS_IPC_SHARED_MEMORY_REGIONS_FOR_DESERIALIZATION.with(RefCell::take);
++        WINDOWS_CONTENT_ROLES.with(RefCell::take);
++        WINDOWS_CONTENT_ACTIVE.with(|active| active.set(false));
++    }
 +}
 +
 +/// Bounded postcard bytes and browser-owned resources. No process IDs,
@@ -27,6 +74,7 @@ index faffbcf..34af414 100644
 +/// UnprivilegedContent packet before any untrusted script executes.
 +#[cfg(all(windows, not(feature = "force-inprocess")))]
 +pub fn windows_encode_content<T: Serialize>(value: T) -> Result<WindowsContentBootstrap, IpcError> {
++    let _scope = WindowsContentScope::enter()?;
 +    let result = postcard::to_stdvec(&value).map_err(SerDeError);
 +    // Always clear the TLS transfer lists, even on serialization failure.
 +    let channels = OS_IPC_CHANNELS_FOR_SERIALIZATION.with(RefCell::take);
@@ -49,6 +97,7 @@ index faffbcf..34af414 100644
 +/// broker, in original serializer order, and all handles be owned in this process.
 +#[cfg(all(windows, not(feature = "force-inprocess")))]
 +pub unsafe fn windows_decode_content<T: for<'de> Deserialize<'de> + Serialize>(bootstrap: WindowsContentBootstrap) -> Result<T, IpcError> {
++    let _scope = WindowsContentScope::enter()?;
 +    let WindowsContentBootstrap { data, channels, mappings } = bootstrap;
 +    if data.is_empty() || data.len() > WINDOWS_CONTENT_MAX || channels.len() + mappings.len() > WINDOWS_CONTENT_RESOURCES {
 +        return Err(io::Error::new(io::ErrorKind::InvalidData, "content bootstrap bounds").into());
@@ -91,7 +140,7 @@ index faffbcf..34af414 100644
 +    })
 +}
 +
-@@ -1025,3 +1113,5 @@ where
+@@ -1025,3 +1162,5 @@ where
 -        // FIXME(pcwalton): This could panic if the data was corrupt and the index was out of
 -        // bounds. We should return an `Err` result instead.
 -        Ok(os_ipc_channels_for_deserialization.borrow_mut()[index].to_sender())
@@ -100,7 +149,12 @@ index faffbcf..34af414 100644
 +        let mut channels = os_ipc_channels_for_deserialization.borrow_mut();
 +        let channel = channels.get_mut(index).ok_or_else(|| D::Error::custom("IPC endpoint index out of range"))?;
 +        Ok(channel.to_sender())
-@@ -1054,3 +1144,5 @@ where
+@@ -1037,0 +1177,4 @@ where
++    #[cfg(all(windows, not(feature = "force-inprocess")))]
++    if windows_content_bootstrap_active() && !os_receiver.is_bootstrap_fresh() {
++        return Err(serde_core::ser::Error::custom("bootstrap receiver is not fresh"));
++    }
+@@ -1054,3 +1197,5 @@ where
 -        // FIXME(pcwalton): This could panic if the data was corrupt and the index was out
 -        // of bounds. We should return an `Err` result instead.
 -        Ok(os_ipc_channels_for_deserialization.borrow_mut()[index].to_receiver())
@@ -117,10 +171,16 @@ index 9761974..8cf4330 100644
 -pub use windows::{windows_bootstrap_channel, WindowsBootstrapReceiver, WindowsBootstrapSender};
 +pub use windows::{windows_bootstrap_channel, WindowsBootstrapReceiver, WindowsBootstrapSender, WindowsContentEndpoint, WindowsContentMapping};
 diff --git a/src/platform/windows/mod.rs b/src/platform/windows/mod.rs
-index f23a69e..6afe397 100644
+index f23a69e..ad8bcfe 100644
 --- a/src/platform/windows/mod.rs
 +++ b/src/platform/windows/mod.rs
-@@ -2232,11 +2232 @@ pub struct OsOpaqueIpcChannel {
+@@ -1324,0 +1325,5 @@ impl OsIpcReceiver {
++    pub(crate) fn is_bootstrap_fresh(&self) -> bool {
++        let reader = self.reader.borrow();
++        reader.handle.is_valid() && reader.r#async.is_none() && reader.read_buf.is_empty() && reader.entry_id.is_none()
++    }
++
+@@ -2232,11 +2237 @@ pub struct OsOpaqueIpcChannel {
 -impl Drop for OsOpaqueIpcChannel {
 -    fn drop(&mut self) {
 -        // Make sure we don't leak!
@@ -133,7 +193,7 @@ index f23a69e..6afe397 100644
 -}
 -
 +// WinHandle closes unused opaque channels, including on decode failure.
-@@ -2256,0 +2247,93 @@ impl OsOpaqueIpcChannel {
+@@ -2256,0 +2252,93 @@ impl OsOpaqueIpcChannel {
 +/// Broker-facing endpoint types for the actual postcard channel serializer.
 +/// These objects are local OS resources, never wire-deserialized handles.
 +#[derive(Debug)]

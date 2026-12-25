@@ -132,6 +132,8 @@ Referência: [Folio](https://github.com/folio-browser/desktop). Nenhum desses it
 | [Helium](https://helium.computer/) | Recursos opcionais sob demanda, interface sem distrações, nenhum serviço de fundo desnecessário, atualizações verificadas. |
 | [Tor Browser — fingerprinting](https://support.torproject.org/tor-browser/features/fingerprinting-protections/) | Reduzir sinais identificadores com controle de compatibilidade e modo estrito opcional; não prometer anonimato nem integrar a rede Tor por padrão. |
 | [Ladybird — motor independente](https://ladybird.org/posts/alpha/) | Conformidade Web Platform Tests e sites reais, testes WebDriver quando suportado, liberação por etapas com limitações explícitas; sem trocar Servo. |
+| [Madify](https://github.com/madriztra/Madify-Source) | Controle direto de suspensão de abas e inicialização sob demanda. Usa o WebView2, portanto tamanho do executável não equivale a consumo total nem comprova um motor independente. Sem trocar Servo. |
+| [RustyRelay](https://github.com/Sujalx77/RustyRelay) | Referência de interface Rust nativa e redução de atividade gráfica quando ociosa. É um transmissor de áudio, não navegador; o consumo divulgado pelo mantenedor não é benchmark do Nimbo. O Nimbo já usa espera orientada por eventos. |
 
 Prioridade: isolamento e compatibilidade do Servo; filtragem nativa e gestão adaptativa; importação e contas separadas; produtividade/visual depois. Na homologação Windows comparar cargas equivalentes no hardware de referência (i3-2120, 8 GB, HD 2000), mesma métrica e configuração; não usar PSS de Linux/fixtures para afirmar vantagem sobre Chrome Windows real.
 

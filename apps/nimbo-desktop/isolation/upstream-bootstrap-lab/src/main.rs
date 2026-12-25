@@ -144,6 +144,7 @@ fn main() {
     encoded.data.push(24);
     assert!(unsafe { windows_decode_content::<u8>(encoded) }.is_err()); // trailing byte
     assert_eq!(unsafe { windows_decode_content::<u8>(windows_encode_content(23u8).unwrap()) }.unwrap(), 23);
+    assert!(!ipc::windows_content_bootstrap_active());
     println!("ok: content decoder rejects wrong-role, duplicate/out-of-bounds index, unused resources and trailing bytes");
 
     // The strict bootstrap decoder rejects absurd sizes before allocating.

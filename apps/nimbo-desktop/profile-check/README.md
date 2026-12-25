@@ -72,3 +72,21 @@ Referências:
 - [Google: importar e exportar favoritos HTML](https://support.google.com/chrome/answer/96816)
 - [Mozilla: exportar favoritos Firefox em HTML](https://support.mozilla.org/en-US/kb/export-firefox-bookmarks-to-backup-or-transfer)
 - [Microsoft: importar favoritos HTML no Edge](https://support.microsoft.com/en-us/edge/import-your-favorites-and-passwords-in-microsoft-edge)
+
+### Verificação nativa do fluxo de migração
+
+Em um desktop Windows x64 exclusivo para testes, com o pacote Nimbo montado,
+`windows/import-dialog-smoke.ps1 -ExclusiveDesktop` abre o seletor real nas
+Configurações, cancela e verifica ausência de alteração, depois seleciona
+arquivos sintéticos JSON e HTML via UI Automation e confere os registros
+persistidos, a deduplicação, a rejeição de URLs impróprias e a integridade das
+origens. Também verifica que o perfil privado não materializa pasta nem oferece
+controles habilitados de importação/exportação. Se o seletor ou o controle
+esperado não puder ser identificado, o teste falha sem enviar o caminho de
+outro arquivo ou interagir com outra janela.
+
+A validação dos caminhos de intercâmbio também recusa letras de unidades de
+rede mapeadas antes de percorrer os ancestrais do caminho, além das recusas
+de UNC, namespace de dispositivo, fluxos alternativos e pontos de reanálise.
+Os testes de política de unidade usam valores sintéticos, sem consultar uma
+unidade remota real.

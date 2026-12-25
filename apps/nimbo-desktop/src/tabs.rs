@@ -177,11 +177,18 @@ impl<V> Tabs<V> {
 
     /// Background tabs whose engine view can be released without losing user work.
     pub fn idle(&self, now: Instant, limit: Duration) -> Vec<TabId> {
+        self.idle_excluding(now, limit, &[])
+    }
+
+    /// A trusted browser operation (download, permission or dialog) can
+    /// protect a background tab even when the tab itself is otherwise idle.
+    pub fn idle_excluding(&self, now: Instant, limit: Duration, protected: &[TabId]) -> Vec<TabId> {
         self.list
             .iter()
             .enumerate()
             .filter(|(i, t)| {
-                *i != self.active && t.view.is_some() && !t.pinned && !t.playing && !t.edited && !t.loading
+                *i != self.active && t.view.is_some() && !t.pinned && !t.playing && !t.edited
+                    && !t.loading && !t.navigating && !protected.contains(&t.id)
                     && now.saturating_duration_since(t.last_active) >= limit
             })
             .map(|(_, t)| t.id)
@@ -307,6 +314,29 @@ mod tests {
         let limit = Duration::from_secs(60);
         assert!(tabs.idle(Instant::now(), limit).is_empty());
         assert_eq!(tabs.idle(Instant::now() + limit, limit), [ids[0]]);
+    }
+
+    #[test]
+    fn still_navigating_background_tab_is_not_idle() {
+        let (mut tabs, [a, b, c]) = three();
+        for id in [a, b, c] {
+            tabs.get_mut(id).unwrap().view = Some(());
+        }
+        tabs.get_mut(b).unwrap().navigating = true;
+        assert_eq!(tabs.idle(Instant::now(), Duration::ZERO), [a]);
+    }
+
+    #[test]
+    fn manual_or_timed_suspension_respects_browser_owned_operations() {
+        let (mut tabs, [a, b, c]) = three();
+        for id in [a, b, c] {
+            tabs.get_mut(id).unwrap().view = Some(());
+        }
+        let now = Instant::now() + Duration::from_secs(60);
+        for limit in [Duration::ZERO, Duration::from_secs(30)] {
+            assert_eq!(tabs.idle_excluding(now, limit, &[a]), [b]);
+            assert!(tabs.idle_excluding(now, limit, &[a,b]).is_empty());
+        }
     }
 
     #[test]
