@@ -13,7 +13,8 @@ O teste de controle tenta transferir um arquivo sintético somente leitura, reje
 tokens cruzados, forjados e repetidos, e verifica prazo e limite do frame. A compilação
 cruzada para Windows x64 com Rust 1.95.0 passou; a execução depende da CI Windows.
 A [execução real Windows](https://github.com/eron233/Nimbo/actions/runs/51859742832) comprovou a transferência de arquivo somente leitura e a recusa de permissões inválidas.
-O canal passa agora a usar escrita overlapped com deadline e cancelamento, conexão de instância única criada e validada pelo browser antes de herdar o lado leitor, revogação após falha/fragmento incompleto e descarte de stderr não confiável para evitar saturação. A compilação cruzada Windows x64 passou; os novos controles de saturação, fragmento incompleto e excesso de diagnóstico dependem da nova execução Windows.
+O canal passa agora a usar escrita overlapped com deadline e cancelamento, conexão de instância única criada e validada pelo browser antes de herdar o lado leitor, revogação após falha/fragmento incompleto e descarte de stderr não confiável para evitar saturação. A compilação cruzada e a [execução Windows](https://github.com/eron233/Nimbo/actions/runs/51861660416) passaram, incluindo saturação, fragmento incompleto e excesso de diagnóstico.
+O recorte de protocolo OOB (`isolation/src/ipc_oob.rs`) usa somente tokens opacos, com limite de 64 recursos e lote atômico vinculado ao destinatário; o broker conserva localmente papel de canal, tipo e tamanho de mapeamento. A compilação Windows x64 dos novos testes passou; falta execução CI e ligar este contrato ao transporte real e às validações de tipos/permissões dos handles Windows.
 Ainda falta adaptar o IPC real do Servo, tratar fluxo concorrente e protocolo completo,
 integrar o lançador e validar mensagens de rede, arquivos e armazenamento.
 Nenhum resultado do laboratório comprova a integração ao Servo.

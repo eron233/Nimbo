@@ -109,6 +109,79 @@ impl<T> TransferBroker<T> {
         Err(io::Error::other("could not allocate a unique transfer permit"))
     }
 
+    /// Issue a bundle as one transaction. No permit is left behind if the
+    /// connection, quota or entropy source fails before all tokens are ready.
+    pub(crate) fn issue_many(&mut self, owner: ConnectionId, resources: Vec<T>) -> io::Result<Vec<TransferToken>> {
+        if !self.connections.contains(&owner) {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "closed connection"));
+        }
+        self.reap_expired();
+        let existing = self.pending.values().filter(|entry| entry.owner == owner).count();
+        if resources.is_empty()
+            || resources.len() > self.max_pending.saturating_sub(self.pending.len())
+            || resources.len() > self.max_per_connection.saturating_sub(existing)
+        {
+            return Err(io::Error::other("transfer permit limit"));
+        }
+        let mut tokens = Vec::with_capacity(resources.len());
+        let mut generated = HashSet::with_capacity(resources.len());
+        for _ in &resources {
+            let mut found = None;
+            for _ in 0..8 {
+                let mut bytes = [0; 16];
+                getrandom::fill(&mut bytes).map_err(io::Error::other)?;
+                let token = TransferToken(bytes);
+                if !self.pending.contains_key(&token) && generated.insert(token) {
+                    found = Some(token);
+                    break;
+                }
+            }
+            tokens.push(found.ok_or_else(|| io::Error::other("could not allocate a unique transfer permit"))?);
+        }
+
+        let issued = Instant::now();
+        for (token, resource) in tokens.iter().copied().zip(resources) {
+            self.pending.insert(token, Pending { owner, issued, resource });
+        }
+        Ok(tokens)
+    }
+
+    /// Validate every entry before moving any resource. The predicate sees
+    /// broker-side resource metadata only. No permit is consumed on a malformed
+    /// or unauthorized bundle, including duplicate tokens within the bundle.
+    pub(crate) fn redeem_many(
+        &mut self,
+        owner: ConnectionId,
+        tokens: &[TransferToken],
+        validate: impl FnOnce(&[&T]) -> bool,
+    ) -> Option<Vec<T>> {
+        self.reap_expired();
+        if tokens.is_empty()
+            || tokens.len() > self.max_per_connection
+            || !self.connections.contains(&owner)
+        {
+            return None;
+        }
+        let mut unique = HashSet::with_capacity(tokens.len());
+        let mut resources = Vec::with_capacity(tokens.len());
+        for token in tokens {
+            if !unique.insert(*token) {
+                return None;
+            }
+            let entry = self.pending.get(token)?;
+            if entry.owner != owner {
+                return None;
+            }
+            resources.push(&entry.resource);
+        }
+        if !validate(&resources) {
+            return None;
+        }
+        // The table is exclusively borrowed throughout validation and removal.
+        // Therefore all checked distinct entries still exist here.
+        tokens.iter().map(|token| self.pending.remove(token).map(|entry| entry.resource)).collect()
+    }
+
     /// The supplied owner comes from connection state, not untrusted wire data.
     /// The resource leaves the table at most once, before duplication is attempted.
     pub fn redeem(&mut self, owner: ConnectionId, token: TransferToken) -> Option<T> {

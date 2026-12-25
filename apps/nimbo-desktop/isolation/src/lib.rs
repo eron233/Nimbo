@@ -3,8 +3,13 @@
 //! The registry is deliberately portable so its authorization rules can be tested
 //! independently; the Windows launcher remains the real process boundary.
 mod transfer;
+mod ipc_oob;
 
 pub use transfer::{ConnectionId, TransferBroker, TransferToken};
+pub use ipc_oob::{
+    IpcChannel, IpcChannelRole, IpcMemory, IpcOobBatch, IpcOobLimits, IpcOobWire,
+    IpcResourceBroker, IPC_OOB_MAX_RESOURCES, IPC_OOB_MAX_WIRE_BYTES,
+};
 
 #[cfg(windows)]
 mod control_pipe;
