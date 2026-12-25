@@ -4678,6 +4678,7 @@ dependencies = [
  "serde",
  "serde_json",
  "servo",
+ "servo-net",
  "url",
  "windows",
  "windows-sys 0.61.2",

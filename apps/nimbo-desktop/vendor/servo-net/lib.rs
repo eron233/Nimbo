@@ -20,6 +20,7 @@ pub mod http_loader;
 pub mod image_cache;
 pub mod local_directory_listing;
 mod nimbo_loopback;
+pub mod nimbo_download_response;
 pub mod protocols;
 pub mod request_interceptor;
 pub mod resource_thread;

@@ -38,7 +38,7 @@ use net::protocols::ProtocolRegistry;
 use net::request_interceptor::RequestInterceptor;
 use net::test::HttpState;
 use net::test_util::{
-    create_generic_embedder_proxy, make_body, make_server, make_ssl_server, replace_host_table,
+    make_body, make_server, make_ssl_server, replace_host_table,
 };
 use net_traits::FetchTaskTarget;
 use net_traits::blob_url_store::BlobTokenCommunicator;
@@ -87,6 +87,21 @@ fn create_generic_embedder_proxy_and_receiver<T>() -> (GenericEmbedderProxy<T>, 
     (embedder_proxy, receiver)
 }
 
+// Test harness only: old upstream defaults discarded the embedder receiver.
+// Since Nimbo now requires an explicit reply, simulate an approving embedder.
+fn create_generic_embedder_proxy() -> GenericEmbedderProxy<NetToEmbedderMsg> {
+    let _runtime = net::test_util::create_generic_embedder_proxy::<NetToEmbedderMsg>();
+    let (proxy, receiver) = create_generic_embedder_proxy_and_receiver();
+    std::thread::spawn(move || {
+        while let Ok(msg) = receiver.recv() {
+            if let NetToEmbedderMsg::WebResourceRequested(_, _, response) = msg {
+                let _ = response.send(embedder_traits::WebResourceResponseMsg::DoNotIntercept);
+            }
+        }
+    });
+    proxy
+}
+
 fn receive_credential_prompt_msgs(
     embedder_receiver: Receiver<NetToEmbedderMsg>,
     response: Option<AuthenticationResponse>,
@@ -99,7 +114,9 @@ fn receive_credential_prompt_msgs(
                     let _ = response_sender.send(response);
                     break;
                 },
-                NetToEmbedderMsg::WebResourceRequested(..) => {},
+                NetToEmbedderMsg::WebResourceRequested(_, _, response) => {
+                    let _ = response.send(embedder_traits::WebResourceResponseMsg::DoNotIntercept);
+                },
                 _ => unreachable!(),
             }
         }

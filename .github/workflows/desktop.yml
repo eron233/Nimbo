@@ -43,7 +43,18 @@ jobs:
           New-Item -ItemType Directory -Force target | Out-Null
           cargo +1.95.0 build --release --locked --all-targets --message-format=json-render-diagnostics |
             Tee-Object -FilePath target/nimbo-build-messages.jsonl | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "Cargo build failed: $LASTEXITCODE" }
+          $cargoExit = $LASTEXITCODE
+          if ($cargoExit -ne 0) {
+            Get-Content target/nimbo-build-messages.jsonl | ForEach-Object {
+              try {
+                $entry = $_ | ConvertFrom-Json
+                if ($entry.reason -eq 'compiler-message' -and $entry.message.rendered) {
+                  Write-Host $entry.message.rendered
+                }
+              } catch {}
+            }
+            throw "Cargo build failed: $cargoExit"
+          }
       - name: Save compiled dependencies
         if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830

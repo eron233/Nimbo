@@ -2,30 +2,24 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use std::fs::File;
-use std::io::Read;
-use std::path::PathBuf;
+use std::time::Duration;
 
 use embedder_traits::{
     EmbedderControlId, EmbedderControlResponse, FilePickerRequest, FilterPattern,
 };
 use net::async_runtime::init_async_runtime;
-use net::embedder::NetToEmbedderMsg;
 use net::filemanager_thread::FileManager;
-use net_traits::blob_url_store::{BlobTokenCommunicator, BlobURLStoreError};
-use net_traits::filemanager_thread::{
-    FileManagerThreadError, FileManagerThreadMsg, ReadFileProgress,
-};
-use profile_traits::generic_callback::GenericCallback;
+use net_traits::blob_url_store::BlobTokenCommunicator;
+use net_traits::filemanager_thread::FileManagerThreadMsg;
 use servo_base::id::{TEST_PIPELINE_ID, TEST_WEBVIEW_ID};
-use servo_base::{Epoch, generic_channel};
+use servo_base::Epoch;
 use servo_config::prefs::Preferences;
 use servo_url::ServoUrl;
 
 use crate::create_generic_embedder_proxy_and_receiver;
 
 #[test]
-fn test_filemanager() {
+fn test_file_picker_denies_automatic_paths_before_embedder_callback() {
     let _runtime = init_async_runtime();
     let mut preferences = Preferences::default();
     preferences.dom_testing_html_input_element_select_files_enabled = true;
@@ -33,147 +27,34 @@ fn test_filemanager() {
 
     let (embedder_proxy, embedder_receiver) = create_generic_embedder_proxy_and_receiver();
     let filemanager = FileManager::new(embedder_proxy, BlobTokenCommunicator::stub_for_testing());
-
-    // Try to open a dummy file "components/net/tests/test.jpeg" in tree
-    let mut handler = File::open("tests/test.jpeg").expect("test.jpeg is stolen");
-    let mut test_file_content = vec![];
-
-    handler
-        .read_to_end(&mut test_file_content)
-        .expect("Read components/net/tests/test.jpeg error");
-
-    let origin = ServoUrl::parse("http://test.com").unwrap().origin();
-
-    {
-        // Try to select a dummy file "components/net/tests/test.jpeg"
-        let (result_sender, result_receiver) = crossbeam_channel::unbounded();
-        let callback = profile_traits::generic_callback::GenericCallback::new(move |msg| {
-            result_sender.send(msg.unwrap()).unwrap();
-        })
-        .unwrap();
-        let control_id = EmbedderControlId {
-            webview_id: TEST_WEBVIEW_ID,
-            pipeline_id: TEST_PIPELINE_ID,
-            index: Epoch(0),
-        };
-        let file_picker_request = FilePickerRequest {
-            origin: origin.clone(),
-            current_paths: vec!["tests/test.jpeg".into()],
-            filter_patterns: vec![FilterPattern(".txt".to_string())],
-            allow_select_multiple: false,
-            accept_current_paths_for_testing: true,
-            select_directory: false,
-        };
-        filemanager.handle(FileManagerThreadMsg::SelectFiles(
-            control_id,
-            file_picker_request,
-            callback,
-        ));
-
-        loop {
-            let message = embedder_receiver
-                .recv()
-                .expect("Should always read message properly");
-            match message {
-                NetToEmbedderMsg::SelectFiles(_, file_picker_request, response_sender) => {
-                    let _ = response_sender.send(Some(file_picker_request.current_paths));
-                    break;
-                },
-                _ => {},
-            }
-        }
-
-        let selected_files = match result_receiver.recv().expect("Broken channel") {
-            EmbedderControlResponse::FilePicker(selected_files) => selected_files,
-            _ => unreachable!("Received unexpected EmbedderControlResponse"),
-        }
-        .expect("Expected to get a list of files from embedder.");
-
-        let selected = selected_files
-            .first()
-            .expect("Should receive at least one file");
-
-        // Expecting attributes conforming the spec
-        assert_eq!(selected.filename, PathBuf::from("test.jpeg"));
-        assert_eq!(selected.type_string, "image/jpeg".to_string());
-
-        // Test by reading, expecting same content
-        {
-            let (tx2, rx2) =
-                GenericCallback::new_blocking(profile_traits::time::ProfilerChan(None)).unwrap();
-            filemanager.handle(FileManagerThreadMsg::ReadFile(
-                tx2,
-                selected.id.clone(),
-                origin.clone(),
-            ));
-
-            let msg = rx2.recv().expect("Broken channel");
-
-            if let ReadFileProgress::Meta(blob_buf) =
-                msg.expect("File manager reading failure is unexpected")
-            {
-                let mut bytes = blob_buf.bytes;
-
-                loop {
-                    match rx2
-                        .recv()
-                        .expect("Broken channel")
-                        .expect("File manager reading failure is unexpected")
-                    {
-                        ReadFileProgress::Meta(_) => {
-                            panic!("Invalid FileManager reply");
-                        },
-                        ReadFileProgress::Partial(mut bytes_in) => {
-                            bytes.append(&mut bytes_in);
-                        },
-                        ReadFileProgress::EOF => {
-                            break;
-                        },
-                    }
-                }
-
-                assert_eq!(test_file_content, bytes, "Read content differs");
-            } else {
-                panic!("Invalid FileManager reply");
-            }
-        }
-
-        // Delete the id
-        {
-            let (tx2, rx2) = generic_channel::channel().unwrap();
-            filemanager.handle(FileManagerThreadMsg::DecRef(
-                selected.id.clone(),
-                origin.clone(),
-                tx2,
-            ));
-
-            assert!(rx2.recv().is_ok(), "DecRef is not okay");
-        }
-
-        // Test by reading again, expecting read error because we invalidated the id
-        {
-            let (tx2, rx2) =
-                GenericCallback::new_blocking(profile_traits::time::ProfilerChan(None)).unwrap();
-            filemanager.handle(FileManagerThreadMsg::ReadFile(
-                tx2,
-                selected.id.clone(),
-                origin.clone(),
-            ));
-
-            let msg = rx2.recv().expect("Broken channel");
-
-            match msg {
-                Err(FileManagerThreadError::BlobURLStoreError(
-                    BlobURLStoreError::InvalidFileID,
-                )) => {},
-                other => {
-                    assert!(
-                        false,
-                        "Get unexpected response after deleting the id: {:?}",
-                        other
-                    );
-                },
-            }
-        }
-    }
+    let origin = ServoUrl::parse("http://localhost").unwrap().origin();
+    let (result_sender, result_receiver) = crossbeam_channel::unbounded();
+    let callback = profile_traits::generic_callback::GenericCallback::new(move |msg| {
+        result_sender.send(msg.unwrap()).unwrap();
+    }).unwrap();
+    let control_id = EmbedderControlId {
+        webview_id: TEST_WEBVIEW_ID,
+        pipeline_id: TEST_PIPELINE_ID,
+        index: Epoch(0),
+    };
+    let existing = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/test.jpeg").canonicalize().unwrap();
+    let file_picker_request = FilePickerRequest {
+        origin,
+        current_paths: vec![existing],
+        filter_patterns: vec![FilterPattern(".jpeg".to_string())],
+        allow_select_multiple: false,
+        accept_current_paths_for_testing: true,
+        select_directory: false,
+    };
+    filemanager.handle(FileManagerThreadMsg::SelectFiles(
+        control_id,
+        file_picker_request,
+        callback,
+    ));
+    assert!(matches!(
+        result_receiver.recv_timeout(Duration::from_secs(5)).unwrap(),
+        EmbedderControlResponse::FilePicker(None)
+    ));
+    assert!(embedder_receiver.try_recv().is_err(), "must not invoke the picker");
 }

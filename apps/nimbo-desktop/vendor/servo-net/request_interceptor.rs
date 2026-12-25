@@ -4,13 +4,16 @@
 
 use content_security_policy::Destination;
 use embedder_traits::{GenericEmbedderProxy, WebResourceRequest, WebResourceResponseMsg};
-use log::error;
 use net_traits::http_status::HttpStatus;
 use net_traits::request::Request;
 use net_traits::response::{Response, ResponseBody};
 use net_traits::{NetworkError, ResourceFetchTimingContainer};
 
 use crate::embedder::NetToEmbedderMsg;
+
+#[path = "nimbo_interception.rs"]
+mod decisions;
+use decisions::{Interception, Outcome, Reply};
 
 #[derive(Clone)]
 pub struct RequestInterceptor {
@@ -49,11 +52,47 @@ impl RequestInterceptor {
                 sender,
             ));
 
-        // TODO: use done_chan and run in CoreResourceThreadPool.
+        // No reply is not permission. A disconnected/stalled embedder, or
+        // incomplete synthetic response, must not fall through to a socket.
+        let mut decision = Interception::default();
         let mut accumulated_body = Vec::new();
-        while let Some(message) = receiver.recv().await {
+        loop {
+            let message = tokio::time::timeout(
+                std::time::Duration::from_secs(30),
+                receiver.recv(),
+            )
+            .await
+            .ok()
+            .flatten();
+
+            let reply = match &message {
+                Some(WebResourceResponseMsg::Start(_)) => Reply::Start,
+                Some(WebResourceResponseMsg::SendBodyData(_)) => Reply::Body,
+                Some(WebResourceResponseMsg::FinishLoad) => Reply::Finish,
+                Some(WebResourceResponseMsg::CancelLoad) => Reply::Cancel,
+                Some(WebResourceResponseMsg::DoNotIntercept) => Reply::Allow,
+                None => Reply::Closed,
+            };
+            match decision.consume(reply) {
+                Outcome::Allow => return,
+                Outcome::Reject => {
+                    *response = Some(Response::network_error(NetworkError::LoadCancelled));
+                    return;
+                },
+                Outcome::Override => {
+                    if let Some(response) = response.as_mut() {
+                        *response.body.lock() =
+                            ResponseBody::Done(accumulated_body.into_iter().flatten().collect());
+                    } else {
+                        *response = Some(Response::network_error(NetworkError::LoadCancelled));
+                    }
+                    return;
+                },
+                Outcome::Continue => {},
+            }
+
             match message {
-                WebResourceResponseMsg::Start(webresource_response) => {
+                Some(WebResourceResponseMsg::Start(webresource_response)) => {
                     let timing = timing_info.inner().clone();
                     let mut response_override =
                         Response::new(webresource_response.url.into(), timing);
@@ -64,26 +103,10 @@ impl RequestInterceptor {
                     );
                     *response = Some(response_override);
                 },
-                WebResourceResponseMsg::SendBodyData(data) => {
+                Some(WebResourceResponseMsg::SendBodyData(data)) => {
                     accumulated_body.push(data);
                 },
-                WebResourceResponseMsg::FinishLoad => {
-                    if accumulated_body.is_empty() {
-                        break;
-                    }
-                    let Some(response) = response.as_mut() else {
-                        error!("Received unexpected FinishLoad message");
-                        break;
-                    };
-                    *response.body.lock() =
-                        ResponseBody::Done(accumulated_body.into_iter().flatten().collect());
-                    break;
-                },
-                WebResourceResponseMsg::CancelLoad => {
-                    *response = Some(Response::network_error(NetworkError::LoadCancelled));
-                    break;
-                },
-                WebResourceResponseMsg::DoNotIntercept => break,
+                _ => unreachable!("only Start and Body continue interception"),
             }
         }
     }

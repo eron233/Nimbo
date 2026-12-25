@@ -2,7 +2,6 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-use std::fs;
 use std::iter::FromIterator;
 use std::path::Path;
 use std::str::FromStr;
@@ -236,13 +235,12 @@ fn test_fetch_blob() {
 }
 
 #[test]
-fn test_file() {
-    let path = Path::new("../../components/net/tests/test.css")
-        .canonicalize()
-        .unwrap();
-    let url = ServoUrl::from_file_path(path.clone()).unwrap();
-
-    let request = RequestBuilder::new(
+fn test_file_protocol_denies_even_without_embedder_interception() {
+    // Use an existing synthetic fixture, not a missing/invalid path.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/test.css").canonicalize().unwrap();
+    let url = ServoUrl::from_file_path(path).unwrap();
+    let mut request = RequestBuilder::new(
         Some(TEST_WEBVIEW_ID),
         UrlWithBlobClaim::new(url.clone(), None),
         Referrer::NoReferrer,
@@ -251,46 +249,37 @@ fn test_file() {
     .policy_container(Default::default())
     .build();
 
-    let mut context = new_fetch_context(None, None);
-    let fetch_response = fetch_with_context(request, &mut context);
+    let context = new_fetch_context(None, None);
+    let mut done_channel = None;
+    // Exercise the actual handler directly, bypassing the navigation gate and
+    // request interceptor. A denied response must not start a file-body stream.
+    let response = spawn_blocking_task(
+        context.protocols.get("file").unwrap()
+            .load(&mut request, &mut done_channel, &context)
+    );
+    assert!(response.is_network_error());
+    assert!(done_channel.is_none());
+}
 
-    // We should see an opaque-filtered response.
-    assert_eq!(fetch_response.response_type, ResponseType::Opaque);
-
-    assert!(!fetch_response.is_network_error());
-    assert_eq!(fetch_response.headers.len(), 0);
-    let resp_body = fetch_response.body.lock();
-    assert_eq!(*resp_body, ResponseBody::Empty);
-
-    // The underlying response behind the filter should
-    // have the file's MIME type and contents.
-    let actual_response = fetch_response.actual_response();
-    assert!(!actual_response.is_network_error());
-    assert_eq!(actual_response.headers.len(), 2);
-    let content_type: Mime = actual_response
-        .headers
-        .typed_get::<ContentType>()
-        .unwrap()
-        .into();
-    assert_eq!(content_type, mime::TEXT_CSS);
-
-    let file = fs::read(path).unwrap();
-
-    let content_size: u64 = actual_response
-        .headers
-        .typed_get::<ContentLength>()
-        .unwrap()
-        .0;
-    assert_eq!(content_size, file.len() as u64);
-
-    let resp_body = actual_response.body.lock();
-
-    match *resp_body {
-        ResponseBody::Done(ref val) => {
-            assert_eq!(val, &file);
-        },
-        _ => panic!(),
-    }
+#[test]
+fn test_disconnected_interceptor_does_not_contact_loopback() {
+    let contacted = Arc::new(AtomicUsize::new(0));
+    let count = contacted.clone();
+    let (server, url) = make_server(move |_, response| {
+        count.fetch_add(1, Ordering::Relaxed);
+        *response.body_mut() = make_body(b"synthetic network response".to_vec());
+    });
+    let (proxy, receiver) = create_generic_embedder_proxy_and_receiver();
+    drop(receiver);
+    let request = RequestBuilder::new(Some(TEST_WEBVIEW_ID), url.clone(), Referrer::NoReferrer)
+        .origin(url.origin())
+        .policy_container(Default::default())
+        .build();
+    let mut context = new_fetch_context(None, Some(proxy));
+    let response = fetch_with_context(request, &mut context);
+    assert!(response.is_network_error());
+    assert_eq!(contacted.load(Ordering::Relaxed), 0);
+    server.close();
 }
 
 #[test]

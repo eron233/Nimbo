@@ -13,18 +13,18 @@ pub enum FileChoice {
 
 #[cfg(windows)]
 #[derive(Clone, Copy)]
-struct Spec {
-    title: &'static str,
-    label: &'static str,
-    pattern: &'static str,
-    extension: &'static str,
-    suggested: &'static str,
+struct Spec<'a> {
+    title: &'a str,
+    label: &'a str,
+    pattern: &'a str,
+    extension: &'a str,
+    suggested: &'a str,
     save: bool,
 }
 
 #[cfg(windows)]
 impl FileChoice {
-    fn spec(self) -> Spec {
+    fn spec(self) -> Spec<'static> {
         match self {
             Self::ImportHistory => Spec {
                 title: "Importar histórico do Chrome",
@@ -63,7 +63,7 @@ impl FileChoice {
 }
 
 #[cfg(windows)]
-fn filter_utf16(spec: Spec) -> Vec<u16> {
+fn filter_utf16(spec: Spec<'_>) -> Vec<u16> {
     spec.label.encode_utf16().chain([0]).chain(spec.pattern.encode_utf16()).chain([0, 0]).collect()
 }
 
@@ -96,6 +96,22 @@ fn decode_selection(buffer: &[u16]) -> io::Result<PathBuf> {
     }
     if !file { return Err(invalid()); }
     Ok(path)
+}
+
+#[cfg(windows)]
+fn safe_suggestion(value: &str) -> &str {
+    let stem = value.split('.').next().unwrap_or("").trim().to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ["COM", "LPT"].iter().any(|prefix| stem.strip_prefix(prefix)
+            .is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")));
+    if value.is_empty() || value.encode_utf16().count() > 255 || reserved
+        || value.starts_with(' ') || value.ends_with([' ', '.'])
+        || value.chars().any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
+    {
+        "download"
+    } else {
+        value
+    }
 }
 
 #[cfg(windows)]
@@ -141,7 +157,21 @@ mod imp {
     }
 
     pub fn choose(owner: isize, choice: FileChoice) -> io::Result<Option<PathBuf>> {
-        let spec = choice.spec();
+        choose_spec(owner, choice.spec())
+    }
+
+    pub fn choose_download(owner: isize, suggestion: &str) -> io::Result<Option<PathBuf>> {
+        choose_spec(owner, Spec {
+            title: "Salvar download",
+            label: "Todos os arquivos (*.*)",
+            pattern: "*.*",
+            extension: "",
+            suggested: safe_suggestion(suggestion),
+            save: true,
+        })
+    }
+
+    fn choose_spec(owner: isize, spec: Spec<'_>) -> io::Result<Option<PathBuf>> {
         // SAFETY: main browser thread only. COM interfaces remain in this
         // apartment; owned UTF-16 strings live through each synchronous call.
         unsafe {
@@ -166,7 +196,9 @@ mod imp {
             if spec.save {
                 let extension = wide(spec.extension);
                 let suggested = wide(spec.suggested);
-                dialog.SetDefaultExtension(PCWSTR(extension.as_ptr())).map_err(convert)?;
+                if !spec.extension.is_empty() {
+                    dialog.SetDefaultExtension(PCWSTR(extension.as_ptr())).map_err(convert)?;
+                }
                 dialog.SetFileName(PCWSTR(suggested.as_ptr())).map_err(convert)?;
             }
             match dialog.Show(Some(HWND(owner as *mut _))) {
@@ -192,10 +224,15 @@ mod imp {
 }
 
 #[cfg(windows)]
-pub use imp::choose;
+pub use imp::{choose, choose_download};
 
 #[cfg(not(windows))]
 pub fn choose(_: isize, _: FileChoice) -> io::Result<Option<PathBuf>> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "O seletor nativo está disponível apenas no Windows."))
+}
+
+#[cfg(not(windows))]
+pub fn choose_download(_: isize, _: &str) -> io::Result<Option<PathBuf>> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "O seletor nativo está disponível apenas no Windows."))
 }
 
@@ -223,6 +260,14 @@ mod tests {
         }
         assert!(decode_selection(&[b'C' as u16, b':' as u16]).is_err());
         assert!(decode_selection(&"C:\\data\0first.json\0".encode_utf16().collect::<Vec<_>>()).is_err());
+    }
+
+    #[test]
+    fn download_suggestion_is_only_a_safe_basename() {
+        for value in ["", "..", "CON.txt", "LPT1.txt", "bad/name", "bad\\name", "bad:name", "bad.", " bad"] {
+            assert_eq!(safe_suggestion(value), "download");
+        }
+        assert_eq!(safe_suggestion("relatório.pdf"), "relatório.pdf");
     }
 
     #[test]

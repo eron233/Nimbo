@@ -17,6 +17,7 @@ use url::Url;
 use winit::dpi::PhysicalSize;
 
 mod servo_contracts;
+mod download_contract;
 
 const LIMIT: Duration = Duration::from_secs(30);
 
@@ -238,6 +239,7 @@ fn main() {
     println!("ok: search in page finds, counts and scrolls to text");
 
     servo_contracts::exercise(&bench, &base);
+    download_contract::exercise(&bench);
 
     let direct = format!("{outside}/direct");
     bench.complete.set(false);
@@ -280,6 +282,35 @@ fn main() {
     }
     assert_eq!(view.page_title().as_deref(), Some("redirect destination"));
     println!("ok: loopback redirect reaches its verified target");
+
+    // Existing local file fixture must be unavailable to the page while the
+    // in-memory Blob APIs (no OS paths) continue to work.
+    let known_file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("vendor/servo-net/tests/test.css")
+        .canonicalize().unwrap();
+    let known_file = Url::from_file_path(known_file).unwrap();
+    assert_eq!(bench.host.verdict(&known_file), nimbo::gate::Verdict::Forbidden);
+    let known_file_js = serde_json::to_string(known_file.as_str()).unwrap();
+    let file_attempt = format!(
+        "window.fileResult = null; fetch({known_file_js}, {{mode:'no-cors'}}).then(() => window.fileResult = 'allowed', () => window.fileResult = 'denied'); 0"
+    );
+    bench.script(&view, &file_attempt);
+    let start = Instant::now();
+    loop {
+        let result = bench.script(&view, "window.fileResult");
+        if result == JSValue::String("denied".into()) { break; }
+        assert_ne!(result, JSValue::String("allowed".into()), "renderer file fetch was permitted");
+        assert!(start.elapsed() < LIMIT, "file fetch did not resolve");
+    }
+    bench.script(&view, "window.blobResult = null; const object = URL.createObjectURL(new Blob(['synthetic memory blob'])); fetch(object).then(r => r.text()).then(text => { window.blobResult = text; URL.revokeObjectURL(object); }, () => window.blobResult = 'error'); 0");
+    let start = Instant::now();
+    loop {
+        let result = bench.script(&view, "window.blobResult");
+        if result == JSValue::String("synthetic memory blob".into()) { break; }
+        assert_ne!(result, JSValue::String("error".into()), "memory Blob regression");
+        assert!(start.elapsed() < LIMIT, "memory Blob fetch did not resolve");
+    }
+    println!("ok: local file URLs are denied; in-memory Blob still works");
 
     // Localhost aliases must work without reliance on system DNS/hosts files.
     // Both HTTP and WebSocket use the same numeric loopback transport guard.

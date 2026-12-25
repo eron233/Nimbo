@@ -3,6 +3,7 @@
 
 pub mod address;
 pub mod downloads;
+pub mod download_response;
 pub mod engine;
 pub mod gate;
 pub mod profile;

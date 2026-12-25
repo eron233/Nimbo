@@ -1704,6 +1704,17 @@ async fn http_network_or_cache_fetch(
         }
     }; // Exit Critical Section on cache entry
 
+    // Cached attachment responses cannot obtain the original live stream in
+    // this slice. Refuse them rather than render them or perform a second GET.
+    if response.as_ref().is_some_and(|response| {
+        crate::nimbo_download_response::is_download_navigation(
+            &http_fetch_params.request, &response.headers
+        )
+    }) {
+        *done_chan = None;
+        return Response::network_error(NetworkError::LoadCancelled);
+    }
+
     if should_wait {
         // If the cache constructed a response, and that is still receiving from the network,
         // we must wait for it to finish in case it is still receiving from the network.
@@ -2357,6 +2368,28 @@ async fn http_network_fetch(
     response.headers = response_stream.headers().clone();
     response.referrer = request.referrer.to_url().cloned();
     response.referrer_policy = request.referrer_policy;
+
+    // Nimbo: a navigation attachment is not an HTML document. Hand the
+    // original body to the trusted consent broker before Servo's normal
+    // accumulator; never replay a request or send attachment bytes to content.
+    if crate::nimbo_download_response::is_download_navigation(request, &response.headers) {
+        if credentials_flag {
+            set_cookies_from_headers(&url, &response.headers, &context.state.cookie_jar);
+        }
+        context
+            .state
+            .hsts_list
+            .write()
+            .update_hsts_list_from_response(&url, &response.headers);
+        crate::nimbo_download_response::receive(
+            request,
+            response_stream.status(),
+            &response.headers,
+            response_stream.into_body(),
+            &context.cancellation_listener,
+        ).await;
+        return Response::network_error(NetworkError::LoadCancelled);
+    }
 
     let response_body = response.body.clone();
 

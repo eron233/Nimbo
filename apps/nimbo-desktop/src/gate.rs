@@ -19,7 +19,9 @@ pub fn check(url: &Url, public_web: bool) -> Verdict {
     match url.scheme() {
         "http" | "https" | "ws" | "wss" if public_web || is_loopback(url) => Verdict::Allow,
         "http" | "https" | "ws" | "wss" => Verdict::Locked,
-        "file" if is_local_file(url) => Verdict::Allow,
+        // No renderer-mediated local file access until a trusted, handle-based
+        // file broker is implemented. This includes drive paths and UNC paths.
+        "file" => Verdict::Forbidden,
         "about" | "data" | "blob" => Verdict::Allow,
         _ => Verdict::Forbidden,
     }
@@ -30,41 +32,6 @@ pub fn check(url: &Url, public_web: bool) -> Verdict {
 /// independently to each target before it is contacted.
 pub fn check_request(current_url: &Url, public_web: bool, _is_redirect: bool) -> Verdict {
     check(current_url, public_web)
-}
-
-/// Do not turn a web address into a network file share or another ambiguous
-/// Windows path. Servo's file loader calls to_file_path()/File::open directly,
-/// outside the HTTP proxy used by the isolation gate. This is only a lexical
-/// guard; an apparently local drive, junction or reparse point can still refer
-/// elsewhere. File access requires a broker before public-web is supportable.
-fn is_local_file(url: &Url) -> bool {
-    if !matches!(url.host(), None | Some(Host::Domain("localhost"))) {
-        return false;
-    }
-    let path = url.path();
-    if !path.starts_with('/') || path.starts_with("//") || path.contains('\\') {
-        return false;
-    }
-    // The URL crate decodes segments when converting to a Windows path.
-    // Encoded separators or NUL must not acquire a different meaning there.
-    if path.as_bytes().windows(3).any(|w| {
-        w.eq_ignore_ascii_case(b"%2f")
-            || w.eq_ignore_ascii_case(b"%5c")
-            || w == b"%00"
-    }) {
-        return false;
-    }
-    !cfg!(windows) || windows_drive_rooted(path)
-}
-
-fn windows_drive_rooted(path: &str) -> bool {
-    let Some((drive, _)) = path.strip_prefix('/').and_then(|p| p.split_once('/')) else {
-        return false;
-    };
-    match drive.as_bytes() {
-        [letter, b':'] | [letter, b'%', b'3', b'a' | b'A'] => letter.is_ascii_alphabetic(),
-        _ => false,
-    }
 }
 
 fn is_loopback(url: &Url) -> bool {
@@ -82,6 +49,14 @@ fn is_loopback(url: &Url) -> bool {
 #[cfg(test)]
 #[path = "../vendor/servo-net/nimbo_loopback.rs"]
 mod laboratory_transport_tests;
+
+#[cfg(test)]
+#[path = "../vendor/servo-net/nimbo_interception.rs"]
+mod interception_tests;
+
+#[cfg(test)]
+#[path = "../vendor/servo-net/nimbo_handle_proof.rs"]
+mod handle_proof;
 
 #[cfg(test)]
 mod tests {
@@ -125,33 +100,21 @@ mod tests {
     }
 
     #[test]
-    fn windows_file_path_requires_a_drive_root_not_a_bare_drive_or_share() {
+    fn all_local_file_urls_require_a_broker_and_are_forbidden_in_the_lab() {
         for url in [
-            "file:////server.invalid/share/document.html",
-            "file://///server.invalid/share/document.html",
-            "file:///C:",
-            "file:///C%3A",
-            "file:///documents/index.html",
-        ] {
-            let url = Url::parse(url).unwrap();
-            assert!(!windows_drive_rooted(url.path()), "{url}");
-            #[cfg(windows)]
-            assert_eq!(check(&url, false), Verdict::Forbidden, "{url}");
-        }
-        for url in ["file:///C:/", "file:///C:/documents/index.html", "file:///C%3A/document.html"] {
-            let url = Url::parse(url).unwrap();
-            assert!(windows_drive_rooted(url.path()), "{url}");
-        }
-    }
-
-    #[test]
-    fn ordinary_local_file_urls_remain_available() {
-        for url in [
+            "file:///C:/",
             "file:///C:/documents/report%20one.html",
             "file:///C:/documents/%E2%98%83.txt",
             "file://localhost/C:/documents/index.html",
+            "file:///C:/folder/CON",
+            "file:///C:/folder/data.txt:stream",
+            "file:///C%3A/document.html",
+            "file:///documents/index.html",
         ] {
-            assert_eq!(verdict(url, false), Verdict::Allow, "{url}");
+            assert_eq!(verdict(url, false), Verdict::Forbidden, "{url}");
+            assert_eq!(verdict(url, true), Verdict::Forbidden, "{url}");
+            let url = Url::parse(url).unwrap();
+            assert_eq!(check_request(&url, false, true), Verdict::Forbidden);
         }
     }
 

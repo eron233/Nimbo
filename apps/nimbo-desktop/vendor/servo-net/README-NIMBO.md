@@ -22,6 +22,28 @@ Local changes to published code:
   public-web build, pending a reviewed network broker. Requests are still
   validated at the embedder gate.
 
+- `protocols/file.rs` and `filemanager_thread.rs`: deny renderer-driven
+  local paths in the laboratory, including file selection/upload. Removed
+  the path-backed file store/open routines; in-memory Blobs and slices stay
+  supported. Opening file URLs or form uploads will require a trusted broker
+  that retains a user-selected read handle, binds grants to an authenticated
+  channel, and supports revocation. Nimbo's own trusted import dialogs are
+  unaffected. `nimbo_handle_proof.rs` is a test-only demonstration of
+  handle identity under rename/replacement and channel-scoped revocation,
+  not an implemented file broker.
+- `request_interceptor.rs` and `nimbo_interception.rs`: closed or stalled
+  reply channels and invalid response sequences now fail closed. Only the
+  embedder's explicit `DoNotIntercept` before a synthetic response can
+  authorize the request to continue; completed synthetic responses do not.
+  This does not authenticate a renderer's claimed origin or pipeline ID.
+
+- `nimbo_download_response.rs` and `http_loader.rs`: experimental trusted
+  single-offer broker for loopback HTTP 200 top-level GET attachments.
+  Browser consent precedes streaming the original body into the trusted
+  sink; no repeated GET or renderer bytes. Declined, unsupported and cached
+  attachments are cancelled. Scope is explicit-length or chunked identity
+  responses; not a general-purpose download manager or sandbox.
+
 The published dependency manifest, test fixtures, and lockfile are retained;
 the original self-signed certificate/key are upstream synthetic test-only
 fixtures and must never be used for real TLS. LICENSE-MPL is included locally.
