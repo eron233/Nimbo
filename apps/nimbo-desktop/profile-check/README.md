@@ -90,3 +90,18 @@ rede mapeadas antes de percorrer os ancestrais do caminho, além das recusas
 de UNC, namespace de dispositivo, fluxos alternativos e pontos de reanálise.
 Os testes de política de unidade usam valores sintéticos, sem consultar uma
 unidade remota real.
+
+### Lease exclusivo do perfil persistente (Windows)
+
+Antes de `Profile::open`, o executável adquire um handle exclusivo para
+`nimbo-profile.lock` na raiz do perfil e mantém o handle até a destruição
+do App/Browser/Servo. Não trunca nem remove o arquivo: o nome persistente não
+representa posse, e o sistema operacional libera o handle ao sair ou falhar.
+Janela privada e processo filho de conteúdo não adquirem esse lock. O teste
+real de compartilhamento do Windows cobre segunda aquisição bloqueada, outro
+perfil permitido e reabertura após drop. Há também verificação de diretório
+indevido e de symlink quando a permissão do executor permite criá-lo.
+
+O lock evita escritores simultâneos acidentais desse mesmo perfil. Não é
+sandbox, não resolve todas as raízes sobrepostas entre perfis arbitrários e
+não substitui a homologação prática de cookies/storage entre processos.

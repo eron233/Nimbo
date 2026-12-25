@@ -110,12 +110,13 @@ try {
     [ordered]@{url=$url; requests=$fixture.Count($route); sha256=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.UTF8Encoding]::new($false).GetBytes($html)))} |
         ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Evidence 'smoke-fixture.json') -Encoding utf8
 } finally {
-    if (Test-Path $errors) { Get-Content $errors -Tail 40 }
     try {
+        if (Test-Path $errors) { Get-Content $errors -Tail 40 }
+    } finally { try {
         if ($nimbo -and -not $nimbo.HasExited) { $nimbo.Kill($true) }
     } finally { try {
         if ($fixture) { $fixture.Dispose() }
     } finally {
         Remove-Item -Recurse -Force $scratch -ErrorAction SilentlyContinue
-    } }
+    } } }
 }

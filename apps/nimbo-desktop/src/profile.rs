@@ -159,6 +159,85 @@ pub struct SavedSession {
     pub active: usize,
 }
 
+/// Exclusive Windows lease for a running persistent browser profile. Hold
+/// this across Profile::open, all profile writes and the engine's shutdown.
+/// The file is never truncated, replaced or removed: Windows releases the
+/// exclusive handle automatically when the owning process exits or crashes.
+#[cfg(windows)]
+#[derive(Debug)]
+pub struct ProfileLease {
+    _file: File,
+}
+
+#[cfg(windows)]
+impl ProfileLease {
+    pub fn for_profile(dir: Option<&Path>) -> io::Result<Option<Self>> {
+        dir.map(Self::acquire).transpose()
+    }
+
+    pub fn acquire(dir: &Path) -> io::Result<Self> {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+        let lock_error = || io::Error::new(io::ErrorKind::InvalidInput, "O arquivo de bloqueio do perfil não é um arquivo local comum.");
+        let lock_name = "nimbo-profile.lock";
+        // Create a fresh folder one component at a time. Do not implicitly
+        // descend a network drive or reparse point while creating the root.
+        if dir.as_os_str().is_empty() || dir.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+            return Err(lock_error());
+        }
+        if let Some(std::path::Component::Prefix(prefix)) = dir.components().next()
+            && (!matches!(prefix.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)) || !dir.is_absolute())
+        {
+            return Err(lock_error());
+        }
+        let absolute = std::path::absolute(dir)?;
+        let lock_path = absolute.join(lock_name);
+        let drive = exchange_local_drive(&lock_path)?;
+        if !windows_local_drive(drive, false) {
+            return Err(exchange_path_error());
+        }
+        let ancestors: Vec<_> = absolute.ancestors().collect();
+        for ancestor in ancestors.into_iter().rev() {
+            if ancestor.parent().is_none() { continue; }
+            match fs::symlink_metadata(ancestor) {
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    match fs::create_dir(ancestor) {
+                        Ok(()) => {}
+                        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+            if !ordinary_metadata(ancestor).is_some_and(|m| m.is_dir()) {
+                return Err(lock_error());
+            }
+        }
+        // OPEN_REPARSE_POINT means that even if a final-component link is
+        // substituted, the handle is to the link itself, not its target.
+        // A noninheritable File handle with no sharing is the actual lease;
+        // the persistent filename itself is not an ownership indicator.
+        let file = OpenOptions::new().read(true).write(true).create(true)
+            .share_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&lock_path)
+            .map_err(|error| {
+                // ERROR_SHARING_VIOLATION=32, ERROR_LOCK_VIOLATION=33.
+                if matches!(error.raw_os_error(), Some(32 | 33)) {
+                    io::Error::new(io::ErrorKind::WouldBlock, "Este perfil do Nimbo já está em uso; feche a outra janela para continuar.")
+                } else {
+                    error
+                }
+            })?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(lock_error());
+        }
+        Ok(Self { _file: file })
+    }
+}
+
 pub struct Profile {
     /// `None` in private mode: nothing is read from or written to disk.
     dir: Option<PathBuf>,
@@ -1534,6 +1613,73 @@ mod tests {
         }
         assert!(local_drive_kind(5, true));
         assert!(!local_drive_kind(5, false));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn profile_lease_blocks_second_writer_and_allows_independent_profile() {
+        let dir = Temp::new("profile-lease");
+        let a = dir.0.join("profile-a");
+        let b = dir.0.join("profile-b");
+        let first = ProfileLease::acquire(&a).unwrap();
+        assert_eq!(ProfileLease::acquire(&a).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        let other = ProfileLease::acquire(&b).unwrap();
+        assert!(ProfileLease::acquire(&a).is_err());
+        // The persistent lock filename does not itself block reopening.
+        drop(first);
+        let again = ProfileLease::acquire(&a).unwrap();
+        assert_eq!(ProfileLease::acquire(&a).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        drop(again);
+        drop(other);
+        assert!(a.join("nimbo-profile.lock").is_file());
+        assert!(ProfileLease::acquire(&a).is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn profile_lease_does_not_truncate_existing_file_or_use_directory() {
+        let dir = Temp::new("profile-lease-types");
+        fs::create_dir_all(&dir.0).unwrap();
+        let file = dir.0.join("nimbo-profile.lock");
+        fs::write(&file, b"synthetic old bytes").unwrap();
+        drop(ProfileLease::acquire(&dir.0).unwrap());
+        assert_eq!(fs::read(&file).unwrap(), b"synthetic old bytes");
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        assert!(ProfileLease::acquire(&dir.0).is_err());
+        assert!(file.is_dir());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn private_profile_requires_no_lease_or_persistent_root() {
+        let dir = Temp::new("profile-lease-private");
+        let p = Profile::private();
+        assert!(p.dir().is_none());
+        assert!(ProfileLease::for_profile(p.dir()).unwrap().is_none());
+        assert!(!dir.0.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn profile_lease_does_not_follow_lock_reparse_point_when_supported() {
+        use std::os::windows::fs::symlink_file;
+        let dir = Temp::new("profile-lease-reparse");
+        fs::create_dir_all(&dir.0).unwrap();
+        let target = dir.0.join("synthetic-target");
+        let link = dir.0.join("nimbo-profile.lock");
+        fs::write(&target, b"synthetic").unwrap();
+        match symlink_file(&target, &link) {
+            Ok(()) => {
+                assert!(ProfileLease::acquire(&dir.0).is_err());
+                assert_eq!(fs::read(&target).unwrap(), b"synthetic");
+                assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+            }
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied || error.raw_os_error() == Some(1314) => {
+                eprintln!("Fixture de symlink indisponível por privilégio do executor Windows; verificação do tipo de arquivo continua coberta.");
+            }
+            Err(error) => panic!("Falha ao criar fixture de symlink: {error}"),
+        }
     }
 
     #[test]

@@ -84,11 +84,19 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
     if !system::end_pages_with_browser() {
         eprintln!("Nimbo: as páginas podem continuar abertas se o navegador for encerrado à força");
     }
-    let mut profile = if args.private {
-        Profile::private()
+    let dir = if args.private {
+        None
     } else {
-        let dir = args.profile.or_else(profile::default_dir).ok_or("não foi possível localizar a pasta de perfil; use --profile")?;
-        Profile::open(&dir).map_err(|e| format!("não foi possível abrir o perfil em {}: {e}", dir.display()))?
+        Some(args.profile.or_else(profile::default_dir).ok_or("não foi possível localizar a pasta de perfil; use --profile")?)
+    };
+    // Acquire before Profile::open (which may repair persisted files) and
+    // drop after App/Browser/Servo. A private or content process never locks.
+    #[cfg(windows)]
+    let _lease = profile::ProfileLease::for_profile(dir.as_deref())
+        .map_err(|e| format!("não foi possível reservar o perfil: {e}"))?;
+    let mut profile = match &dir {
+        None => Profile::private(),
+        Some(dir) => Profile::open(dir).map_err(|e| format!("não foi possível abrir o perfil em {}: {e}", dir.display()))?,
     };
     if let Some(source) = &args.import_history {
         let result = profile.import_chrome_history(source)
