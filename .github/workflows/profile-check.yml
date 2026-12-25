@@ -7,6 +7,7 @@ on:
       - 'apps/nimbo-desktop/src/profile.rs'
       - 'apps/nimbo-desktop/src/downloads.rs'
       - 'apps/nimbo-desktop/profile-check/**'
+      - 'apps/nimbo-desktop/vault/**'
       - '.github/workflows/profile-check.yml'
   workflow_dispatch:
 permissions:
@@ -34,3 +35,5 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $testBinary
           exit $LASTEXITCODE
+      - name: Test Windows DPAPI vault with synthetic credentials
+        run: cargo +1.95.0 test --locked --manifest-path apps/nimbo-desktop/vault/Cargo.toml

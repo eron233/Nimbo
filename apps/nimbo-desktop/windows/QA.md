@@ -1,0 +1,93 @@
+# QA de desktop Windows x64
+
+Os testes abaixo exercitam a janela real do Nimbo com o motor Servo e conteúdo
+sintético local. Não alteram a trava de navegação pública, não acessam dados reais
+do usuário e não constituem homologação de sandbox ou compatibilidade com a web.
+
+## Prova de sessão (CI)
+
+O workflow `desktop.yml` continua executando o smoke básico e o teste
+`engine` (renderização, JS, bloqueador e gate com servidor local). Acrescenta:
+
+- `test-qa-metrics.ps1`: valores de controle para memória privada/residente,
+  normalização de CPU, reutilização de PID, amostra incompleta e mediana.
+- `session-smoke.ps1`: abre três abas locais, exige título gerado por JavaScript
+  **e** pixels de cor distinta de cada página. Fecha a terceira, verifica a
+  exclusão no arquivo de sessão, reabre pelo teclado, verifica restauração no
+  arquivo, fecha o navegador normalmente, relança sem URLs e verifica a seleção
+  e os endereços restaurados. Abre uma janela privada com um perfil descartável
+  e verifica que ela não criou esse perfil nem alterou a sessão normal.
+
+O artifact `windows-smoke` inclui `session/run-*/session-results.json` e PNGs da
+janela própria do teste; sem perfis reais nem captura do desktop inteiro para
+esses testes novos. Falha de foco, de pintura, de persistência ou de encerramento
+é falha do teste, não pode ser convertida em PASS por inferência.
+
+Execução manual **em máquina/desktop de teste exclusivo**, PowerShell 7 x64:
+
+```powershell
+cd apps/nimbo-desktop
+cargo +1.95.0 build --release --locked --all-targets --message-format=json-render-diagnostics | Tee-Object -FilePath target/nimbo-build-messages.jsonl
+./windows/package.ps1 -BuildMessages target/nimbo-build-messages.jsonl
+./windows/test-qa-metrics.ps1
+./windows/session-smoke.ps1 -ExclusiveDesktop
+```
+
+Use o binário empacotado pelo workflow quando disponível; não execute em uma
+máquina que esteja sendo usada por alguém, nem durante outro teste de GUI. O
+harness recusa instâncias Nimbo existentes, verifica a janela em primeiro plano
+antes de enviar atalhos e mantém perfis e fixtures em diretórios temporários.
+Recomenda-se escala de tela de 100% e sessão gráfica ativa. A ausência de desktop
+interativo ou falha de ativação é uma limitação de homologação.
+
+## Comparação Nimbo x Chrome no mesmo Windows
+
+`compare-chrome.ps1` não roda na CI por padrão: o hardware do runner não é a
+máquina de referência. Execute no hardware Windows que deseja medir, com
+desktop exclusivo, sem aplicações concorrentes e com ambos os navegadores
+fechados (o harness **não encerra** instâncias abertas previamente):
+
+```powershell
+./windows/compare-chrome.ps1 -ExclusiveDesktop -ChromeExe 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+```
+
+Para uma primeira checagem mais curta, use `-TabCounts 1,3 -Rounds 1 -Samples 3`.
+A configuração padrão realiza 1, 5 e 10 abas, três rodadas, ordem alternada
+Nimbo/Chrome, cinco amostras de processo por rodada. Para cada contagem os dois
+processos recebem os mesmos arquivos HTML (DOM/CSS/JS inline, hashes no JSON),
+perfis novos e a mesma dimensão de janela. Cada aba é efetivamente ativada e
+verificada pelo título após JS e cor na tela, evitando comparar dez abas
+visíveis de um navegador com dez abas apenas registradas e nunca carregadas do
+outro. Depois da visita, mede-se a política padrão de memória de cada navegador
+(abas previamente visitadas podem congelar ou ser descartadas).
+
+O resultado em `target/compare-windows/run-*/comparison.json` preserva hashes
+dos binários, versão do Chrome, dados de hardware quando disponíveis, flags,
+dimensões, tempos de visita e amostras da árvore de processos com PID, hora de
+criação, RAM e CPU. `summary.csv` agrega medianas **somente** de pares completos
+com mesma dimensão e identidades estáveis; a troca/desaparecimento de processo
+durante uma amostra invalida o par (o JSON bruto é mantido). Não se divide RAM
+por número de abas nem se compara PSS do Linux.
+
+- Private bytes: soma do comprometimento privado; não é RAM física exclusiva.
+- Working set: soma do residente, pode contar páginas compartilhadas mais de
+  uma vez.
+- CPU: delta de tempo de CPU da árvore dividido pelo intervalo real de parede e
+  quantidade de CPUs lógicas, em percentagem da capacidade lógica do host.
+  Também há CPU equivalente por núcleo.
+- Tempo para primeira pintura: inclui o comportamento de startup nativo e a
+  observação por polling. Em multiabas, pode corresponder a uma aba inicial
+  diferente; não é comparação de latência isolada de carregamento.
+- Tempo da sequência: mesmos atalhos/ordem de visita, incluindo overhead de
+  automação. Não é latência interna pura do motor.
+- Perfil de Chrome novo com flags registradas para pular a primeira execução,
+  não sincronizar e limitar rede própria em segundo plano. O cache do sistema
+  é deixado intacto, com alternância de ordem; não significa ausência total
+  de atividade externa do Chrome.
+- Sem sites reais, rede, energia, GPU/VRAM ou WPT. A carga sintética é apenas um
+  primeiro recorte comparável; não extrapolar economia de RAM/CPU para Chrome
+  de uso cotidiano nem declarar desempenho no i3-2120 sem executar ali.
+
+**Estado de evidência:** scripts elaborados e sintaxe/contabilidade verificadas
+independentemente; **não** há ainda resultado novo de execução Windows dessa
+prova de sessão ou do benchmark até a CI/rodada física emitir artifacts.

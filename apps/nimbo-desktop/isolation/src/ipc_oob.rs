@@ -76,6 +76,19 @@ impl IpcOobWire {
         })
     }
 
+    /// Validate the fixed header before an IPC stream allocates/reads the body.
+    /// The full decoder performs the remaining duplicate and exact-length checks.
+    pub(crate) fn frame_len_from_header(header: &[u8; HEADER_SIZE]) -> io::Result<usize> {
+        if header[..4] != MAGIC || header[6] > 1 || header[7] != 0 {
+            return Err(invalid("invalid OOB header"));
+        }
+        let count = usize::from(header[4]) + usize::from(header[5]) + usize::from(header[6]);
+        if count == 0 || count > IPC_OOB_MAX_RESOURCES {
+            return Err(invalid("OOB resource count"));
+        }
+        Ok(HEADER_SIZE + count * TOKEN_SIZE)
+    }
+
     /// Decode only the bounded, fixed-width capability representation. The
     /// advertised counts must exactly match the provided bytes; no permissive
     /// trailing data, fallback to legacy OOB or attacker-driven allocation.

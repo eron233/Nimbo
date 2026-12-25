@@ -29,3 +29,7 @@ windows-sys = { version = "0.61", features = [
 [[test]]
 name = "control"
 harness = false
+
+[[test]]
+name = "ipc_bridge"
+harness = false

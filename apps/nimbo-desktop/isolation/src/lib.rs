@@ -17,3 +17,8 @@ mod control_pipe;
 mod launcher;
 #[cfg(windows)]
 pub use launcher::{ControlledPage, Page, start};
+
+#[cfg(windows)]
+mod ipc_bridge;
+#[cfg(windows)]
+pub use ipc_bridge::{IpcChildClient, IpcPageBridge};
