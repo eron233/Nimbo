@@ -105,6 +105,36 @@ A referência funcional é o Chrome: barra de endereços integrada à pesquisa, 
 
 A acessibilidade inclui navegação por teclado, leitores de tela, foco visível, escala de interface, contraste, zoom e compatibilidade com métodos de entrada do sistema operacional.
 
+### Referências de outros navegadores — 25/12/2026
+
+O foco continua Windows x64, com navegação pública segura antes do refinamento visual. Aproveitar técnicas e fluxos com implementação própria em Rust, sem substituir o Servo por Chromium/Gecko, copiar identidade visual, incorporar serviços residentes desnecessários ou afirmar equivalência sem testes. Revisar licenças de dependências e código reutilizado.
+
+**Aprovado pelo mantenedor (Folio).** Projetar após o núcleo funcional, preservando a interface horizontal familiar como padrão:
+
+- Espaços de trabalho opcionais, com abas, favoritos, sessão e logins separados quando escolhida a identidade isolada. Não confundir organização visual com isolamento de cookies/armazenamento.
+- Prévia de links descartável, sob demanda, sem abrir nova aba permanente; não pré-carregar sites arbitrariamente.
+- Tela dividida de até quatro páginas, com limite adaptativo de recursos e preservação de sessão após falhas.
+- Barra lateral recolhível, abas verticais e atalhos de sites opcionais; nenhuma segunda interface obrigatória residente.
+- Tema por papel de parede, calculado localmente ao mudar a imagem; cache de paleta, sem efeitos pesados ou monitoramento contínuo.
+
+Referência: [Folio](https://github.com/folio-browser/desktop). Nenhum desses itens está sendo declarado implementado por esta decisão.
+
+**Lições complementares a avaliar, sem duplicar o roadmap existente:**
+
+| Referência | Lição aplicável ao Nimbo |
+| --- | --- |
+| [Chrome — isolamento](https://www.chromium.org/Home/chromium-security/site-isolation/) e [ciclo de vida](https://developer.chrome.com/docs/web-platform/page-lifecycle-api) | Autoridade do navegador e fronteiras por site; medir RAM/CPU por aba, congelar e descartar em etapas, preservar chamadas, áudio e dados não salvos. A arquitetura já exige esses controles: comprovar integração. |
+| [Edge — controle de recursos](https://explore.microsoft.com/en-us/edge/features/resource-controls) | Orçamento adaptativo que respeita jogos e CAD, ações graduais em abas ociosas, indicação de pressão e exceções; sem limite rígido que derrube abas. |
+| [Firefox — containers](https://support.mozilla.org/en-US/kb/how-use-firefox-containers) | Sessões independentes para múltiplas contas no mesmo site, storage isolado por contexto, site e origem; unificar com espaços do Folio, sem duplicar perfis. |
+| [Brave — adblock Rust](https://github.com/brave/adblock-rust), [otimização de memória](https://brave.com/privacy-updates/36-adblock-memory-reduction/) | O Nimbo já usa adblock 0.13.11: evoluir bloqueio nativo e medir listas compactas, compartilhamento, cache de regras, filtros cosméticos e exceções. Revisar licenças de listas/scriptlets e não extrapolar economias anunciadas pelo Brave. |
+| [Safari/WebKit — antirrastreamento](https://webkit.org/tracking-prevention/) | Particionar cookies, cache e storage de terceiros por contexto de primeiro nível; preservar login legítimo, exceções consentidas. |
+| [Vivaldi — comandos rápidos](https://help.vivaldi.com/desktop/shortcuts/quick-commands/), [carregamento de abas](https://help.vivaldi.com/desktop/tabs/tab-features/) | Busca local unificada de abas, favoritos, histórico e comandos por teclado; restaurar espaços com abas em repouso sem recarregar tudo simultaneamente. |
+| [Helium](https://helium.computer/) | Recursos opcionais sob demanda, interface sem distrações, nenhum serviço de fundo desnecessário, atualizações verificadas. |
+| [Tor Browser — fingerprinting](https://support.torproject.org/tor-browser/features/fingerprinting-protections/) | Reduzir sinais identificadores com controle de compatibilidade e modo estrito opcional; não prometer anonimato nem integrar a rede Tor por padrão. |
+| [Ladybird — motor independente](https://ladybird.org/posts/alpha/) | Conformidade Web Platform Tests e sites reais, testes WebDriver quando suportado, liberação por etapas com limitações explícitas; sem trocar Servo. |
+
+Prioridade: isolamento e compatibilidade do Servo; filtragem nativa e gestão adaptativa; importação e contas separadas; produtividade/visual depois. Na homologação Windows comparar cargas equivalentes no hardware de referência (i3-2120, 8 GB, HD 2000), mesma métrica e configuração; não usar PSS de Linux/fixtures para afirmar vantagem sobre Chrome Windows real.
+
 ## Arquitetura
 
 ```mermaid
