@@ -13,6 +13,9 @@ description = "Starts Nimbo page processes without access to the user's files, n
 name = "attacks"
 harness = false
 
+[dependencies]
+getrandom = "=0.4.4"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Security_Isolation",

@@ -1,6 +1,14 @@
 # Isolamento das páginas no Windows
 
-Estado: desenho; nada implementado. A navegação pública continua bloqueada até todas as provas abaixo passarem.
+Estado em 25/12/2026: implementação parcial; a navegação pública continua bloqueada.
+O lançador AppContainer + Job Object independente em `apps/nimbo-desktop/isolation`
+passou nos controles de processo no Windows ([CI do commit d348587](https://github.com/eron233/Nimbo/actions/runs/51032630731)).
+A tabela de permissões do broker (`src/transfer.rs`) já emite tokens aleatórios de 128 bits
+por conexão, limita a quantidade e a validade, revoga na desconexão e impede uso cruzado
+ou repetido. Cinco testes da tabela passaram no Linux com Rust 1.98.1; falta a confirmação
+Windows desta revisão. Nenhum desses resultados comprova a integração ao Servo.
+Ainda é preciso implementar o transporte/duplicação com identidade obtida do pipe,
+integrar o lançador e validar as mensagens de rede, arquivos e armazenamento.
 
 ## Problema
 
