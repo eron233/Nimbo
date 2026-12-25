@@ -7,6 +7,8 @@ mod transfer;
 pub use transfer::{ConnectionId, TransferBroker, TransferToken};
 
 #[cfg(windows)]
+mod control_pipe;
+#[cfg(windows)]
 mod launcher;
 #[cfg(windows)]
 pub use launcher::{ControlledPage, Page, start};

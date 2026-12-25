@@ -12,8 +12,9 @@ para o handle de processo retido de CreateProcessW, nunca um PID fornecido pela 
 O teste de controle tenta transferir um arquivo sintético somente leitura, rejeita
 tokens cruzados, forjados e repetidos, e verifica prazo e limite do frame. A compilação
 cruzada para Windows x64 com Rust 1.95.0 passou; a execução depende da CI Windows.
-O canal de laboratório tem escrita síncrona e não é adequado a tráfego arbitrário.
-Ainda falta adaptar o IPC real do Servo, limitar escritas e diagnósticos sob carga,
+A [execução real Windows](https://github.com/eron233/Nimbo/actions/runs/51859742832) comprovou a transferência de arquivo somente leitura e a recusa de permissões inválidas.
+O canal passa agora a usar escrita overlapped com deadline e cancelamento, conexão de instância única criada e validada pelo browser antes de herdar o lado leitor, revogação após falha/fragmento incompleto e descarte de stderr não confiável para evitar saturação. A compilação cruzada Windows x64 passou; os novos controles de saturação, fragmento incompleto e excesso de diagnóstico dependem da nova execução Windows.
+Ainda falta adaptar o IPC real do Servo, tratar fluxo concorrente e protocolo completo,
 integrar o lançador e validar mensagens de rede, arquivos e armazenamento.
 Nenhum resultado do laboratório comprova a integração ao Servo.
 

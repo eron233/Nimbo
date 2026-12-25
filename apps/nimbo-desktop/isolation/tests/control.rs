@@ -19,7 +19,7 @@ mod windows {
     use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::sync::{Arc, Mutex};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     const CONTENT: &[u8] = b"synthetic Nimbo broker fixture";
     const LIMIT: Duration = Duration::from_secs(10);
@@ -28,6 +28,26 @@ mod windows {
         let args: Vec<_> = std::env::args().skip(1).collect();
         if args.len() == 2 && args[0] == "--control-child" {
             child(Path::new(&args[1]));
+            return;
+        }
+
+        if args == ["--stall-child"] {
+            // Deliberately retain the input pipe without ever reading it.
+            std::thread::sleep(Duration::from_secs(60));
+            return;
+        }
+        if args == ["--partial-child"] {
+            std::io::stdout().write_all(&[0x42]).unwrap();
+            std::io::stdout().flush().unwrap();
+            std::thread::sleep(Duration::from_secs(60));
+            return;
+        }
+        if args == ["--noisy-child"] {
+            // A page can generate diagnostics even when the broker is idle.
+            std::io::stderr().write_all(&[b'x'; 64 * 1024]).unwrap();
+            std::io::stderr().flush().unwrap();
+            std::io::stdout().write_all(&[1]).unwrap();
+            std::io::stdout().flush().unwrap();
             return;
         }
 
@@ -64,6 +84,50 @@ mod windows {
         assert!(page.redeem(revoked).unwrap().is_none(), "disconnected page permit survived");
         drop(page);
         println!("ok: dedicated inherited pipes; read-only resource delivered; forged, cross-page and repeated permits denied");
+
+        let mut stalled = ControlledPage::start(&format!("Nimbo.Control.{}.stall", std::process::id()), &fixture.program, &["--stall-child"], broker.clone()).unwrap();
+        let pending = stalled.offer(File::open(&fixture.secret).unwrap().into()).unwrap();
+        let started = Instant::now();
+        let mut timed_out = false;
+        for _ in 0..4096 {
+            match stalled.write_control_timeout(&[0xA5; 64], Duration::from_millis(40)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+                    timed_out = true;
+                    break;
+                }
+                Err(error) => panic!("unexpected stalled writer error: {error}"),
+            }
+        }
+        assert!(timed_out, "a non-reading child never triggered the bounded write");
+        assert!(started.elapsed() < Duration::from_secs(8), "stalled child held the broker");
+        assert!(stalled.wait(5_000).unwrap().is_some(), "stalled page was not terminated");
+        assert!(stalled.redeem(pending).unwrap().is_none(), "a stalled page retained a permit");
+        assert!(stalled.offer(File::open(&fixture.secret).unwrap().into()).is_err(), "a failed page accepted a new resource");
+        drop(stalled);
+        println!("ok: full control pipe times out, cancels and revokes the page");
+
+        let mut partial = ControlledPage::start(&format!("Nimbo.Control.{}.partial", std::process::id()), &fixture.program, &["--partial-child"], broker.clone()).unwrap();
+        let mut partial_frame = [0; 2];
+        let while_started = Instant::now();
+        let error = loop {
+            assert!(while_started.elapsed() < Duration::from_secs(5), "partial child never produced its initial byte");
+            match partial.read_control(&mut partial_frame, Duration::from_millis(200)) {
+                Err(error) if partial_frame[0] == 0x42 => break error,
+                Err(error) if error.kind() == std::io::ErrorKind::TimedOut => continue,
+                other => panic!("unexpected partial frame result: {other:?}"),
+            }
+        };
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert!(partial.wait(5_000).unwrap().is_some(), "incomplete frame did not revoke the page");
+        drop(partial);
+        println!("ok: incomplete control frame revokes the desynchronized channel");
+
+        let mut noisy = ControlledPage::start(&format!("Nimbo.Control.{}.noisy", std::process::id()), &fixture.program, &["--noisy-child"], broker).unwrap();
+        noisy.read_control(&mut result, LIMIT).unwrap();
+        assert_eq!(result, [1]);
+        assert_eq!(noisy.wait(10_000).unwrap(), Some(0));
+        println!("ok: excessive page diagnostics cannot block the broker channel");
     }
 
     fn child(secret: &Path) {

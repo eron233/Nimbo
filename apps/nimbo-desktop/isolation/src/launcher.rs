@@ -8,7 +8,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::mem::{size_of, size_of_val, zeroed};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::{ConnectionId, TransferBroker, TransferToken};
+use crate::control_pipe::ControlWriter;
 
 use windows_sys::Win32::Foundation::{
     DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0,
@@ -136,14 +137,15 @@ fn start_inner(name: &str, program: &Path, arguments: &[&str], stdio: Option<[Fi
     }
 }
 
-/// An isolated child with a private inherited control channel. No globally named
-/// endpoint, page-supplied PID, or access to the browser process is required.
+/// An isolated child with a private inherited control channel. The browser
+/// connects both endpoints before launch; the child never receives an endpoint
+/// name, chooses a PID, or opens the browser process.
 /// This is a bounded laboratory transport, not yet the Servo IPC replacement.
 pub struct ControlledPage {
     page: Page,
-    input: File,
+    input: ControlWriter,
     output: File,
-    _diagnostics: File,
+    failed: bool,
     broker: Arc<Mutex<TransferBroker<OwnedHandle>>>,
     connection: ConnectionId,
 }
@@ -157,14 +159,16 @@ impl ControlledPage {
         arguments: &[&str],
         broker: Arc<Mutex<TransferBroker<OwnedHandle>>>,
     ) -> io::Result<Self> {
-        let (child_input, input) = private_pipe()?;
+        let (child_input, input) = ControlWriter::connected_pair()?;
         let (output, child_output) = private_pipe()?;
-        let (diagnostics, child_error) = private_pipe()?;
+        // An untrusted page may flood stderr. Do not leave a finite,
+        // undrained diagnostics pipe that can stall execution.
+        let child_error = File::options().write(true).open("NUL")?;
         let page = start_inner(name, program, arguments, Some([child_input, child_output, child_error]))?;
         // Bind the connection to the process and its dedicated pipes on the
         // browser side; no connection identity can be selected by the page.
         let connection = broker.lock().map_err(|_| io::Error::other("broker lock poisoned"))?.connect()?;
-        Ok(Self { page, input, output, _diagnostics: diagnostics, broker, connection })
+        Ok(Self { page, input, output, failed: false, broker, connection })
     }
 
     /// Trusted callers offer only handles whose rights and purpose were checked
@@ -192,35 +196,65 @@ impl ControlledPage {
         Ok(Some(remote as usize as u64))
     }
 
-    /// Small requests only. The laboratory caller must observe strict
-    /// request/reply sequencing. Production traffic will need asynchronous
-    /// bounded writes and explicit cancellation before integration.
+    /// Small, deadline-bound request; a partial write or timeout revokes the
+    /// page before any next message can be sent on a desynchronized channel.
     pub fn write_control(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.write_control_timeout(bytes, Duration::from_secs(2))
+    }
+
+    pub fn write_control_timeout(&mut self, bytes: &[u8], timeout: Duration) -> io::Result<()> {
         check_frame(bytes.len())?;
-        self.input.write_all(bytes)
+        if self.failed {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "control connection revoked"));
+        }
+        let result = self.input.write(bytes, timeout);
+        if result.is_err() {
+            self.revoke();
+        }
+        result
+    }
+
+    fn revoke(&mut self) {
+        self.failed = true;
+        self.broker.lock().unwrap_or_else(|poison| poison.into_inner()).disconnect(self.connection);
+        // The job belongs only to the failed page; no unrelated processes.
+        unsafe { TerminateJobObject(self.page.job.as_raw_handle(), 1); }
     }
 
     /// Read one fixed-size control message without letting an unresponsive page
     /// block the broker forever. Only the browser owns this reader.
     pub fn read_control(&mut self, bytes: &mut [u8], timeout: Duration) -> io::Result<()> {
         check_frame(bytes.len())?;
+        if self.failed {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "control connection revoked"));
+        }
         let started = Instant::now();
         let mut received = 0;
         while received < bytes.len() {
             if started.elapsed() >= timeout {
+                if received != 0 { self.revoke(); }
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "control frame timed out"));
             }
             let mut available = 0u32;
-            unsafe {
-                check(PeekNamedPipe(self.output.as_raw_handle(), null_mut(), 0, null_mut(), &mut available, null_mut()))?;
+            let status = unsafe { check(PeekNamedPipe(self.output.as_raw_handle(), null_mut(), 0, null_mut(), &mut available, null_mut())) };
+            if let Err(error) = status {
+                self.revoke();
+                return Err(error);
             }
             if available == 0 {
                 std::thread::sleep(Duration::from_millis(2));
                 continue;
             }
             let end = bytes.len().min(received + available as usize);
-            let count = self.output.read(&mut bytes[received..end])?;
+            let count = match self.output.read(&mut bytes[received..end]) {
+                Ok(count) => count,
+                Err(error) => {
+                    self.revoke();
+                    return Err(error);
+                }
+            };
             if count == 0 {
+                self.revoke();
                 return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "control pipe closed"));
             }
             received += count;
