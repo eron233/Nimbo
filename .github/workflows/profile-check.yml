@@ -1,0 +1,36 @@
+name: Nimbo profile and downloads (Windows)
+on:
+  push:
+    branches: [dev, validation, main]
+    paths:
+      - 'apps/nimbo-desktop/src/address.rs'
+      - 'apps/nimbo-desktop/src/profile.rs'
+      - 'apps/nimbo-desktop/src/downloads.rs'
+      - 'apps/nimbo-desktop/profile-check/**'
+      - '.github/workflows/profile-check.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: nimbo-profile-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.95.0 --profile minimal
+      - name: Test actual profile and address modules without Servo
+        run: cargo +1.95.0 test --locked --manifest-path apps/nimbo-desktop/profile-check/Cargo.toml --lib
+      - name: Test native download storage without Servo
+        shell: pwsh
+        run: |
+          $testBinary = Join-Path $env:RUNNER_TEMP 'nimbo-downloads-test.exe'
+          rustc +1.95.0 --edition 2024 --test apps/nimbo-desktop/src/downloads.rs -o $testBinary
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $testBinary
+          exit $LASTEXITCODE
