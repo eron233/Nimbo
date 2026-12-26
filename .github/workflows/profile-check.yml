@@ -8,7 +8,9 @@ on:
       - 'apps/nimbo-desktop/src/native_file_dialog.rs'
       - 'apps/nimbo-desktop/src/profile.rs'
       - 'apps/nimbo-desktop/src/tabs.rs'
+      - 'apps/nimbo-desktop/src/site_data.rs'
       - 'apps/nimbo-desktop/src/downloads.rs'
+      - 'apps/nimbo-desktop/vendor/servo-net/nimbo_download_filename.rs'
       - 'apps/nimbo-desktop/profile-check/**'
       - 'apps/nimbo-desktop/vault/**'
       - '.github/workflows/profile-check.yml'
@@ -35,6 +37,22 @@ jobs:
         run: |
           $testBinary = Join-Path $env:RUNNER_TEMP 'nimbo-downloads-test.exe'
           rustc +1.95.0 --edition 2024 --test apps/nimbo-desktop/src/downloads.rs -o $testBinary
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $testBinary
+          exit $LASTEXITCODE
+      - name: Test Content-Disposition filename compatibility
+        shell: pwsh
+        run: |
+          $testBinary = Join-Path $env:RUNNER_TEMP 'nimbo-download-filename-test.exe'
+          rustc +1.95.0 --edition 2024 --test apps/nimbo-desktop/vendor/servo-net/nimbo_download_filename.rs -o $testBinary
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $testBinary
+          exit $LASTEXITCODE
+      - name: Test selected site-data clearing report
+        shell: pwsh
+        run: |
+          $testBinary = Join-Path $env:RUNNER_TEMP 'nimbo-site-data-test.exe'
+          rustc +1.95.0 --edition 2024 --test apps/nimbo-desktop/src/site_data.rs -o $testBinary
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $testBinary
           exit $LASTEXITCODE

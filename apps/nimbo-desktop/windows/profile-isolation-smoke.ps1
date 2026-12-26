@@ -1,0 +1,234 @@
+#Requires -Version 7.0
+# Real packaged browser, independent persistent profiles and a private window.
+# All cookies, storage and page contents are synthetic, on one numeric loopback origin.
+param(
+    [string]$Package = "$PSScriptRoot/../target/nimbo-windows",
+    [string]$Evidence = "$PSScriptRoot/../target/smoke/profile-isolation",
+    [ValidateRange(10,180)][int]$TimeoutSeconds = 45,
+    [switch]$ExclusiveDesktop
+)
+$ErrorActionPreference='Stop'
+if (-not $ExclusiveDesktop) { throw 'Run only on an exclusive test desktop; pass -ExclusiveDesktop.' }
+. "$PSScriptRoot/qa-common.ps1"
+if (Get-Process nimbo -ErrorAction SilentlyContinue) { throw 'An existing Nimbo process is running; no QA input will be sent.' }
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
+if (-not ('NimboProfileQa.Native' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+namespace NimboProfileQa {
+    public static class Native {
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+        [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder text, int capacity);
+        [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int capacity);
+        public static uint Pid(IntPtr hwnd) { uint value; GetWindowThreadProcessId(hwnd,out value); return value; }
+        public static string ClassName(IntPtr hwnd) { var value=new StringBuilder(256); GetClassName(hwnd,value,value.Capacity); return value.ToString(); }
+        public static string Title(IntPtr hwnd) { var value=new StringBuilder(256); GetWindowText(hwnd,value,value.Capacity); return value.ToString(); }
+    }
+}
+'@
+}
+$exe=(Resolve-Path -LiteralPath (Join-Path $Package 'nimbo.exe')).Path
+$Evidence=New-QaEvidence $Evidence
+$scratch=New-QaScratch
+$profileA=Join-Path $scratch 'profile-a'
+$profileB=Join-Path $scratch 'profile-b'
+$privateProfile=Join-Path $scratch 'private-unused'
+$fixture=$null
+$runA=$null; $runB=$null; $duplicate=$null; $privateRun=$null
+$key='nimbo_qa_'+[Guid]::NewGuid().ToString('N')
+$result=[ordered]@{
+    schema=1; status='running'; platform='Windows x64'; started_utc=[DateTime]::UtcNow.ToString('o')
+    binary_sha256=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+    checks=[Collections.Generic.List[object]]::new()
+}
+
+function New-IdentityPage([string]$Name, [string]$Expect, [string]$ExpectSession, [string]$WriteValue='') {
+    # Values are fixed synthetic literals. No cookies or storage of actual sites are read.
+    $before=if ($Expect) { "'$Expect'" } else { 'null' }
+    $beforeSession=if ($ExpectSession) { "'$ExpectSession'" } else { 'null' }
+    $write=if ($WriteValue) { "'$WriteValue'" } else { 'null' }
+    $title="Nimbo-QA-Identity-$Name-$([Guid]::NewGuid().ToString('N').Substring(0,8))"
+    $route="/identity-$Name-$([Guid]::NewGuid().ToString('N')).html"
+    $html=@"
+<!doctype html><meta charset="utf-8"><title>QA identidade carregando</title>
+<style>html,body{margin:0;min-height:100%;background:#b91c1c;color:white;font:22px Arial}</style>
+<h1 id="state">Teste de identidade sintética</h1>
+<script>
+const key='$key', expected=$before, expectedSession=$beforeSession, writeValue=$write;
+function readCookie() {
+    const entry=document.cookie.split(';').map(value=>value.trim()).find(value=>value.startsWith(key+'='));
+    return entry===undefined?null:entry.slice(key.length+1);
+}
+try {
+    if (readCookie()!==expected || localStorage.getItem(key)!==expected ||
+        sessionStorage.getItem(key)!==expectedSession) throw Error('unexpected prior state');
+    if (writeValue!==null) {
+        document.cookie=key+'='+writeValue+'; Path=/; Max-Age=3600; SameSite=Lax';
+        localStorage.setItem(key,writeValue);
+        sessionStorage.setItem(key,writeValue);
+        if (readCookie()!==writeValue || localStorage.getItem(key)!==writeValue ||
+            sessionStorage.getItem(key)!==writeValue) throw Error('write not observed');
+    }
+    document.getElementById('state').textContent='Identidade sintética confirmada';
+    document.documentElement.style.background='#169b59';document.body.style.background='#169b59';
+    document.title='$title';
+} catch (_) {
+    document.title='Nimbo-QA-FALHA-identidade-$Name';
+}
+</script>
+"@
+    $bytes=[Text.UTF8Encoding]::new($false).GetBytes($html)
+    $url=$fixture.Register($route,$bytes)
+    return [pscustomobject]@{index=1; title=$title; rgb=@(22,155,89); route=$route; url=$url}
+}
+
+function Check-Identity($Run, $Page, [string]$Name) {
+    $ready=Wait-QaPage $Run @($Page) $TimeoutSeconds (Join-Path $Evidence "$Name.png")
+    if ($fixture.Count($Page.route) -lt 1) { throw "The real fixture was not requested: $Name" }
+    $result.checks.Add([pscustomobject]@{name=$Name;status='pass';colour_share=$ready.colour_share;elapsed_ms=$ready.elapsed_ms;requests=$fixture.Count($Page.route)})
+    "ok: $Name"
+}
+
+function Navigate-Identity($Run,$Page) {
+    # Reuse the real address bar in the already-owned tab. URL is exclusively
+    # the fixture's generated ASCII numeric-loopback route, never user input.
+    if ($Page.url -cnotmatch '^http://127\.0\.0\.1:[0-9]+/identity-[a-zA-Z0-9_-]+\.html$') {
+        throw 'Refusing to type any URL except the generated loopback fixture.'
+    }
+    Send-QaShortcut $Run '^l'
+    Send-QaShortcut $Run ($Page.url+'{ENTER}')
+}
+
+function Test-OwnedLeaseAlert([IntPtr]$Handle,$Run) {
+    return $Handle -ne [IntPtr]::Zero -and
+        [NimboProfileQa.Native]::Pid($Handle) -eq $Run.Root.Id -and
+        [NimboProfileQa.Native]::ClassName($Handle) -ceq '#32770' -and
+        [NimboProfileQa.Native]::Title($Handle) -ceq 'Nimbo'
+}
+
+function Verify-DuplicateRefused($Run,$Owner,[string]$BlockedRoute,[string]$HistoryPath,[string]$HistoryHash) {
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $dialog=[IntPtr]::Zero
+    do {
+        Assert-QaAlive $Owner
+        Assert-QaAlive $Run
+        if ($fixture.Count($BlockedRoute) -ne 0) { throw 'A duplicate profile process loaded a page.' }
+        $candidate=[NimboQa.Native]::GetForegroundWindow()
+        if (Test-OwnedLeaseAlert $candidate $Run) { $dialog=$candidate; break }
+        Start-Sleep -Milliseconds 150
+    } while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+    if ($dialog -eq [IntPtr]::Zero) { throw 'The duplicate-profile refusal alert did not appear.' }
+    # Identify the actual lock violation, not any startup failure.
+    $root=[Windows.Automation.AutomationElement]::FromHandle($dialog)
+    $kind=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Text)
+    $texts=$root.FindAll([Windows.Automation.TreeScope]::Descendants,$kind)
+    $matched=$false
+    foreach ($entry in $texts) {
+        if ($entry.Current.Name.Contains('Este perfil do Nimbo já está em uso',[StringComparison]::Ordinal)) { $matched=$true;break }
+    }
+    if (-not $matched) { throw 'The duplicate process displayed an unexpected error, not the profile lease refusal.' }
+    if ([NimboQa.Native]::GetForegroundWindow() -ne $dialog -or -not (Test-OwnedLeaseAlert $dialog $Run)) {
+        throw 'The exact duplicate-profile alert lost focus; refusing to send input.'
+    }
+    [Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    if (-not $Run.Root.WaitForExit(15000) -or $Run.Root.ExitCode -eq 0) {
+        throw 'The duplicate-profile process did not exit with a nonzero status.'
+    }
+    Assert-QaAlive $Owner
+    if ($fixture.Count($BlockedRoute) -ne 0 -or
+        (Get-FileHash -LiteralPath $HistoryPath -Algorithm SHA256).Hash -cne $HistoryHash) {
+        throw 'The refused duplicate accessed a page or modified the existing profile history.'
+    }
+    $result.checks.Add([pscustomobject]@{name='duplicate-profile-refused-before-open';status='pass';exit_code=$Run.Root.ExitCode;fixture_requests=0;history_unchanged=$true})
+    'ok: second process for the same profile refused without side effects'
+}
+
+try {
+    $fixture=New-QaHttpFixture
+    # No restored pages can overwrite the intentionally different state-check
+    # pages. These are freshly created synthetic profile settings, not user data.
+    foreach ($profile in @($profileA,$profileB)) {
+        New-Item -ItemType Directory -Path $profile | Out-Null
+        '{"restore_session":false}' | Set-Content -LiteralPath (Join-Path $profile 'settings.json') -Encoding utf8
+    }
+    $setA=New-IdentityPage 'set-a' '' '' 'qa-a'
+    $setB=New-IdentityPage 'set-b' '' '' 'qa-b'
+    $readA=New-IdentityPage 'read-a' 'qa-a' 'qa-a'
+    $readB=New-IdentityPage 'read-b' 'qa-b' 'qa-b'
+    $restartA=New-IdentityPage 'restart-a' 'qa-a' ''
+    $restartB=New-IdentityPage 'restart-b' 'qa-b' ''
+    $blocked=New-IdentityPage 'blocked-duplicate' '' ''
+    $privateSet=New-IdentityPage 'private-set' '' '' 'qa-private'
+    $privateFresh=New-IdentityPage 'private-fresh' '' ''
+    $runA=Start-QaProcess $exe @('--profile',$profileA,$setA.url) $profileA
+    Check-Identity $runA $setA 'profile-a-positive-state'
+
+    # A second executable uses exactly the same root. Supply an explicit
+    # synthetic history import to prove Profile::open/import were not reached.
+    $import=Join-Path $scratch 'duplicate-history.json'
+    '{"Browser History":[{"url":"https://never-imported.example/","title":"fixture","time_usec":1000000}]}' |
+        Set-Content -LiteralPath $import -Encoding utf8
+    $history=Join-Path $profileA 'history.jsonl'
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    do {
+        if (Test-Path -LiteralPath $history -PathType Leaf) { break }
+        Start-Sleep -Milliseconds 150
+    } while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+    if (-not (Test-Path -LiteralPath $history -PathType Leaf)) { throw 'Profile A did not record its synthetic visit.' }
+    $historyHash=(Get-FileHash -LiteralPath $history -Algorithm SHA256).Hash
+    $duplicate=Start-QaProcess $exe @('--profile',$profileA,'--import-history',$import,$blocked.url) $profileA
+    Verify-DuplicateRefused $duplicate $runA $blocked.route $history $historyHash
+    try { Close-QaProcess $duplicate } finally { $duplicate=$null }
+
+    # B is a genuine second host process, on the SAME origin as A.
+    $runB=Start-QaProcess $exe @('--profile',$profileB,$setB.url) $profileB
+    Check-Identity $runB $setB 'profile-b-independent-positive-state'
+    Assert-QaAlive $runA
+    Navigate-Identity $runA $readA
+    Check-Identity $runA $readA 'profile-a-state-intact-while-b-running'
+    Assert-QaAlive $runB
+    Navigate-Identity $runB $readB
+    Check-Identity $runB $readB 'profile-b-state-intact-while-a-running'
+    try { Close-QaProcess $runB -RequireCleanExit } finally { $runB=$null }
+    try { Close-QaProcess $runA -RequireCleanExit } finally { $runA=$null }
+
+    # Same live fixture, same origin and original roots; new host processes.
+    $runA=Start-QaProcess $exe @('--profile',$profileA,$restartA.url) $profileA
+    Check-Identity $runA $restartA 'profile-a-cookie-and-local-storage-persist'
+    try { Close-QaProcess $runA -RequireCleanExit } finally { $runA=$null }
+    $runB=Start-QaProcess $exe @('--profile',$profileB,$restartB.url) $profileB
+    Check-Identity $runB $restartB 'profile-b-cookie-and-local-storage-persist'
+    try { Close-QaProcess $runB -RequireCleanExit } finally { $runB=$null }
+
+    # Private receives neither persistent identity and does not reuse its own
+    # state on another private launch. Do not inspect temporary engine files.
+    $privateRun=Start-QaProcess $exe @('--profile',$privateProfile,'--private',$privateSet.url) $privateProfile
+    Check-Identity $privateRun $privateSet 'private-independent-positive-state'
+    try { Close-QaProcess $privateRun -RequireCleanExit } finally { $privateRun=$null }
+    $privateRun=Start-QaProcess $exe @('--profile',$privateProfile,'--private',$privateFresh.url) $privateProfile
+    Check-Identity $privateRun $privateFresh 'new-private-session-starts-empty'
+    try { Close-QaProcess $privateRun -RequireCleanExit } finally { $privateRun=$null }
+    if (Test-Path -LiteralPath $privateProfile) { throw 'Private mode materialized the declared profile.' }
+    $result.checks.Add([pscustomobject]@{name='private-profile-not-written';status='pass'})
+    $result.status='pass'
+} catch {
+    $result.status='fail'
+    $result.error=$_.Exception.Message
+    throw
+} finally {
+    try {
+        foreach ($run in @($duplicate,$privateRun,$runB,$runA)) {
+            if ($run) { try { Close-QaProcess $run } catch { Write-Warning $_.Exception.Message } }
+        }
+    } finally {
+        try { if ($fixture) { $fixture.Dispose() } }
+        catch { $result.status='fail';$result.error=$_.Exception.Message;throw }
+        finally {
+            $result.finished_utc=[DateTime]::UtcNow.ToString('o')
+            $result | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $Evidence 'profile-isolation-results.json') -Encoding utf8
+            Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}

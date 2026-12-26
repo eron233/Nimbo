@@ -15,6 +15,7 @@ use url::Url;
 
 use crate::gate::{self, Verdict};
 use crate::shield::Shield;
+use crate::site_data::{SiteDataSelection, SiteDataSnapshot};
 
 /// Pages may open a new tab only shortly after the user interacted with them.
 const ACTIVATION: Duration = Duration::from_secs(1);
@@ -278,22 +279,47 @@ pub struct ClearSiteDataReport {
     pub remaining_cache_entries: usize,
 }
 
-/// Clear only the categories exposed by the pinned Servo engine: cookies,
-/// localStorage, sessionStorage and HTTP cache. Servo 0.9 has no corresponding
-/// IndexedDB/CacheStorage clearing API in SiteDataManager. Do not claim those
-/// stores, local history, or bookmarks were erased by this action.
-pub fn clear_supported_site_data(servo: &Servo) -> ClearSiteDataReport {
+/// Clear only explicitly selected categories exposed by the pinned Servo
+/// engine. No JS is injected, no profile paths are removed, and unsupported
+/// stores are not represented as cleared.
+pub fn clear_selected_site_data(servo: &Servo, selection: SiteDataSelection) -> SiteDataSnapshot {
     let sites = servo.site_data_manager();
-    let web_storage = StorageType::Local | StorageType::Session;
-    let names: Vec<String> = sites.site_data(web_storage).into_iter().map(|site| site.name()).collect();
-    sites.clear_site_data(&names.iter().map(String::as_str).collect::<Vec<_>>(), web_storage);
-    // The all-cookie operation also covers cookies that were not enumerated.
-    sites.clear_cookies(None);
+    let mut web_storage = StorageType::empty();
+    if selection.local_storage {
+        web_storage |= StorageType::Local;
+    }
+    if selection.session_storage {
+        web_storage |= StorageType::Session;
+    }
+    if !web_storage.is_empty() {
+        let names: Vec<String> = sites.site_data(web_storage).into_iter().map(|site| site.name()).collect();
+        sites.clear_site_data(&names.iter().map(String::as_str).collect::<Vec<_>>(), web_storage);
+    }
+    if selection.cookies {
+        // The all-cookie operation also covers cookies that were not enumerated.
+        sites.clear_cookies(None);
+    }
     let network = servo.network_manager();
-    network.clear_cache();
+    if selection.http_cache {
+        network.clear_cache();
+    }
+    SiteDataSnapshot {
+        cookies_remaining: selection.cookies.then(|| sites.site_data(StorageType::Cookies).len()),
+        local_storage_remaining: selection.local_storage.then(|| sites.site_data(StorageType::Local).len()),
+        session_storage_remaining: selection.session_storage.then(|| sites.site_data(StorageType::Session).len()),
+        http_cache_remaining: selection.http_cache.then(|| network.cache_entries().len()),
+    }
+}
+
+/// Retain the all-supported-category operation for existing engine tests
+/// and callers. Use explicit flags rather than assuming future StorageType
+/// variants are covered by our implementation.
+pub fn clear_supported_site_data(servo: &Servo) -> ClearSiteDataReport {
+    let report = clear_selected_site_data(servo, SiteDataSelection::all());
+    let known = StorageType::Cookies | StorageType::Local | StorageType::Session;
     ClearSiteDataReport {
-        remaining_sites: sites.site_data(StorageType::all()).len(),
-        remaining_cache_entries: network.cache_entries().len(),
+        remaining_sites: servo.site_data_manager().site_data(known).len(),
+        remaining_cache_entries: report.http_cache_remaining.unwrap_or(0),
     }
 }
 

@@ -5,6 +5,7 @@ use egui::{Align, Color32, CornerRadius, Frame, Key, Layout, Margin, Panel, Rect
 use nimbo::address::{self, Destination, Page, SearchEngine};
 use nimbo::gate::Verdict;
 use nimbo::profile::{Bookmark, Profile, Theme};
+use nimbo::site_data::{SiteDataSelection, NOT_CLEARED, RECREATION_WARNING};
 use nimbo::tabs::{Tab, TabId, Tabs};
 use servo::{ContextMenuAction, ContextMenuItem, EmbedderControl, PermissionFeature, PermissionRequest, RgbColor, SelectElementOptionOrOptgroup, SimpleDialog, WebView, WebViewId};
 
@@ -24,7 +25,7 @@ pub enum Action {
     SettingsChanged,
     SuspendBackground,
     ClearHistory,
-    ClearSiteData,
+    ClearSiteData(SiteDataSelection),
     #[cfg(windows)]
     ListCredentials,
     #[cfg(windows)]
@@ -71,6 +72,7 @@ pub struct State {
     /// Give the address bar the keyboard on the next pass.
     pub focus_address: bool,
     pub notice: Option<String>,
+    pub clear_site_data: Option<SiteDataSelection>,
     pub download: Option<DownloadNotice>,
     pub status: Option<String>,
     pub controls: Vec<(WebViewId, EmbedderControl)>,
@@ -139,6 +141,9 @@ pub fn apply_theme(ctx: &egui::Context, theme: Theme, accent: [u8; 3]) {
 
 /// Draw one pass. Returns the area left for the page, in points.
 pub fn draw(ui: &mut Ui, state: &mut State, mut model: Model<'_>, actions: &mut Vec<Action>) -> Rect {
+    if !model.tabs.active().is_some_and(|tab| matches!(&tab.destination, Destination::Page(Page::Settings))) {
+        state.clear_site_data = None;
+    }
     #[cfg(windows)]
     if model.profile.is_private() || !model.tabs.active().is_some_and(|tab| matches!(&tab.destination, Destination::Page(Page::Settings))) {
         state.credentials = None;
@@ -835,8 +840,8 @@ fn settings(ui: &mut Ui, _state: &mut State, model: &mut Model<'_>, actions: &mu
             if ui.button("Limpar histórico").clicked() {
                 actions.push(Action::ClearHistory);
             }
-            if ui.button("Limpar cookies, cache e armazenamento Web").on_hover_text("Limpa cookies, cache HTTP, localStorage e sessionStorage; não abrange IndexedDB nem outros armazenamentos.").clicked() {
-                actions.push(Action::ClearSiteData);
+            if ui.button("Limpar dados de sites…").clicked() {
+                _state.clear_site_data = Some(SiteDataSelection::all());
             }
         });
         ui.weak("O Nimbo não envia telemetria. Histórico, favoritos e ajustes ficam só neste computador.");
@@ -853,8 +858,43 @@ fn settings(ui: &mut Ui, _state: &mut State, model: &mut Model<'_>, actions: &mu
         });
         ui.checkbox(&mut settings.restore_session, "Reabrir as abas da última sessão");
     });
+    clear_site_data_dialog(ui, _state, private, actions);
     if *settings != before {
         actions.push(Action::SettingsChanged);
+    }
+}
+
+fn clear_site_data_dialog(ui: &Ui, state: &mut State, private: bool, actions: &mut Vec<Action>) {
+    let Some(mut selected) = state.clear_site_data.take() else { return; };
+    let mut dismissed = false;
+    egui::Modal::new(egui::Id::unique("clear-site-data")).show(ui.ctx(), |ui| {
+        ui.set_width(420.0);
+        ui.heading("Limpar dados de sites");
+        ui.label(if private {
+            "Somente os dados desta sessão privada do Nimbo."
+        } else {
+            "Todos os sites deste perfil do Nimbo, somente nas categorias escolhidas."
+        });
+        ui.checkbox(&mut selected.cookies, "Cookies (pode desconectar contas)");
+        ui.checkbox(&mut selected.local_storage, "Armazenamento local (localStorage)");
+        ui.checkbox(&mut selected.session_storage, "Armazenamento de sessão (sessionStorage)");
+        ui.checkbox(&mut selected.http_cache, "Cache HTTP");
+        ui.separator();
+        ui.weak(NOT_CLEARED);
+        ui.weak(RECREATION_WARNING);
+        ui.horizontal(|ui| {
+            let cancel = ui.button("Cancelar").clicked() || ui.input(|i| i.key_pressed(Key::Escape));
+            let confirm = ui.add_enabled(selected.any(), egui::Button::new("Confirmar limpeza")).clicked();
+            if cancel {
+                dismissed = true;
+            } else if confirm {
+                actions.push(Action::ClearSiteData(selected));
+                dismissed = true;
+            }
+        });
+    });
+    if !dismissed {
+        state.clear_site_data = Some(selected);
     }
 }
 

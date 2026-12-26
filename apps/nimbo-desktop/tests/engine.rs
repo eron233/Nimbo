@@ -19,6 +19,7 @@ use winit::dpi::PhysicalSize;
 mod servo_contracts;
 mod download_contract;
 mod web_contracts;
+mod tls_contract;
 
 const LIMIT: Duration = Duration::from_secs(30);
 
@@ -164,6 +165,10 @@ fn main() {
         && flag == "--content-process"
     {
         return servo::run_content_process(token.clone());
+    }
+
+    if args.as_slice() == ["--tls-contract"] {
+        return tls_contract::exercise();
     }
 
     let (base, seen) = serve(std::net::Ipv4Addr::LOCALHOST.into());

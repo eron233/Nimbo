@@ -624,14 +624,13 @@ impl Browser {
                 let cleared = self.profile.clear_history();
                 self.report(cleared, "limpar o histórico");
             },
-            Action::ClearSiteData => {
-                let report = engine::clear_supported_site_data(&self.servo);
-                let message = if report.remaining_sites == 0 && report.remaining_cache_entries == 0 {
-                    "Cookies, cache HTTP e armazenamento local/de sessão limpos. IndexedDB e outros dados não são abrangidos."
-                } else {
-                    "Limpeza solicitada; ainda há dados nas categorias verificadas. Páginas abertas podem recriá-los. IndexedDB não é abrangido."
-                };
-                self.state.notice = Some(message.into());
+            Action::ClearSiteData(selection) => {
+                // Only a confirmed browser settings action may clear data.
+                if !selection.any() || !self.tabs.active().is_some_and(|tab| matches!(&tab.destination, Destination::Page(Page::Settings))) {
+                    return;
+                }
+                let report = engine::clear_selected_site_data(&self.servo, selection);
+                self.state.notice = Some(report.notice());
             },
             Action::ImportBookmarks => {
                 if !self.tabs.active().is_some_and(|tab| matches!(&tab.destination, Destination::Page(Page::Settings))) {

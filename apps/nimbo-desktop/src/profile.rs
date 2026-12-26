@@ -1635,6 +1635,53 @@ mod tests {
         assert!(ProfileLease::acquire(&a).is_ok());
     }
 
+    // The actual OS sharing rule must also hold between *processes*, not
+    // just two File handles opened from the same Rust test process.
+    #[cfg(windows)]
+    #[test]
+    fn profile_lease_cross_process_refusal_and_reopen() {
+        use std::process::Command;
+        let dir = Temp::new("profile-lease-cross-process");
+        fs::create_dir_all(&dir.0).unwrap();
+        fs::write(dir.0.join("fixture-marker"), b"nimbo synthetic lease fixture").unwrap();
+        let owner = ProfileLease::acquire(&dir.0.join("profile-a")).unwrap();
+        let probe = |mode: &str| {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "profile::tests::profile_lease_child_probe", "--nocapture"])
+                .env("NIMBO_QA_LEASE_MODE", mode)
+                .env("NIMBO_QA_LEASE_PARENT", std::process::id().to_string())
+                .output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && stdout.contains("NIMBO_QA_LEASE_PROBE_OK"),
+                "child probe {mode} did not execute successfully: {stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr));
+        };
+        probe("blocked-a");
+        probe("free-b");
+        // Opening another profile in another process cannot release A.
+        probe("blocked-a");
+        drop(owner);
+        probe("free-a");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn profile_lease_child_probe() {
+        let Some(mode) = std::env::var_os("NIMBO_QA_LEASE_MODE") else { return };
+        let parent: u32 = std::env::var("NIMBO_QA_LEASE_PARENT").unwrap().parse().unwrap();
+        // Only a known fixture under the test temp directory, not a supplied
+        // path or actual user browser profile. The parent creates this marker.
+        let root = std::env::temp_dir().join(format!("nimbo-test-{parent}-profile-lease-cross-process"));
+        assert_eq!(fs::read(root.join("fixture-marker")).unwrap(), b"nimbo synthetic lease fixture");
+        match mode.to_str().unwrap() {
+            "blocked-a" => assert_eq!(ProfileLease::acquire(&root.join("profile-a")).unwrap_err().kind(), io::ErrorKind::WouldBlock),
+            "free-a" => drop(ProfileLease::acquire(&root.join("profile-a")).unwrap()),
+            "free-b" => drop(ProfileLease::acquire(&root.join("profile-b")).unwrap()),
+            _ => panic!("unknown synthetic child probe"),
+        }
+        println!("NIMBO_QA_LEASE_PROBE_OK");
+    }
+
     #[cfg(windows)]
     #[test]
     fn profile_lease_does_not_truncate_existing_file_or_use_directory() {

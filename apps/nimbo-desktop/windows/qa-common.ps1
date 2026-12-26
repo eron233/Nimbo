@@ -287,7 +287,10 @@ function New-QaPages([string]$Scratch, [int]$Count, [switch]$Workload, [Paramete
     for ($i=0; $i -lt $Count; $i++) {
         $hex = $colors[$i % $colors.Count]
         $rgb = @(0,2,4 | ForEach-Object { [Convert]::ToInt32($hex.Substring($_,2),16) })
-        $title = "Nimbo-QA-$($i+1)-$([Guid]::NewGuid().ToString('N').Substring(0,8))"
+        # Benchmark HTML bytes (including the title) must be reproducible
+        # across separate comparison invocations. Keep random titles for
+        # other smoke tests whose freshness checks intentionally use them.
+        $title = if ($Workload) { "Nimbo-QA-Workload-v1-$Count-$($i+1)-end" } else { "Nimbo-QA-$($i+1)-$([Guid]::NewGuid().ToString('N').Substring(0,8))" }
         $path = Join-Path $Scratch "page-$($i+1).html"
         # Inline-only deterministic HTML: numeric loopback HTTP, no external resources, autoplay or credentials.
         # Visible title and dominant colour establish that JS executed and pixels reached the desktop.

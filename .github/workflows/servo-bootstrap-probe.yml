@@ -39,7 +39,9 @@ jobs:
           path: |
             ~/.cargo/registry
             apps/nimbo-desktop/target/release
-          key: desktop-windows-2022-1.95.0-${{ hashFiles('apps/nimbo-desktop/Cargo.lock', 'apps/nimbo-desktop/Cargo.toml', 'apps/nimbo-desktop/vendor/**') }}
+          # Reuse a stable dependency cache across source-only revisions.
+          # Cargo still rebuilds changed sources using their own fingerprints.
+          key: desktop-windows-2022-1.95.0-deps-v2-${{ hashFiles('apps/nimbo-desktop/Cargo.lock', 'apps/nimbo-desktop/Cargo.toml') }}
           restore-keys: desktop-windows-2022-1.95.0-
       - name: Probe real Servo content startup inside AppContainer
         run: ./prepare-servo-probe.ps1 -DisposableCheckout

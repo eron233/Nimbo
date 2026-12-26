@@ -158,36 +158,15 @@ pub(crate) fn is_download_navigation(request: &Request, headers: &HeaderMap) -> 
         })
 }
 
-// Conservative subset of RFC 6266; unsafe/ambiguous names fall back to
-// "download". The path validator in chrome is still mandatory.
+// Repeated header fields are ambiguous. Parse exactly one bounded field;
+// the independent chrome path validator still approves the final destination.
 fn filename_hint(headers: &HeaderMap) -> String {
     let mut headers = headers.get_all(header::CONTENT_DISPOSITION).iter();
     let Some(value) = headers.next().and_then(|v| v.to_str().ok()) else {
         return "download".into();
     };
-    if headers.next().is_some() {
-        return "download".into();
-    }
-    let mut filename = None;
-    for param in value.split(';').skip(1) {
-        let Some((key, raw)) = param.trim().split_once('=') else { continue };
-        if key.trim().eq_ignore_ascii_case("filename") {
-            if filename.is_some() {
-                return "download".into();
-            }
-            let raw = raw.trim();
-            let candidate = raw.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(raw);
-            if candidate.is_empty() || candidate.len() > 255 ||
-                !candidate.bytes().all(|b| b.is_ascii_graphic() || b == b' ') ||
-                candidate.contains(['"', '\\', '/', ':'])
-            {
-                return "download".into();
-            }
-            filename = Some(candidate.to_owned());
-        }
-        // filename* is deliberately unsupported; no percent-decoding of paths.
-    }
-    filename.unwrap_or_else(|| "download".into())
+    if headers.next().is_some() { return "download".into(); }
+    crate::nimbo_download_filename::filename_hint(value)
 }
 
 fn expected_length(headers: &HeaderMap) -> Option<Option<u64>> {

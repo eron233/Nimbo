@@ -1,0 +1,304 @@
+#Requires -Version 7.0
+# Practical manual tab suspension: real browser, exact AccessKit controls,
+# literal-loopback HTML, observed reloads and preservation of protected tabs.
+param(
+    [string]$Package = "$PSScriptRoot/../target/nimbo-windows",
+    [string]$Evidence = "$PSScriptRoot/../target/smoke/suspension",
+    [ValidateRange(15,90)][int]$TimeoutSeconds = 45,
+    [switch]$ExclusiveDesktop
+)
+$ErrorActionPreference='Stop'
+if (-not $ExclusiveDesktop) { throw 'Run only on an exclusive Windows test desktop; pass -ExclusiveDesktop.' }
+. "$PSScriptRoot/qa-common.ps1"
+if (Get-Process nimbo -ErrorAction SilentlyContinue) {
+    throw 'An existing Nimbo process is running; no QA input will be sent.'
+}
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
+
+if (-not ('NimboSuspensionQa.Native' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace NimboSuspensionQa {
+    public static class Native {
+        [StructLayout(LayoutKind.Sequential)] public struct Point { public int X,Y; }
+        [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint pid);
+        [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(Point point);
+        [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd,uint flags);
+        [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
+        [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint x,uint y,uint data,UIntPtr extra);
+        public static uint OwnerPid(IntPtr hwnd) {
+            uint pid; GetWindowThreadProcessId(hwnd,out pid); return pid;
+        }
+        public static IntPtr WindowAt(int x,int y) {
+            return GetAncestor(WindowFromPoint(new Point { X=x,Y=y }),2);
+        }
+    }
+}
+'@
+}
+
+# All documents are registered in-memory with the same HTTP no-store fixture.
+# The edit case's title changes only after real user-style input reaches its
+# DOM form; simply setting browser state or writing a profile cannot fake it.
+function New-QaSuspensionPages($Fixture) {
+    $ids=@('pinned','edited','eligible','active')
+    $colors=@('169b59','2358ab','b46718','8b359b')
+    $nonce=[Guid]::NewGuid().ToString('N').Substring(0,8)
+    for ($i=0;$i -lt $ids.Count;$i++) {
+        $id=$ids[$i]; $hex=$colors[$i]
+        $title="Nimbo-Suspend-$nonce-$id-clean"
+        $editedTitle="Nimbo-Suspend-$nonce-$id-edited"
+        $extra = if ($id -eq 'edited') {
+            '<label for="qa-edit">Synthetic input</label><input id="qa-edit" type="text" autocomplete="off" autofocus>'
+        } else { '' }
+        $script = if ($id -eq 'edited') {
+            "const field=document.getElementById('qa-edit');field.focus();field.addEventListener('input',()=>{document.title=field.value==='x'?'$editedTitle':'$title';});"
+        } else { '' }
+        $html=@"
+<!doctype html><html><head><meta charset="utf-8"><title>Nimbo QA carregando</title>
+<style>html,body{margin:0;min-height:100%;background:#d01010}body{font:20px sans-serif;color:white}main{padding:16px;width:45%;box-sizing:border-box}input{display:block;margin-top:10px;width:200px}</style>
+</head><body><main><h1>QA $id</h1>$extra</main><script>
+document.documentElement.style.background='#$hex';document.body.style.background='#$hex';
+document.title='$title';$script
+</script></body></html>
+"@
+        $bytes=[Text.UTF8Encoding]::new($false).GetBytes($html)
+        $route="/suspend-$nonce-$id.html"
+        $url=$Fixture.Register($route,$bytes)
+        [pscustomobject]@{
+            index=$i+1; id=$id; title=$title; edited_title=$editedTitle
+            rgb=@(0,2,4 | ForEach-Object { [Convert]::ToInt32($hex.Substring($_,2),16) })
+            route=$route; url=$url; sha256=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+            pinned=($id -eq 'pinned')
+        }
+    }
+}
+
+function Write-QaSuspensionProfile([string]$Profile,[object[]]$Pages) {
+    if (Test-Path -LiteralPath $Profile) { throw 'Refusing to modify an existing profile.' }
+    New-Item -ItemType Directory -Path $Profile | Out-Null
+    # Disable automatic timed suspension only in this new synthetic profile,
+    # so the one observed reload is attributable to the actual manual action.
+    [IO.File]::WriteAllText((Join-Path $Profile 'settings.json'),
+        ('{"suspend_after_minutes":0,"restore_session":true}'),[Text.UTF8Encoding]::new($false))
+    $session = @{
+        active=3
+        tabs=@($Pages | ForEach-Object { @{address=$_.url; title=''; pinned=$_.pinned} })
+    }
+    [IO.File]::WriteAllText((Join-Path $Profile 'session.json'),
+        ($session | ConvertTo-Json -Depth 5),[Text.UTF8Encoding]::new($false))
+}
+
+function Get-QaNamedControl([IntPtr]$Browser,[string]$Name,[int]$OwnerPid,[switch]$Clickable) {
+    if ([NimboSuspensionQa.Native]::OwnerPid($Browser) -ne $OwnerPid) { return $null }
+    $root=[Windows.Automation.AutomationElement]::FromHandle($Browser)
+    $condition=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$Name)
+    $matches=$root.FindAll([Windows.Automation.TreeScope]::Descendants,$condition)
+    $eligible=@(
+        for ($i=0;$i -lt $matches.Count;$i++) {
+            $element=$matches[$i]; $current=$element.Current
+            if ($current.ProcessId -ne $OwnerPid -or $current.IsOffscreen) { continue }
+            if ($Clickable -and (-not $current.IsEnabled -or $current.ControlType -notin @(
+                [Windows.Automation.ControlType]::Button,
+                [Windows.Automation.ControlType]::MenuItem))) { continue }
+            $element
+        }
+    )
+    if ($eligible.Count -eq 1) { return $eligible[0] }
+    return $null
+}
+
+function Wait-QaNamedControl($Run,[IntPtr]$Browser,[string]$Name,[switch]$Clickable) {
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    do {
+        Assert-QaAlive $Run
+        try {
+            $element=Get-QaNamedControl $Browser $Name $Run.Root.Id -Clickable:$Clickable
+            if ($element) { return $element }
+        } catch [Windows.Automation.ElementNotAvailableException] { }
+        Start-Sleep -Milliseconds 120
+    } while ($clock.Elapsed.TotalSeconds -lt [Math]::Min($TimeoutSeconds,20))
+    throw "Required exact AccessKit control missing, ambiguous, disabled or offscreen: $Name"
+}
+
+function Click-QaOwnedControl($Run,[IntPtr]$Browser,$Element) {
+    # UIA identifies the exact named button. Its own clickable point must be
+    # within the expected foreground browser HWND; never guess coordinates.
+    if (-not $Element -or -not $Element.Current.IsEnabled -or $Element.Current.IsOffscreen -or
+        $Element.Current.ProcessId -ne $Run.Root.Id -or
+        [NimboSuspensionQa.Native]::OwnerPid($Browser) -ne $Run.Root.Id -or
+        [NimboQa.Native]::GetForegroundWindow() -ne $Browser) {
+        throw 'The owned AccessKit control is not safely reachable; no click sent.'
+    }
+    $point=$Element.GetClickablePoint()
+    $x=[int][Math]::Round($point.X);$y=[int][Math]::Round($point.Y)
+    if ([NimboSuspensionQa.Native]::WindowAt($x,$y) -ne $Browser -or
+        -not [NimboSuspensionQa.Native]::SetCursorPos($x,$y)) {
+        throw 'The UIA clickable point is outside the expected browser.'
+    }
+    if ([NimboQa.Native]::GetForegroundWindow() -ne $Browser -or
+        [NimboSuspensionQa.Native]::WindowAt($x,$y) -ne $Browser) {
+        throw 'Foreground changed before click; no click sent.'
+    }
+    [NimboSuspensionQa.Native]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+    [NimboSuspensionQa.Native]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+}
+
+function Get-QaSuspensionCounts($Fixture,[object[]]$Pages) {
+    $counts=[ordered]@{}
+    foreach ($page in $Pages) { $counts[$page.id]=$Fixture.Count($page.route) }
+    $counts
+}
+
+function Assert-QaSuspensionCounts($Actual,$Expected,[string]$Phase) {
+    foreach ($key in $Expected.Keys) {
+        if ($Actual[$key] -ne $Expected[$key]) {
+            throw "Unexpected GET count for $key during ${Phase}: expected $($Expected[$key]), observed $($Actual[$key])."
+        }
+    }
+}
+
+$exe=(Resolve-Path -LiteralPath (Join-Path $Package 'nimbo.exe')).Path
+$Evidence=New-QaEvidence $Evidence
+$scratch=New-QaScratch
+$profile=Join-Path $scratch 'profile'
+$fixture=$null
+$run=$null
+$pages=$null
+$result=[ordered]@{
+    schema=1;platform='Windows x64';status='running';stage='prepare'
+    started_utc=[DateTime]::UtcNow.ToString('o')
+    binary_sha256=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+    checks=[Collections.Generic.List[object]]::new()
+}
+
+function Check-QaVisible($Page,[string]$Name) {
+    $ready=Wait-QaPage $run @($Page) $TimeoutSeconds (Join-Path $Evidence "$Name.png")
+    $result.checks.Add([pscustomobject]@{name=$Name;status='pass';tab=$Page.id;
+        visible_title=$Page.title;colour_share=$ready.colour_share;requests=$fixture.Count($Page.route)})
+}
+
+try {
+    $fixture=New-QaHttpFixture
+    $pages=@(New-QaSuspensionPages $fixture)
+    Write-QaSuspensionProfile $profile $pages
+    $result.pages=@($pages | Select-Object id,index,pinned,sha256)
+    $run=Start-QaProcess $exe @('--profile',$profile) $profile
+
+    $result.stage='visit-initial-active'
+    Check-QaVisible $pages[3] 'initial-active'
+    $result.stage='visit-pinned'
+    Send-QaShortcut $run '^1'
+    Check-QaVisible $pages[0] 'initial-pinned'
+    $result.stage='edit-background-form'
+    Send-QaShortcut $run '^2'
+    Check-QaVisible $pages[1] 'initial-edit-clean'
+    Start-Sleep -Milliseconds 400
+    # Active WebView is focused by normal Browse/Activate behavior. Send a
+    # real character, not JS injection or a synthetic modification of flags.
+    Send-QaShortcut $run 'x'
+    $edited=[pscustomobject]@{
+        id=$pages[1].id;index=$pages[1].index;title=$pages[1].edited_title
+        rgb=$pages[1].rgb;route=$pages[1].route
+    }
+    Check-QaVisible $edited 'edit-input-observed'
+    $result.stage='visit-eligible'
+    Send-QaShortcut $run '^3'
+    Check-QaVisible $pages[2] 'initial-eligible'
+    Send-QaShortcut $run '^4'
+    Check-QaVisible $pages[3] 'active-before-action'
+    # Give final load-complete events time to arrive, so the one chosen
+    # eligible background view is not still protected by loading/navigating.
+    Start-Sleep -Milliseconds 1000
+    $baseline=Get-QaSuspensionCounts $fixture $pages
+    if (@($baseline.Values | Where-Object { $_ -lt 1 }).Count -ne 0) {
+        throw 'Every tab must be visibly loaded from the HTTP fixture before suspension.'
+    }
+    $result.before=$baseline
+
+    $result.stage='manual-action'
+    $browser=Focus-QaWindow $run
+    $menu=Wait-QaNamedControl $run $browser '☰' -Clickable
+    Click-QaOwnedControl $run $browser $menu
+    $suspend=Wait-QaNamedControl $run $browser 'Suspender abas em segundo plano' -Clickable
+    Click-QaOwnedControl $run $browser $suspend
+    $notice='1 aba(s) em segundo plano suspensa(s). Reabrem ao selecionar; não há garantia de preservar o estado da página.'
+    $null=Wait-QaNamedControl $run $browser $notice
+    $result.checks.Add([pscustomobject]@{name='manual-exact-action';status='pass';suspended_count=1})
+    # Escape merely dismisses a still-open menu, if any. It is not a text edit
+    # and no keyboard input is delivered to a window outside this test.
+    Send-QaShortcut $run '{ESC}'
+    Check-QaVisible $pages[3] 'active-after-action'
+    Start-Sleep -Milliseconds 500
+    $result.after_action=Get-QaSuspensionCounts $fixture $pages
+    Assert-QaSuspensionCounts $result.after_action $baseline 'action / still-active tab'
+
+    $result.stage='verify-protected-pinned'
+    Send-QaShortcut $run '^1'
+    Check-QaVisible $pages[0] 'pinned-retained'
+    Start-Sleep -Milliseconds 500
+    Assert-QaSuspensionCounts (Get-QaSuspensionCounts $fixture $pages) $baseline 'pinned tab reselect'
+    $result.stage='verify-protected-edited'
+    Send-QaShortcut $run '^2'
+    Check-QaVisible $edited 'edited-form-retained'
+    Start-Sleep -Milliseconds 500
+    $null=Wait-QaPage $run @($edited) $TimeoutSeconds $null
+    Assert-QaSuspensionCounts (Get-QaSuspensionCounts $fixture $pages) $baseline 'edited tab reselect'
+
+    $result.stage='verify-eligible-reload'
+    Send-QaShortcut $run '^3'
+    Check-QaVisible $pages[2] 'eligible-reloaded'
+    $expected=[ordered]@{}
+    foreach ($key in $baseline.Keys) { $expected[$key]=$baseline[$key] }
+    $expected.eligible=$baseline.eligible+1
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    while ($fixture.Count($pages[2].route) -lt $expected.eligible -and $clock.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
+        Assert-QaAlive $run
+        Start-Sleep -Milliseconds 120
+    }
+    $null=Wait-QaPage $run @($pages[2]) $TimeoutSeconds $null
+    Assert-QaSuspensionCounts (Get-QaSuspensionCounts $fixture $pages) $expected 'eligible tab reselect'
+    $result.stage='verify-original-active'
+    Send-QaShortcut $run '^4'
+    Check-QaVisible $pages[3] 'original-active-retained'
+    Start-Sleep -Milliseconds 500
+    $result.final=Get-QaSuspensionCounts $fixture $pages
+    Assert-QaSuspensionCounts $result.final $expected 'original active tab reselect'
+
+    $result.stage='close-and-check-session'
+    try { Close-QaProcess $run -RequireCleanExit } finally { $run=$null }
+    $saved=Get-Content -LiteralPath (Join-Path $profile 'session.json') -Raw | ConvertFrom-Json
+    if (@($saved.tabs).Count -ne 4 -or $saved.active -ne 3 -or -not $saved.tabs[0].pinned) {
+        throw 'Manual suspension changed the persisted tab order, active selection or pinned state.'
+    }
+    for ($i=0;$i -lt 4;$i++) {
+        if ($saved.tabs[$i].address -cne $pages[$i].url -or $saved.tabs[$i].pinned -ne $pages[$i].pinned) {
+            throw 'Manual suspension changed an original tab address or pin status.'
+        }
+    }
+    $result.checks.Add([pscustomobject]@{name='session-order-and-pins-retained';status='pass'})
+    $result.status='pass';$result.stage='complete'
+    'ok: manual background suspension reloads exactly one eligible tab; pinned, edited and active views remain live'
+} catch {
+    $result.status='fail';$result.error=$_.Exception.Message
+    throw
+} finally {
+    try {
+        if ($run) { Close-QaProcess $run }
+    } finally {
+        try {
+            if ($fixture -and $pages) { $result.observed=Get-QaSuspensionCounts $fixture $pages }
+        } finally {
+            try {
+                if ($fixture) { $fixture.Dispose() }
+            } catch { $result.status='fail';$result.cleanup_error=$_.Exception.Message;throw }
+            finally {
+                try {
+                    $result.finished_utc=[DateTime]::UtcNow.ToString('o')
+                    $result | ConvertTo-Json -Depth 9 | Set-Content -LiteralPath (Join-Path $Evidence 'suspension-results.json') -Encoding utf8
+                } finally { Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue }
+            }
+        }
+    }
+}

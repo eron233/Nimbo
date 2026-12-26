@@ -36,8 +36,13 @@ fn answer(mut stream: TcpStream, seen: &Mutex<Vec<String>>) {
         return;
     }
     let length = if path == "/truncated" { PAYLOAD.len()+10 } else { PAYLOAD.len() };
+    let disposition = if matches!(path.as_str(), "/unicode" | "/unicode-existing") {
+        "attachment; filename=legacy.txt; filename*=UTF-8''relat%C3%B3rio%20final.txt"
+    } else {
+        "attachment; filename=\"local-fixture.txt\""
+    };
     let _ = write!(stream,
-        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nContent-Disposition: attachment; filename=\"local-fixture.txt\"\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n");
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nContent-Disposition: {disposition}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n");
     if matches!(path.as_str(), "/slow" | "/closed") {
         let _ = stream.write_all(&PAYLOAD[..5]);
         std::thread::sleep(std::time::Duration::from_secs(3));
@@ -110,6 +115,30 @@ pub(super) fn exercise(bench: &Bench) {
     wait_idle(bench, &inbox);
     assert_ne!(view.page_title().as_deref(), Some("must never render"));
     std::fs::remove_file(&target).unwrap();
+
+    // RFC 6266 UTF-8 header offered by the original local response, not a
+    // filename supplied by another HTTP client or by the renderer.
+    let _unicode = bench.host.open(&bench.servo, Url::parse(&format!("{base}/unicode")).unwrap());
+    let request = offer(bench, &inbox);
+    assert_eq!(request.suggestion(), "relatório final.txt");
+    let unicode_target = fixture.0.join(request.suggestion());
+    let completion = request.approve(&unicode_target, 1024).unwrap();
+    bench.spin("UTF-8 filename download completion", |_| match completion.poll() {
+        Some(result) => { assert_eq!(result.unwrap().bytes, PAYLOAD.len() as u64); true }
+        None => false,
+    });
+    wait_idle(bench, &inbox);
+    assert_eq!(std::fs::read(&unicode_target).unwrap(), PAYLOAD);
+    std::fs::write(&unicode_target, b"preexisting fixture").unwrap();
+    let _existing = bench.host.open(&bench.servo, Url::parse(&format!("{base}/unicode-existing")).unwrap());
+    let request = offer(bench, &inbox);
+    assert_eq!(request.suggestion(), "relatório final.txt");
+    assert!(request.approve(&unicode_target, 1024).is_err(), "Unicode destinations still cannot be overwritten");
+    wait_idle(bench, &inbox);
+    assert_eq!(std::fs::read(&unicode_target).unwrap(), b"preexisting fixture");
+    assert_eq!(seen.lock().unwrap().iter().filter(|path| *path == "/unicode").count(), 1);
+    assert_eq!(seen.lock().unwrap().iter().filter(|path| *path == "/unicode-existing").count(), 1);
+    std::fs::remove_file(&unicode_target).unwrap();
 
     let _rejected = bench.host.open(&bench.servo, Url::parse(&format!("{base}/rejected")).unwrap());
     offer(bench, &inbox).reject();

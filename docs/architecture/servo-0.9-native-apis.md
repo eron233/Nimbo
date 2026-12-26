@@ -42,7 +42,7 @@ O recorte de integração abaixo usa apenas APIs públicas da dependência já e
 | Necessidade | Ponto no Servo 0.9 | Situação/limite |
 | --- | --- | --- |
 | Navegação e histórico de sessão | [WebView](https://github.com/servo/servo/blob/d3c09dcb1e33f1106af961a2bb2e9db953b1edf8/components/servo/webview.rs): `load_request`, `go_back`, `go_forward`, `clear_session_history` | Já usado para voltar/avançar. O reset nativo é assíncrono; não deve ser confundido com limpar histórico de visitas do perfil. Novo contrato testa o reset. |
-| Limpar armazenamento | [SiteDataManager](https://github.com/servo/servo/blob/d3c09dcb1e33f1106af961a2bb2e9db953b1edf8/components/servo/site_data_manager.rs): `StorageType::{Cookies,Local,Session}`, `site_data`, `clear_site_data`, `clear_cookies` | A ação Nimbo cobre essas categorias e não IndexedDB/CacheStorage. Agora verifica os registros restantes e informa o limite na UI. Páginas ativas podem recriar dados. Não é garantia de apagamento forense. |
+| Limpar armazenamento | [SiteDataManager](https://github.com/servo/servo/blob/d3c09dcb1e33f1106af961a2bb2e9db953b1edf8/components/servo/site_data_manager.rs): `StorageType::{Cookies,Local,Session}`, `site_data`, `clear_site_data`, `clear_cookies` | A ação Nimbo permite escolher e confirmar essas categorias independentemente, e informa a contagem dos registros retornados após a limpeza. Não abrange IndexedDB, CacheStorage nem service workers. A fonte publicada de Servo 0.9 só possui essas três flags; APIs internas de IndexedDB e CacheStorage operam por origem/nome e não oferecem limpeza global ao embedder. Páginas ativas podem recriar dados. Não é garantia de apagamento forense. |
 | Cache HTTP e estado online | [NetworkManager](https://github.com/servo/servo/blob/d3c09dcb1e33f1106af961a2bb2e9db953b1edf8/components/servo/network_manager.rs): `cache_entries`, `clear_cache`, `set_online_state`, `store_http_cache_to_disk` | Cache HTTP em memória por padrão; cache em disco é trabalho em andamento no upstream. Nimbo não deve confundir cache HTTP com CacheStorage. `set_online_state` só declara o estado a sites, não substitui bloqueio real de rede. |
 | Sessões de login por espaço | `WebViewBuilder` e `Servo::new` | WebViews da mesma instância compartilham os resource/storage threads. `Servo::new` inicializa opções globais e preferências globais; a configuração não é isolada por instância. No estado atual, separar perfis/logins de verdade exige processos de host independentes ou implementação upstream de partições, com testes de não vazamento. Espaços apenas visuais não isolam cookies. |
 | Media e trabalho em abas | `WebView::notify_media_session_action_event`; `WebViewDelegate::notify_media_session_event` | Já há observação de reprodução para suspensão de abas; validar vídeo, áudio, WebRTC, codecs e controles de sessão com fixtures/contas sintéticas antes de prometer compatibilidade. |
@@ -67,12 +67,11 @@ e chaves sintéticas. Valida:
 2. Duas WebViews na mesma origem compartilham localStorage e cookies, mas não
    sessionStorage; outro porto em loopback tem Web Storage distinto.
    Cookies não são separados por porto: a prova não testa partição anti-tracking.
-3. A mesma função Rust da ação de privacidade limpa essas categorias e o cache;
-   o teste consulta novamente o motor e os documentos.
+3. A mesma função Rust da ação de privacidade testa separadamente cookies, localStorage, sessionStorage e cache HTTP; as outras categorias devem conservar seus dados sintéticos. A seleção vazia não altera nada. Depois o teste limpa todas as categorias suportadas e consulta novamente o motor e os documentos. Fixtures opcionais de IndexedDB e CacheStorage, somente se criadas pela API Web do próprio teste, verificam que os dados excluídos do escopo permanecem; se a API/seed falhar, esse subteste é explicitamente inconclusivo, não aprovação.
 4. O reset de histórico de sessão nativo mantém a URL corrente e remove a
    possibilidade de navegar para trás e para frente.
 
 A aprovação desses testes não prova isolamento de processos, proteção de contas,
-rede pública, exclusão de IndexedDB, WPT completo ou desempenho no PC de referência.
+rede pública, exclusão de IndexedDB/CacheStorage/service workers, WPT completo ou desempenho no PC de referência.
 **Estado:** fonte conferida contra Servo 0.9 e arquivos Rust analisados por rustfmt;
 execução no runner Windows ainda pendente. Não foi compilado o navegador inteiro no host de estudo.

@@ -26,6 +26,22 @@ try {
     $client.Timeout=[TimeSpan]::FromSeconds(8)
     $pages=@(New-QaPages $scratch 3 -Fixture $fixture)
     if ($pages.Count -ne 3) { throw 'Expected three generated pages.' }
+    # Workload HTML is byte-identical across independent invocations despite
+    # distinct random route and server identities; smoke pages remain unique.
+    $workA=Join-Path $scratch 'work-a'; $workB=Join-Path $scratch 'work-b'
+    New-Item -ItemType Directory -Path $workA,$workB | Out-Null
+    $second=New-QaHttpFixture
+    try {
+        $firstWork=@(New-QaPages $workA 3 -Workload -Fixture $fixture)
+        $secondWork=@(New-QaPages $workB 3 -Workload -Fixture $second)
+        for($i=0;$i -lt 3;$i++) {
+            if ($firstWork[$i].sha256 -cne $secondWork[$i].sha256 -or $firstWork[$i].title -cne $secondWork[$i].title -or $firstWork[$i].route -ceq $secondWork[$i].route) {
+                throw 'Benchmark workload bytes not reproducible across servers.'
+            }
+        }
+    } finally { $second.Dispose() }
+    'ok: versioned benchmark fixture hashes match across independent servers, with unique routes'
+
     foreach ($page in $pages) {
         $uri=[Uri]$page.url
         if ($uri.Scheme -cne 'http' -or $uri.Host -cne '127.0.0.1' -or $uri.Port -ne $fixture.Port -or

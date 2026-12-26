@@ -61,12 +61,21 @@ fechados (o harness **não encerra** instâncias abertas previamente):
 ./windows/compare-chrome.ps1 -ExclusiveDesktop -ChromeExe 'C:\Program Files\Google\Chrome\Application\chrome.exe'
 ```
 
-Para uma primeira checagem mais curta, use `-TabCounts 1,3 -Rounds 1 -Samples 3`.
+Para uma primeira checagem mais curta, use `-TabCounts 1,3 -Rounds 1 -Samples 3 -ProfileModes fresh`.
 A configuração padrão realiza 1, 5 e 10 abas, três rodadas, ordem alternada
-Nimbo/Chrome, cinco amostras de processo por rodada. Para cada contagem os dois
+Nimbo/Chrome, cinco amostras de processo por rodada, duas fases (`fresh` e
+`reused`) e intervalo padrão de três segundos entre execuções. Para cada contagem os dois
 processos recebem os mesmos bytes HTML (DOM/CSS/JS inline, hashes no JSON)
-por HTTP em um servidor sintético em 127.0.0.1 com porta dinâmica,
-perfis novos e a mesma dimensão de janela. Cada aba é efetivamente ativada e
+por HTTP em um servidor sintético em 127.0.0.1 com porta dinâmica; o HTML
+versionado da carga mantém o mesmo hash entre invocações (rotas aleatórias
+isolam cada execução),
+perfis sintéticos novos na fase `fresh`, reaproveitados após fechamento limpo
+na fase `reused`, e a mesma dimensão externa de janela (a área interna pode variar pelo
+chrome visual de cada navegador). O Nimbo desabilita a
+restauração de sessão **somente nesses perfis QA** nas duas fases para que a
+lista de URLs da linha de comando não duplique abas. Chrome inicia com perfil
+sintético e flags registradas; não são usados perfis reais. A ordem dos
+navegadores é invertida entre fases e alternada entre rodadas. Cada aba é efetivamente ativada e
 verificada pelo título após JS e cor na tela, evitando comparar dez abas
 visíveis de um navegador com dez abas apenas registradas e nunca carregadas do
 outro. Depois da visita, mede-se a política padrão de memória de cada navegador
@@ -75,9 +84,12 @@ outro. Depois da visita, mede-se a política padrão de memória de cada navegad
 O resultado em `target/compare-windows/run-*/comparison.json` preserva hashes
 dos binários, versão do Chrome, dados de hardware quando disponíveis, flags,
 dimensões, tempos de visita e amostras da árvore de processos com PID, hora de
-criação, RAM e CPU. `summary.csv` agrega medianas **somente** de pares completos
-com mesma dimensão e identidades estáveis; a troca/desaparecimento de processo
-durante uma amostra invalida o par (o JSON bruto é mantido). Não se divide RAM
+criação, RAM e CPU. `summary.csv` agrega medianas de pares por contagem e fase, mesma dimensão e
+uma execução aprovada de cada navegador. Os números de pares elegíveis são
+separados por RAM, CPU, startup e tempo de visita; churn invalida o delta CPU
+mas não uma fotografia completa de RAM ou visita GUI já comprovada. O JSON
+bruto registra as amostras, overhead da coleta e RAM física disponível antes
+de cada execução. Não se divide RAM
 por número de abas nem se compara PSS do Linux.
 
 - Private bytes: soma do comprometimento privado; não é RAM física exclusiva.
@@ -85,19 +97,28 @@ por número de abas nem se compara PSS do Linux.
   uma vez.
 - CPU: delta de tempo de CPU da árvore dividido pelo intervalo real de parede e
   quantidade de CPUs lógicas, em percentagem da capacidade lógica do host.
-  Também há CPU equivalente por núcleo.
-- Tempo para primeira pintura: inclui o comportamento de startup nativo e a
-  observação por polling. Em multiabas, pode corresponder a uma aba inicial
-  diferente; não é comparação de latência isolada de carregamento.
+  Também há CPU equivalente por núcleo. Usa ponto médio da coleta de cada
+  árvore para o intervalo; overhead médio acima de 20% do intervalo invalida
+  o delta. Processos breves que nascem e morrem entre coletas podem escapar.
+- Startup: a primeira pintura sem resize permanece diagnóstica. A medida
+  controlada inclui resize, ativação e polling; só entra no resumo se os dois
+  navegadores exibirem a mesma aba inicial. A fotografia nesse momento registra
+  RAM privada/residente da árvore viva (não pico), e soma CPU acumulada dos
+  processos vivos observados (limite inferior, exclui processos já encerrados
+  ou não descobertos). Não é CPU total exata de startup.
 - Tempo da sequência: mesmos atalhos/ordem de visita, incluindo overhead de
-  automação. Não é latência interna pura do motor.
+  automação. A soma de tempos de visita exclui salvamento de screenshots e
+  permanece separada do tempo total de parede da sequência. Não é latência
+  interna pura do motor.
 - Cada rota HTTP de fixture é registrada em memória, não é um caminho de disco.
   Respostas usam Cache-Control:no-store; o JSON registra a contagem GET por
   rota/execução e exige que cada aba tenha sido obtida do servidor.
-- Perfil de Chrome novo com flags registradas para pular a primeira execução,
-  não sincronizar e limitar rede própria em segundo plano. O cache do sistema
-  é deixado intacto, com alternância de ordem; não significa ausência total
-  de atividade externa do Chrome.
+- Perfil Chrome sintético com flags registradas para pular a primeira
+  execução, não sincronizar e limitar rede própria em segundo plano. O cache
+  do sistema fica intacto; `fresh`/`reused` significam estado do perfil, **não**
+  cache de SO frio/quente. As respostas HTTP continuam no-store e exigem novo
+  GET em ambas as fases. Não significa ausência total de atividade externa do
+  Chrome.
 - Sem sites reais, rede, energia, GPU/VRAM ou WPT. A carga sintética é apenas um
   primeiro recorte comparável; não extrapolar economia de RAM/CPU para Chrome
   de uso cotidiano nem declarar desempenho no i3-2120 sem executar ali.
@@ -205,3 +226,23 @@ Sites públicos e fluxos com login só entram na homologação depois de
 confirmar o isolamento e a mediação dos recursos de runtime, usando contas
 sintéticas autorizadas para autenticação. Não importar tokens ou cookies
 de outros navegadores.
+
+
+## TLS do motor (fixture descartável)
+
+O modo `cargo test --release --locked --test engine -- --tls-contract`
+roda um processo Servo separado com uma CA exclusiva da prova, **sem instalar
+uma raiz de confiança no Windows**, sem ignorar erros de certificado e sem
+liberar internet. O servidor aceita apenas loopback. O teste exige uma
+página HTTPS real renderizada com o IP certificado e uma segunda conexão real
+recusada quando o hostname não corresponde ao certificado, antes de HTTP.
+As chaves são exclusivamente sintéticas; a chave privada da CA não está
+no repositório. Fixture validado isoladamente com Rustls e OpenSSL; a
+execução integrada no Windows ainda precisa passar.
+
+A etapa de armazenamento de cache da CI vem após a homologação para que
+resultados de compilação e testes apareçam antes do upload grande.
+O cache usa uma chave estável por toolchain e manifests/lock. Alterações
+somente de código não provocam novo upload de vários GB; o Cargo continua
+recompilando as fontes modificadas. A primeira execução com a nova chave
+pode salvar cache novamente, depois dos resultados.
