@@ -34,11 +34,11 @@ O renderer não recebe acesso direto a caminhos locais ou seleção de arquivos;
 
 ## Limites conhecidos do Servo 0.9
 
-- A correção da URL corrente de redirecionamento e o bloqueio de arquivos já estão no código vendorizado; o teste gráfico/integração da revisão mais recente no Windows é pendente.
+- A correção da URL corrente de redirecionamento e o bloqueio de arquivos já estão no código vendorizado; o teste de integração em Windows local passou no commit `8a810f7`; isso não prova isolamento de sites públicos.
 - Uma página que cai em segundo plano só é percebida na interação seguinte.
 - Fora do Windows, encerrar o navegador à força deixa os processos das páginas abertos.
 - `take_screenshot` às vezes nunca responde; os testes leem os pixels desenhados.
-- Downloads experimentais: somente GET de navegação top-level loopback com resposta HTTP 200 attachment, tamanho declarado/chunked sem encoding, até 128 MiB; consentimento nativo e caminho selecionado em NTFS local fixo, sem sobrescrever nem abrir automaticamente; proteção por handles e marca de origem (MOTW) aguardam execução Windows. Não é download manager geral; teste Windows integrado pendente.
-- Cofre DPAPI Windows com cadastro manual consentido, sem importação de senhas ou autopreenchimento. Importação de favoritos Chrome/Edge e troca explícita de favoritos HTML/histórico JSON; sem importar cookies, tokens ou sessões. Testes de dados sintéticos passaram; o fluxo gráfico da revisão atual ainda está pendente.
+- Downloads experimentais: somente GET de navegação top-level loopback com resposta HTTP 200 attachment, tamanho declarado/chunked sem encoding, até 128 MiB; consentimento nativo e caminho selecionado em NTFS local fixo, sem sobrescrever nem abrir automaticamente; proteção por handles e marca de origem (MOTW) verificadas no Windows. [QA de 26/12, `8a810f7`](https://github.com/eron233/Nimbo/actions/runs/51885349258): salvar bytes com SHA-256 e MOTW, cancelar, recusar e preservar arquivo existente passaram, uma requisição por caso. Não é download manager geral.
+- Cofre DPAPI Windows com cadastro manual consentido, sem importação de senhas ou autopreenchimento. Importação de favoritos Chrome/Edge e troca explícita de favoritos HTML/histórico JSON; sem importar cookies, tokens ou sessões. Importação gráfica e cancelamento com dados sintéticos passaram em `8a810f7`. O teste de perfis independentes permanece pendente por falha de identificação/foco de janela no harness; não se considera homologado o isolamento integral.
 - Sem suporte a extensões.
 - A busca na página roda dentro da própria página: um site malicioso pode ver o texto buscado e falsear a contagem. Não alcança quadros (`iframe`).

@@ -156,74 +156,102 @@ try {
     return [pscustomobject]@{index=1; title=$title; rgb=@(22,155,89); route=$route; url=$url}
 }
 
-function Get-IdentityWindow($Run,$Page,[switch]$AllowStartupTitle) {
+function Get-IdentityWindow($Run) {
     $clock=[Diagnostics.Stopwatch]::StartNew()
     do {
         Assert-QaAlive $Run
         $h=$Run.Root.MainWindowHandle
-        $owned=@([NimboProfileQa.Native]::VisibleWindowsForPid($Run.Root.Id) | Where-Object { [NimboProfileQa.Native]::BrowserOwned($_,$Run.Root.Id) })
-        if ($owned.Count -eq 1 -and $owned[0] -eq $h -and $Run.Root.StartTime.ToUniversalTime().Ticks -eq $Run.RootStart) {
-            $title=[NimboProfileQa.Native]::Title($h)
-            if ($title.StartsWith($Page.title,[StringComparison]::Ordinal) -or
-                ($AllowStartupTitle -and $title -cin @('Nimbo','Nimbo (privado)'))) { return $h }
-        }
+        # MainWindowHandle already identifies the process's main top-level
+        # window. Extra helper windows or pre-render titles are not a new
+        # prerequisite for acquiring focus. Wait-QaPage still verifies them
+        # against the fresh expected document title plus actual pixels.
+        if ($h -ne [IntPtr]::Zero -and $Run.Root.StartTime.ToUniversalTime().Ticks -eq $Run.RootStart -and
+            [NimboProfileQa.Native]::BrowserOwned($h,$Run.Root.Id)) { return $h }
         Start-Sleep -Milliseconds 100
-    } while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+    } while ($clock.Elapsed.TotalSeconds -lt 5)
+    $owned=($h -ne [IntPtr]::Zero -and [NimboProfileQa.Native]::Pid($h) -eq $Run.Root.Id)
+    $matchesStart=($Run.Root.StartTime.ToUniversalTime().Ticks -eq $Run.RootStart)
+    Write-Warning "Identity focus fallback: main_handle_present=$($h -ne [IntPtr]::Zero), pid_matches=$owned, start_matches=$matchesStart"
+    if ($owned) { Write-Warning "Owned main window class=$([NimboProfileQa.Native]::ClassName($h)), browser_owned=$([NimboProfileQa.Native]::BrowserOwned($h,$Run.Root.Id))" }
     throw 'Exact owned synthetic identity browser window unavailable.'
 }
 
-function Arrange-IdentityWindows($A,$PageA,$B,$PageB) {
-    $ha=Get-IdentityWindow $A $PageA
-    $hb=Get-IdentityWindow $B $PageB -AllowStartupTitle
+function Confirm-IdentityWindow($Run,[IntPtr]$Handle) {
+    Assert-QaAlive $Run
+    if ($Run.Root.StartTime.ToUniversalTime().Ticks -ne $Run.RootStart -or
+        $Run.Root.MainWindowHandle -ne $Handle -or
+        -not [NimboProfileQa.Native]::BrowserOwned($Handle,$Run.Root.Id)) { throw 'Owned synthetic browser changed during focus recovery.' }
+}
+
+function Arrange-IdentityWindows($A,$B) {
+    $ha=Get-IdentityWindow $A
+    $hb=Get-IdentityWindow $B
     if ($ha -eq $hb -or $A.Root.Id -eq $B.Root.Id) { throw 'Expected distinct owned browser windows.' }
     $area=[Windows.Forms.Screen]::PrimaryScreen.WorkingArea
     $w=[int][Math]::Floor(($area.Width-24)/2);$height=$area.Height-16
     if ($w -lt 440 -or $height -lt 360) { throw 'Exclusive desktop too small for independent identity windows.' }
     foreach ($pair in @(@{run=$A;h=$ha;x=$area.Left+8},@{run=$B;h=$hb;x=$area.Left+16+$w})) {
-        Assert-QaAlive $pair.run
-        if ($pair.run.Root.StartTime.ToUniversalTime().Ticks -ne $pair.run.RootStart -or
-            $pair.run.Root.MainWindowHandle -ne $pair.h -or
-            -not [NimboProfileQa.Native]::BrowserOwned($pair.h,$pair.run.Root.Id)) { throw 'Owned browser changed before moving.' }
+        Confirm-IdentityWindow $pair.run $pair.h
+        # The browser may launch maximized on this small CI display.
+        # Restore just this verified process's top-level window first.
+        $null=[NimboQa.Native]::ShowWindowAsync($pair.h,9)
+        Start-Sleep -Milliseconds 200
+        Confirm-IdentityWindow $pair.run $pair.h
         if (-not [NimboQa.Native]::MoveWindow($pair.h,$pair.x,$area.Top+8,$w,$height,$true)) { throw 'Cannot arrange owned synthetic browser.' }
     }
     Start-Sleep -Milliseconds 300
+    Confirm-IdentityWindow $A $ha
+    Confirm-IdentityWindow $B $hb
     $ra=Get-QaWindowRect $A;$rb=Get-QaWindowRect $B
     if (-not $ra -or -not $rb -or $ra.IntersectsWith($rb)) { throw 'Owned identity windows overlap; no input sent.' }
     'ok: two independent owned browser windows arranged without overlap'
 }
 
-function Focus-IdentityWindow($Run,$Page,[switch]$AllowStartupTitle) {
-    $h=Get-IdentityWindow $Run $Page -AllowStartupTitle:$AllowStartupTitle
+function Recover-IdentityFocus($Run,$Peer=$null) {
+    # Only used after the existing foreground acquisition reports its
+    # specific focus failure. Never recover a failed page/title/paint check.
+    $h=Get-IdentityWindow $Run
     if ([NimboQa.Native]::GetForegroundWindow() -eq $h) { return }
-    Assert-QaAlive $Run
-    if ($Run.Root.StartTime.ToUniversalTime().Ticks -ne $Run.RootStart -or
-        $Run.Root.MainWindowHandle -ne $h -or
+    if ($Peer) { Arrange-IdentityWindows $Peer $Run }
+    Confirm-IdentityWindow $Run $h
+    if ([NimboQa.Native]::GetForegroundWindow() -ne $h -and
         -not [NimboProfileQa.Native]::ClickBrowser($h,$Run.Root.Id)) { throw 'Owned synthetic browser has no verified exposed point.' }
     $clock=[Diagnostics.Stopwatch]::StartNew()
     do {
-        Assert-QaAlive $Run
-        if ($Run.Root.MainWindowHandle -eq $h -and [NimboQa.Native]::GetForegroundWindow() -eq $h -and
-            [NimboProfileQa.Native]::BrowserOwned($h,$Run.Root.Id)) { return }
+        Confirm-IdentityWindow $Run $h
+        if ([NimboQa.Native]::GetForegroundWindow() -eq $h) { return }
         Start-Sleep -Milliseconds 100
     } while ($clock.Elapsed.TotalSeconds -lt 2)
     throw 'Verified synthetic browser click did not acquire foreground.'
 }
 
-function Check-Identity($Run, $Page, [string]$Name) {
-    # This does not replace the real page title, paint or fixture GET check.
-    Focus-IdentityWindow $Run $Page -AllowStartupTitle
-    $ready=Wait-QaPage $Run @($Page) $TimeoutSeconds (Join-Path $Evidence "$Name.png")
+function Ensure-IdentityFocus($Run,$Peer=$null) {
+    try { $null=Focus-QaWindow $Run }
+    catch {
+        if ($_.Exception.Message -cne 'Cannot acquire the owned browser window; refusing to send keyboard input.') { throw }
+        Recover-IdentityFocus $Run $Peer
+    }
+}
+
+function Check-Identity($Run, $Page, [string]$Name, $Peer=$null) {
+    try { $ready=Wait-QaPage $Run @($Page) $TimeoutSeconds (Join-Path $Evidence "$Name.png") }
+    catch {
+        if ($_.Exception.Message -cne 'Cannot acquire the owned browser window; refusing to send keyboard input.') { throw }
+        Recover-IdentityFocus $Run $Peer
+        $ready=Wait-QaPage $Run @($Page) $TimeoutSeconds (Join-Path $Evidence "$Name.png")
+    }
     if ($fixture.Count($Page.route) -lt 1) { throw "The real fixture was not requested: $Name" }
     $result.checks.Add([pscustomobject]@{name=$Name;status='pass';colour_share=$ready.colour_share;elapsed_ms=$ready.elapsed_ms;requests=$fixture.Count($Page.route)})
     "ok: $Name"
 }
 
-function Navigate-Identity($Run,$Page) {
+function Navigate-Identity($Run,$Page,$Peer=$null) {
     # Reuse the real address bar in the already-owned tab. URL is exclusively
     # the fixture's generated ASCII numeric-loopback route, never user input.
     if ($Page.url -cnotmatch '^http://127\.0\.0\.1:[0-9]+/identity-[a-zA-Z0-9_-]+\.html$') {
         throw 'Refusing to type any URL except the generated loopback fixture.'
     }
+    Ensure-IdentityFocus $Run $Peer
     Send-QaShortcut $Run '^l'
     Send-QaShortcut $Run ($Page.url+'{ENTER}')
 }
@@ -374,16 +402,13 @@ try {
 
     # B is a genuine second host process, on the SAME origin as A.
     $runB=Start-QaProcess $exe @('--profile',$profileB,$setB.url) $profileB
-    Arrange-IdentityWindows $runA $setA $runB $setB
-    Check-Identity $runB $setB 'profile-b-independent-positive-state'
+    Check-Identity $runB $setB 'profile-b-independent-positive-state' $runA
     Assert-QaAlive $runA
-    Focus-IdentityWindow $runA $setA
-    Navigate-Identity $runA $readA
-    Check-Identity $runA $readA 'profile-a-state-intact-while-b-running'
+    Navigate-Identity $runA $readA $runB
+    Check-Identity $runA $readA 'profile-a-state-intact-while-b-running' $runB
     Assert-QaAlive $runB
-    Focus-IdentityWindow $runB $setB
-    Navigate-Identity $runB $readB
-    Check-Identity $runB $readB 'profile-b-state-intact-while-a-running'
+    Navigate-Identity $runB $readB $runA
+    Check-Identity $runB $readB 'profile-b-state-intact-while-a-running' $runA
     try { Close-QaProcess $runB -RequireCleanExit } finally { $runB=$null }
     try { Close-QaProcess $runA -RequireCleanExit } finally { $runA=$null }
 
