@@ -224,7 +224,7 @@ pub(crate) async fn receive(
     status: StatusCode,
     headers: &HeaderMap,
     body: impl Stream<Item = io::Result<Bytes>> + Unpin,
-    cancellation: &CancellationListener,
+    cancellation: &Arc<CancellationListener>,
 ) {
     let url = request.current_url();
     let Some(source_webview) = request.target_webview_id else { return };
@@ -260,14 +260,19 @@ pub(crate) async fn receive(
     let Some(wake) = wake else { return };
     active.0 = Some(wake.clone());
     // Notify chrome without keeping the subscriber mutex locked.
+    let consent_deadline = tokio::time::Instant::now() + CONSENT_TIMEOUT;
     wake();
 
     let consent = tokio::select! {
-        approval = tokio::time::timeout(CONSENT_TIMEOUT, rx) => approval.ok().and_then(Result::ok),
+        biased;
         _ = wait_cancelled(cancellation, None) => None,
+        approval = tokio::time::timeout_at(consent_deadline, rx) => approval.ok().and_then(Result::ok),
     };
+    // Tokio can poll a ready approval at the deadline. Never start a disk
+    // factory if consent was not processed within its allotted window.
+    if tokio::time::Instant::now() >= consent_deadline || cancellation.cancelled() { return }
     let Some(Approval { max_bytes, factory, completion, cancelled }) = consent else { return };
-    let result = save(body, expected, max_bytes, factory, cancellation, &cancelled).await;
+    let result = save(body, expected, max_bytes, factory, cancellation.clone(), cancelled).await;
     let _ = completion.send(result);
 }
 
@@ -285,52 +290,103 @@ fn cancelled() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "download cancelled")
 }
 
+fn ensure_live(cancellation: &CancellationListener, local: &AtomicBool, deadline: tokio::time::Instant) -> io::Result<()> {
+    if is_cancelled(cancellation, Some(local)) {
+        return Err(cancelled());
+    }
+    if tokio::time::Instant::now() >= deadline {
+        return Err(io::Error::new(io::ErrorKind::TimedOut, "download transfer timeout"));
+    }
+    Ok(())
+}
+
 async fn save(
     mut body: impl Stream<Item = io::Result<Bytes>> + Unpin,
     expected: Option<u64>,
     max_bytes: u64,
     factory: Factory,
-    cancellation: &CancellationListener,
-    local: &AtomicBool,
+    cancellation: Arc<CancellationListener>,
+    local: Arc<AtomicBool>,
 ) -> io::Result<()> {
-    if is_cancelled(cancellation, Some(local)) {
-        return Err(cancelled());
-    }
-    let mut sink = tokio::task::spawn_blocking(factory).await.map_err(io::Error::other)??;
+    // Include queued blocking work and factory setup in the deadline. A
+    // filesystem operation already running is not forcibly interrupted, but
+    // once it returns no later chunk/commit may proceed after cancellation.
     let deadline = tokio::time::Instant::now() + TRANSFER_TIMEOUT;
+    ensure_live(&cancellation, &local, deadline)?;
+    let setup_cancellation = cancellation.clone();
+    let setup_local = local.clone();
+    let mut sink = tokio::task::spawn_blocking(move || {
+        ensure_live(&setup_cancellation, &setup_local, deadline)?;
+        factory()
+    }).await.map_err(io::Error::other)??;
     let mut received = 0u64;
     loop {
-        if is_cancelled(cancellation, Some(local)) {
-            return Err(cancelled());
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "download transfer timeout"));
-        }
+        ensure_live(&cancellation, &local, deadline)?;
         let until = deadline.min(tokio::time::Instant::now() + IDLE_TIMEOUT);
         let chunk = tokio::select! {
             result = tokio::time::timeout_at(until, body.next()) =>
                 result.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "download body timeout"))?,
-            _ = wait_cancelled(cancellation, Some(local)) => return Err(cancelled()),
+            _ = wait_cancelled(&cancellation, Some(&local)) => return Err(cancelled()),
         };
         let Some(chunk) = chunk else { break };
         let chunk = chunk?;
         received = received.checked_add(chunk.len() as u64)
             .filter(|length| *length <= max_bytes && expected.is_none_or(|expected| *length <= expected))
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "download exceeded length or limit"))?;
-        // Backpressure: one decoded chunk at a time; don't block Servo's
-        // networking workers on disk I/O or queue the whole download.
+        // Backpressure: one chunk at a time; don't block Servo networking.
+        // Check again on the blocking worker after any queue delay.
+        let chunk_cancellation = cancellation.clone();
+        let chunk_local = local.clone();
         sink = tokio::task::spawn_blocking(move || {
+            ensure_live(&chunk_cancellation, &chunk_local, deadline)?;
             sink.push(&chunk)?;
             Ok::<_, io::Error>(sink)
         }).await.map_err(io::Error::other)??;
     }
-    if is_cancelled(cancellation, Some(local)) {
-        return Err(cancelled());
-    }
+    ensure_live(&cancellation, &local, deadline)?;
     if expected.is_some_and(|length| received != length) {
         return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "download length mismatch"));
     }
-    // Commit point after successful transport EOF. An already-started disk
-    // publication cannot be rolled back by a late navigation cancellation.
-    tokio::task::spawn_blocking(move || sink.finish()).await.map_err(io::Error::other)?
+    // The commit point is on the blocking worker, not when the task is
+    // scheduled. Cancellation/deadline while queued must never publish.
+    // Once finish begins, a late cancellation cannot roll it back.
+    tokio::task::spawn_blocking(move || commit(sink, &cancellation, &local, deadline)).await.map_err(io::Error::other)?
+}
+
+fn commit(sink: Box<dyn ResponseSink>, cancellation: &CancellationListener, local: &AtomicBool,
+    deadline: tokio::time::Instant) -> io::Result<()> {
+    ensure_live(cancellation, local, deadline)?;
+    sink.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct Probe(Arc<AtomicBool>);
+    impl ResponseSink for Probe {
+        fn push(&mut self, _: &[u8]) -> io::Result<()> { Ok(()) }
+        fn finish(self: Box<Self>) -> io::Result<()> {
+            self.0.store(true, Ordering::Release);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn delayed_commit_does_not_publish_after_cancellation_or_deadline() {
+        let cancellation = CancellationListener::default();
+        let local = AtomicBool::new(true);
+        let finish_called = Arc::new(AtomicBool::new(false));
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        assert_eq!(commit(Box::new(Probe(finish_called.clone())), &cancellation, &local, deadline)
+            .unwrap_err().kind(), io::ErrorKind::Interrupted);
+        local.store(false, Ordering::Release);
+        let expired = tokio::time::Instant::now() - Duration::from_secs(1);
+        assert_eq!(commit(Box::new(Probe(finish_called.clone())), &cancellation, &local, expired)
+            .unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(!finish_called.load(Ordering::Acquire));
+        cancellation.cancel();
+        assert_eq!(commit(Box::new(Probe(finish_called.clone())), &cancellation, &local, deadline)
+            .unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert!(!finish_called.load(Ordering::Acquire));
+    }
 }

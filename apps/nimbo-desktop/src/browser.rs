@@ -39,15 +39,17 @@ const SELECT_RETRY: Duration = Duration::from_millis(150);
 pub enum Wake {
     Engine,
     Download,
-    Accessibility,
+    AccessibilityActivate,
+    AccessibilityDeactivate,
     AccessibilityAction(egui::accesskit::ActionRequest),
 }
 
 impl From<egui_winit::accesskit_winit::Event> for Wake {
     fn from(event: egui_winit::accesskit_winit::Event) -> Self {
         match event.window_event {
+            egui_winit::accesskit_winit::WindowEvent::InitialTreeRequested => Self::AccessibilityActivate,
+            egui_winit::accesskit_winit::WindowEvent::AccessibilityDeactivated => Self::AccessibilityDeactivate,
             egui_winit::accesskit_winit::WindowEvent::ActionRequested(request) => Self::AccessibilityAction(request),
-            _ => Self::Accessibility,
         }
     }
 }
@@ -211,7 +213,18 @@ impl Browser {
         match wake {
             Wake::Engine => self.pump(event_loop),
             Wake::Download => self.poll_downloads(),
-            Wake::Accessibility => self.refresh(),
+            Wake::AccessibilityActivate => {
+                // AccessKit asks asynchronously for an initial tree. egui
+                // starts with accessibility disabled, so merely repainting
+                // leaves the platform adapter's placeholder tree unchanged.
+                self.egui.egui_ctx().enable_accesskit();
+                self.refresh();
+            },
+            Wake::AccessibilityDeactivate => {
+                // Follow the native eframe integration: stop building tree
+                // updates when no assistive technology is using this adapter.
+                self.egui.egui_ctx().disable_accesskit();
+            },
             Wake::AccessibilityAction(request) => {
                 self.egui.on_accesskit_action_request(request);
                 self.refresh();
@@ -504,6 +517,7 @@ impl Browser {
     fn perform(&mut self, action: Action) {
         match action {
             Action::Go(destination) => {
+                self.cancel_active_tab_download();
                 let loadable = matches!(&destination, Destination::Web(url) if self.host.verdict(url) == Verdict::Allow);
                 let Some(tab) = self.tabs.active_mut() else { return };
                 tab.crashed = false;
@@ -552,15 +566,18 @@ impl Browser {
             },
             Action::Back => {
                 if let Some(view) = self.view().filter(|v| v.can_go_back()) {
+                    self.cancel_active_tab_download();
                     view.go_back(1);
                 }
             },
             Action::Forward => {
                 if let Some(view) = self.view().filter(|v| v.can_go_forward()) {
+                    self.cancel_active_tab_download();
                     view.go_forward(1);
                 }
             },
             Action::Reload => {
+                self.cancel_active_tab_download();
                 if let Some(view) = self.view() {
                     view.reload();
                 } else if let Some(tab) = self.tabs.active_mut() {
@@ -712,6 +729,17 @@ impl Browser {
         self.refresh();
     }
 
+    // Revalidate trusted browser chrome state both before and after the
+    // modal native file dialog. Switching tabs during a modal loop cannot
+    // authorize a response from the old tab.
+    #[cfg(windows)]
+    fn download_consent_valid(&self, tab: TabId, offer: &PendingDownload) -> bool {
+        !PUBLIC_WEB && !offer.expired()
+            && self.download_source_exists(tab, offer.source_webview())
+            && self.tabs.active().map(|entry| entry.id) == Some(tab)
+            && url::Url::parse(offer.source_url()).is_ok_and(|url| self.host.verdict(&url) == Verdict::Allow)
+    }
+
     fn confirm_download(&mut self) {
         #[cfg(windows)]
         {
@@ -719,9 +747,7 @@ impl Browser {
             let webview = offer.source_webview();
             // The requesting tab must be active while selecting the exact
             // destination; background pages can only display a pending offer.
-            if offer.expired() || !self.download_source_exists(tab, webview) ||
-                self.tabs.active().map(|entry| entry.id) != Some(tab) || PUBLIC_WEB
-            {
+            if !self.download_consent_valid(tab, &offer) {
                 self.state.download = None;
                 return;
             }
@@ -736,7 +762,7 @@ impl Browser {
                 return;
             };
             match crate::native_file_dialog::choose_download(owner, offer.suggestion()) {
-                Ok(Some(path)) if !offer.expired() => {
+                Ok(Some(path)) if self.download_consent_valid(tab, &offer) => {
                     // Selecting Save in the native dialog is explicit consent
                     // for this one path and original HTTP response.
                     match offer.approve(&path, MAX_BYTES) {
@@ -752,10 +778,25 @@ impl Browser {
                     }
                 }
                 Ok(None) => offer.reject(),
-                Ok(Some(_)) => self.state.notice = Some("A oferta de download expirou. Inicie novamente se desejar.".into()),
+                Ok(Some(_)) => {
+                    offer.reject();
+                    self.state.notice = Some("A oferta expirou ou a aba de origem mudou. Inicie novamente se desejar.".into());
+                },
                 Err(_) => self.state.notice = Some("Não foi possível selecionar o destino do download.".into()),
             }
             self.state.download = None;
+        }
+    }
+
+    fn cancel_active_tab_download(&mut self) {
+        let Some(tab) = self.tabs.active().map(|entry| entry.id) else { return };
+        if self.pending_download.as_ref().is_some_and(|(id, _)| *id == tab)
+            || self.active_download.as_ref().is_some_and(|(id, _, _)| *id == tab)
+        {
+            // A new navigation in the same WebView can retain its id.
+            // Reject immediately instead of waiting for the network's
+            // cancellation notification. Other tabs' downloads are untouched.
+            self.cancel_download();
         }
     }
 

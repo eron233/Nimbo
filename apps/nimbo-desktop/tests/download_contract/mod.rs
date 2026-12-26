@@ -38,7 +38,7 @@ fn answer(mut stream: TcpStream, seen: &Mutex<Vec<String>>) {
     let length = if path == "/truncated" { PAYLOAD.len()+10 } else { PAYLOAD.len() };
     let _ = write!(stream,
         "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nContent-Disposition: attachment; filename=\"local-fixture.txt\"\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n");
-    if path == "/slow" {
+    if matches!(path.as_str(), "/slow" | "/closed") {
         let _ = stream.write_all(&PAYLOAD[..5]);
         std::thread::sleep(std::time::Duration::from_secs(3));
         let _ = stream.write_all(&PAYLOAD[5..]);
@@ -149,5 +149,15 @@ pub(super) fn exercise(bench: &Bench) {
     assert!(!target.exists());
     assert_eq!(std::fs::read_dir(&fixture.0).unwrap().count(), 0, "cancelled stage must be removed");
     wait_idle(bench, &inbox);
+    // Browser/window destruction drops its only completion handle instead
+    // of polling a result. The broker must still cancel and clean the stage.
+    let _closing = bench.host.open(&bench.servo, Url::parse(&format!("{base}/closed")).unwrap());
+    let completion = offer(bench, &inbox).approve(&target, 1024).unwrap();
+    bench.spin("staged download before chrome close", |_| std::fs::read_dir(&fixture.0).unwrap().count() > 0);
+    drop(completion);
+    wait_idle(bench, &inbox);
+    assert!(!target.exists(), "closing the chrome before EOF must not publish");
+    assert_eq!(std::fs::read_dir(&fixture.0).unwrap().count(), 0, "dropped completion must clean its stage");
+    assert_eq!(seen.lock().unwrap().iter().filter(|path| *path == "/closed").count(), 1);
     println!("ok: original Servo attachment requires consent, streams once, rejects incomplete/oversized transfers and cancels active streams");
 }

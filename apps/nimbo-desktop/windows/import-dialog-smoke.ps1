@@ -96,6 +96,45 @@ function Get-HistoryFingerprint([string]$ProfilePath) {
     return 'absent'
 }
 
+function Save-QaPickerDiagnostic($Run, [IntPtr]$Window, [string]$TargetName) {
+    # Capture ONLY the verified synthetic browser Settings window, never the
+    # file picker or the surrounding desktop. No user profile was opened.
+    if ([NimboQa.Native]::GetForegroundWindow() -ne $Window -or
+        [NimboImportQa.Native]::OwnerPid($Window) -ne $Run.Root.Id -or
+        [NimboImportQa.Native]::Title($Window) -notlike 'Configurações*') { return }
+    $names=@('Importar favoritos do Chrome e do Edge','Importar favoritos de um arquivo HTML',
+             'Importar histórico do Chrome (JSON)','Exportar favoritos (HTML)','Exportar histórico (JSON)')
+    $controls=[Collections.Generic.List[object]]::new()
+    foreach ($name in $names) {
+        try {
+            $element=Get-Importer $Window $name
+            if ($element) {
+                $controls.Add([pscustomobject]@{name=$name;present=$true;enabled=$element.Current.IsEnabled;offscreen=$element.Current.IsOffscreen})
+            } else { $controls.Add([pscustomobject]@{name=$name;present=$false}) }
+        } catch {
+            $controls.Add([pscustomobject]@{name=$name;present=$false;uia_error=$_.Exception.GetType().Name})
+        }
+    }
+    $result.checks.Add([pscustomobject]@{name='picker-control-diagnostic';status='fail';requested=$TargetName;controls=$controls})
+    try {
+        $rect=Get-QaWindowRect $Run
+        if (-not $rect) { return }
+        $image=[Drawing.Bitmap]::new($rect.Width,$rect.Height)
+        $graphics=[Drawing.Graphics]::FromImage($image)
+        try {
+            if ([NimboQa.Native]::GetForegroundWindow() -ne $Window) { return }
+            $graphics.CopyFromScreen($rect.Location,[Drawing.Point]::Empty,$rect.Size)
+            if ([NimboQa.Native]::GetForegroundWindow() -eq $Window -and
+                [NimboImportQa.Native]::Title($Window) -like 'Configurações*') {
+                $image.Save((Join-Path $Evidence 'settings-picker-failure.png'),[Drawing.Imaging.ImageFormat]::Png)
+            }
+        } finally { $graphics.Dispose(); $image.Dispose() }
+    } catch {
+        # A diagnostics problem cannot turn a failed accessibility test green.
+        $result.checks.Add([pscustomobject]@{name='settings-screenshot';status='unavailable';error_type=$_.Exception.GetType().Name})
+    }
+}
+
 function Open-QaPicker($Run, [IntPtr]$Window, [string]$Name, [string]$Title) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $button = $null
@@ -105,7 +144,11 @@ function Open-QaPicker($Run, [IntPtr]$Window, [string]$Name, [string]$Title) {
         Start-Sleep -Milliseconds 200
     } while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds)
     if (-not $button -or -not $button.Current.IsEnabled -or $button.Current.IsOffscreen) {
-        throw 'The requested import button is missing, disabled or outside the viewport.'
+        Save-QaPickerDiagnostic $Run $Window $Name
+        $reason = if (-not $button) { 'not exposed in UI Automation' }
+                  elseif (-not $button.Current.IsEnabled) { 'disabled' }
+                  else { 'outside the viewport' }
+        throw "The import button '$Name' is $reason."
     }
     # Use the clickable point of this exact AccessKit button, only while the
     # expected browser is foreground and its own HWND is under the pointer.

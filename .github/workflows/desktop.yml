@@ -72,23 +72,65 @@ jobs:
       - name: Test numeric loopback QA fixture
         run: ./windows/test-qa-http-fixture.ps1
       - name: Gather the program and its libraries
+        id: package
         run: ./windows/package.ps1 -BuildMessages target/nimbo-build-messages.jsonl
+      # A prerequisite build/package failure still stops all GUI tests. Once
+      # the package is available, each independent acceptance check runs even
+      # if an earlier one fails. No continue-on-error: failures stay failures.
       - name: Open the window and check the screen
         id: smoke
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         run: ./windows/smoke.ps1
       - name: Verify portable package, real tab switching, recovery and private mode
+        id: portable
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         run: ./windows/portable-smoke.ps1 -ExclusiveDesktop
       - name: Verify import file dialog consent and cancellation
+        id: import_dialog
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         run: ./windows/import-dialog-smoke.ps1 -ExclusiveDesktop
       - name: Verify actual download save, refusal and native cancellation
+        id: download_dialog
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         run: ./windows/download-dialog-smoke.ps1 -ExclusiveDesktop
-      - name: Keep the screenshot
-        if: always() && steps.smoke.outcome != 'skipped'
+      - name: Prove rendering, blocking and the network gate with the real engine
+        id: engine
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: cargo +1.95.0 test --release --locked --test engine
+      - name: Record independent Windows QA outcomes
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        shell: pwsh
+        env:
+          QA_SMOKE: ${{ steps.smoke.outcome }}
+          QA_PORTABLE: ${{ steps.portable.outcome }}
+          QA_IMPORT: ${{ steps.import_dialog.outcome }}
+          QA_DOWNLOAD: ${{ steps.download_dialog.outcome }}
+          QA_ENGINE: ${{ steps.engine.outcome }}
+        run: |
+          $outcomes = [ordered]@{
+            smoke = $env:QA_SMOKE
+            portable_session = $env:QA_PORTABLE
+            import_dialog = $env:QA_IMPORT
+            download_dialog = $env:QA_DOWNLOAD
+            engine = $env:QA_ENGINE
+          }
+          New-Item -ItemType Directory -Force target/smoke | Out-Null
+          [ordered]@{schema=1; sha=$env:GITHUB_SHA; outcomes=$outcomes} |
+            ConvertTo-Json -Depth 4 | Set-Content -LiteralPath target/smoke/qa-outcomes.json -Encoding utf8
+          $summary = @('## Independent Windows QA', '', '| Check | Actual outcome |', '| --- | --- |')
+          foreach ($check in $outcomes.GetEnumerator()) {
+            $summary += "| $($check.Key) | $($check.Value) |"
+          }
+          $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          $failed = @($outcomes.GetEnumerator() | Where-Object Value -ne 'success')
+          if ($failed.Count) {
+            throw "Independent Windows QA not fully successful: $($failed.Key -join ', ')"
+          }
+      - name: Keep Windows QA evidence
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: windows-smoke
           path: apps/nimbo-desktop/target/smoke
+          if-no-files-found: error
           retention-days: 14
-      - name: Prove rendering, blocking and the network gate with the real engine
-        if: always() && steps.smoke.outcome != 'skipped'
-        run: cargo +1.95.0 test --release --locked --test engine

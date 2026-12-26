@@ -19,6 +19,7 @@ if (-not ('NimboDownloadQa.Native' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -57,6 +58,7 @@ namespace NimboDownloadQa {
     public sealed class Fixture : IDisposable {
         private readonly TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
         private readonly ConcurrentDictionary<string,int> seen = new ConcurrentDictionary<string,int>();
+        private readonly ConcurrentDictionary<string,long> started = new ConcurrentDictionary<string,long>();
         private readonly Task worker;
         private volatile bool stopping;
         public readonly byte[] Payload = Encoding.UTF8.GetBytes("Nimbo synthetic download fixture\n");
@@ -67,6 +69,11 @@ namespace NimboDownloadQa {
             worker = Task.Run(Run);
         }
         public int Count(string path) { int n; return seen.TryGetValue(path, out n) ? n : 0; }
+        public double AgeSeconds(string path) {
+            long ticks;
+            return started.TryGetValue(path, out ticks) ?
+                (Stopwatch.GetTimestamp() - ticks) / (double)Stopwatch.Frequency : Double.PositiveInfinity;
+        }
         private void Run() {
             while (!stopping) {
                 TcpClient client;
@@ -90,6 +97,7 @@ namespace NimboDownloadQa {
                             bool attachment = path == "/save" || path == "/cancel" ||
                                               path == "/existing" || path == "/reject";
                             if (attachment) {
+                                started.TryAdd(path, Stopwatch.GetTimestamp());
                                 seen.AddOrUpdate(path, 1, (_, n) => n + 1);
                                 byte[] header = Encoding.ASCII.GetBytes(
                                     "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n" +
@@ -173,6 +181,40 @@ function Is-OwnedSaveDialog([IntPtr]$Dialog,[IntPtr]$Browser,[int]$OwnerPid) {
         [NimboDownloadQa.Native]::Title($Dialog) -ceq 'Salvar download'
 }
 
+# Record only synthetic browser chrome control metadata, never enumerate the
+# native file dialog's file listings. This makes AccessKit failures actionable.
+function Get-QaOfferDiagnostics($Run,[IntPtr]$Browser,[string]$Url) {
+    try {
+        if ([NimboDownloadQa.Native]::OwnerPid($Browser) -ne $Run.Root.Id) {
+            return [pscustomobject]@{error='Browser HWND no longer owned'}
+        }
+        $root = [Windows.Automation.AutomationElement]::FromHandle($Browser)
+        $control = [Windows.Automation.PropertyCondition]::new(
+            [Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [Windows.Automation.ControlType]::Button)
+        $buttons = $root.FindAll([Windows.Automation.TreeScope]::Descendants,$control)
+        $details = @(
+            for ($i=0; $i -lt [Math]::Min($buttons.Count,40); $i++) {
+                $b = $buttons[$i].Current
+                [pscustomobject]@{name=$b.Name;enabled=$b.IsEnabled;offscreen=$b.IsOffscreen}
+            }
+        )
+        $source = Find-Element $Browser "Origem: $Url"
+        [pscustomobject]@{title=$Run.Root.MainWindowTitle;button_count=$buttons.Count;source_found=[bool]$source;buttons=$details}
+    } catch {
+        [pscustomobject]@{error=$_.Exception.Message}
+    }
+}
+function Assert-QaOfferLive($Fixture,[string]$Route) {
+    # Start from the original GET, not forward-looking timer guesses. Using
+    # 22s is intentionally stricter than the broker's 25s consent window.
+    # In particular an existing-destination case must not pass merely because
+    # an otherwise accepted Save expired while the automation was delayed.
+    if ($Fixture.Count($Route) -ne 1 -or $Fixture.AgeSeconds($Route) -ge 22) {
+        throw 'Original attachment offer is missing, repeated or too close to expiry; refusing input.'
+    }
+}
+
 function Wait-DownloadOffer($Run,[IntPtr]$Browser,[string]$Url) {
     # Offer expiry is 25 seconds on the trusted broker. Do not extend it for QA.
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -187,6 +229,8 @@ function Wait-DownloadOffer($Run,[IntPtr]$Browser,[string]$Url) {
         } catch [Windows.Automation.ElementNotAvailableException] { }
         Start-Sleep -Milliseconds 100
     } while ($clock.Elapsed.TotalSeconds -lt 20)
+    $diagnostic = Get-QaOfferDiagnostics $Run $Browser $Url
+    $script:caseDiagnostic = $diagnostic
     throw 'The local attachment did not expose the browser-owned source and Save offer.'
 }
 
@@ -197,7 +241,7 @@ function Wait-SaveDialog($Run,[IntPtr]$Browser) {
         $dialog = [NimboQa.Native]::GetForegroundWindow()
         if (Is-OwnedSaveDialog $dialog $Browser $Run.Root.Id) { return $dialog }
         Start-Sleep -Milliseconds 100
-    } while ($clock.Elapsed.TotalSeconds -lt 5)
+    } while ($clock.Elapsed.TotalSeconds -lt 8)
     throw 'The expected owned native Save dialog did not open.'
 }
 
@@ -213,35 +257,55 @@ function Wait-BrowserReturn($Run,[IntPtr]$Browser,[IntPtr]$Dialog) {
     throw 'Save dialog did not close back to the owned browser; no further input sent.'
 }
 
-function Set-SyntheticDestination($Run,[IntPtr]$Browser,[IntPtr]$Dialog,[string]$Path) {
+function Set-SyntheticDestination($Run,[IntPtr]$Browser,[IntPtr]$Dialog,[string]$Path,[string]$Folder,$Fixture,[string]$Route) {
+    $folderPath = (Resolve-Path -LiteralPath $Folder).Path
+    if (($folderPath -cne [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($Path))) -or
+        [IO.Path]::GetFileName($Path) -cne 'user-selected.txt' -or
+        [IO.Path]::GetDirectoryName($folderPath) -cne (Resolve-Path -LiteralPath $scratch).Path) {
+        throw 'Refusing to enter a destination outside the exact synthetic case folder.'
+    }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $edit = $null; $save = $null
+    $editType = [Windows.Automation.ControlType]::Edit
+    $editCondition = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ControlTypeProperty,$editType)
+    # ID 1148 is the Common Item Dialog file-name control (possibly itself an
+    # Edit, or a host containing that Edit); accept only known control IDs.
+    # FileNameControlHost covers variants. Do not accept a bare generic edit
+    # ID: choosing the wrong field could leave the default destination active.
+    do {
+        Assert-QaOfferLive $Fixture $Route
+        if ([NimboQa.Native]::GetForegroundWindow() -ne $Dialog -or
+            -not (Is-OwnedSaveDialog $Dialog $Browser $Run.Root.Id)) {
+            throw 'Save dialog lost ownership/foreground before selecting destination.'
+        }
+        $edit=$null; $save=$null
+        foreach ($id in @('1148','FileNameControlHost')) {
+            $hostElement = Find-Element $Dialog $id -Id
+            if (-not $hostElement) { continue }
+            if ($hostElement.Current.ControlType -eq $editType) { $edit = $hostElement; break }
+            $edits = $hostElement.FindAll([Windows.Automation.TreeScope]::Descendants,$editCondition)
+            if ($edits.Count -eq 1) { $edit = $edits[0]; break }
+        }
+        $save = Find-Element $Dialog '1' ([Windows.Automation.ControlType]::Button) -Id
+        if ($edit -and $save -and $edit.Current.IsEnabled -and $save.Current.IsEnabled) { break }
+        Start-Sleep -Milliseconds 100
+    } while ($clock.Elapsed.TotalSeconds -lt 4)
+    if (-not $edit -or -not $save -or $edit.Current.ProcessId -ne $Run.Root.Id -or
+        -not $edit.Current.IsEnabled -or $edit.Current.IsOffscreen -or
+        $save.Current.ProcessId -ne $Run.Root.Id -or -not $save.Current.IsEnabled -or $save.Current.IsOffscreen) {
+        throw 'Cannot identify the expected native filename editor / Save button (1148 / FileNameControlHost and ID 1); no path entered.'
+    }
+    Assert-QaOfferLive $Fixture $Route
     if ([NimboQa.Native]::GetForegroundWindow() -ne $Dialog -or
         -not (Is-OwnedSaveDialog $Dialog $Browser $Run.Root.Id)) {
-        throw 'Save dialog lost ownership/foreground before selecting destination.'
+        throw 'Save dialog lost ownership before entering path.'
     }
-    # Common Item Dialog file-name host, with the known native Edit ID as a
-    # strict fallback. Never type into an arbitrary edit/search field.
-    $filenameHost = Find-Element $Dialog 'FileNameControlHost' -Id
-    $edit = $null
-    if ($filenameHost) {
-        $editCondition = [Windows.Automation.PropertyCondition]::new(
-            [Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Edit)
-        $edits = $filenameHost.FindAll([Windows.Automation.TreeScope]::Descendants,$editCondition)
-        if ($edits.Count -eq 1) { $edit = $edits.Item(0) }
-    }
-    if (-not $edit) {
-        $edit = Find-Element $Dialog '1001' ([Windows.Automation.ControlType]::Edit) -Id
-    }
-    if (-not $edit -or $edit.Current.ProcessId -ne $Run.Root.Id -or -not $edit.Current.IsEnabled) {
-        throw 'Cannot identify the expected native filename editor; no path entered.'
-    }
-    $value = $null
-    if (-not $edit.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$value) -or
-        $value.Current.IsReadOnly) {
-        throw 'Native filename editor does not expose writable ValuePattern.'
-    }
+    $value = [Windows.Automation.ValuePattern]$edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+    if ($value.Current.IsReadOnly) { throw 'Native filename editor is read-only.' }
     $value.SetValue($Path)
     if ($value.Current.Value -cne $Path) { throw 'Native dialog did not retain the exact synthetic destination.' }
-    $save = Find-Element $Dialog '1' ([Windows.Automation.ControlType]::Button) -Id
+    Assert-QaOfferLive $Fixture $Route
     Click-OwnedElement $save $Dialog $Run.Root.Id
 }
 
@@ -261,80 +325,116 @@ try {
     $fixture = [NimboDownloadQa.Fixture]::new()
     $expectedHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($fixture.Payload))
     foreach ($case in @('save','cancel','existing','reject')) {
-        $profile = Join-Path $scratch "profile-$case"
-        $folder = (New-Item -ItemType Directory -Path (Join-Path $scratch "files-$case")).FullName
-        $target = Join-Path $folder 'user-selected.txt'
-        $beforeHash = $null
-        if ($case -eq 'existing') {
-            [IO.File]::WriteAllText($target,'pre-existing sentinel: do not overwrite')
-            $beforeHash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
-        }
-        $url = "http://127.0.0.1:$($fixture.Port)/$case"
-        $run = Start-QaProcess $exe @('--profile',$profile,$url) $profile
-        $browser = Focus-QaWindow $run -Seconds $StartupSeconds
-        $choose = Wait-DownloadOffer $run $browser $url
-        if ($fixture.Count("/$case") -ne 1) { throw "Expected exactly one original HTTP request for $case." }
-        $initialFiles = @(Get-ChildItem -LiteralPath $folder -Force).Count
-        if ($initialFiles -ne $(if ($case -eq 'existing') { 1 } else { 0 })) {
-            throw 'A file appeared before explicit consent.'
-        }
-        if ($case -eq 'reject') {
-            $reject = Find-Element $browser 'Recusar' ([Windows.Automation.ControlType]::Button)
-            Click-OwnedElement $reject $browser $run.Root.Id
-        } else {
-            Click-OwnedElement $choose $browser $run.Root.Id
-            $dialog = Wait-SaveDialog $run $browser
-            if ($case -eq 'cancel') {
-                if ([NimboQa.Native]::GetForegroundWindow() -ne $dialog -or
-                    -not (Is-OwnedSaveDialog $dialog $browser $run.Root.Id)) {
-                    throw 'Save dialog lost ownership before cancellation.'
-                }
-                [Windows.Forms.SendKeys]::SendWait('{ESC}')
+        $caseResult=[ordered]@{name=$case;status='running';stage='prepare';requests=0}
+        $script:caseDiagnostic=$null
+        $run=$null
+        $folder=$null
+        try {
+            if (Get-Process nimbo -ErrorAction SilentlyContinue) {
+                throw 'An earlier case left a browser process; refusing any additional GUI input.'
+            }
+            $profile = Join-Path $scratch "profile-$case"
+            $folder = (New-Item -ItemType Directory -Path (Join-Path $scratch "files-$case")).FullName
+            $target = Join-Path $folder 'user-selected.txt'
+            $beforeHash = $null
+            if ($case -eq 'existing') {
+                [IO.File]::WriteAllText($target,'pre-existing sentinel: do not overwrite')
+                $beforeHash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
+            }
+            $url = "http://127.0.0.1:$($fixture.Port)/$case"
+            $run = Start-QaProcess $exe @('--profile',$profile,$url) $profile
+            $browser = Focus-QaWindow $run -Seconds $StartupSeconds
+            $caseResult.stage='wait-offer'
+            $choose = Wait-DownloadOffer $run $browser $url
+            Assert-QaOfferLive $fixture "/$case"
+            if ($fixture.Count("/$case") -ne 1) { throw "Expected exactly one original HTTP request for $case." }
+            $initialFiles = @(Get-ChildItem -LiteralPath $folder -Force).Count
+            if ($initialFiles -ne $(if ($case -eq 'existing') { 1 } else { 0 })) {
+                throw 'A file appeared before explicit consent.'
+            }
+            $caseResult.stage='consent'
+            if ($case -eq 'reject') {
+                Assert-QaOfferLive $fixture "/$case"
+                $reject = Find-Element $browser 'Recusar' ([Windows.Automation.ControlType]::Button)
+                Click-OwnedElement $reject $browser $run.Root.Id
             } else {
-                Set-SyntheticDestination $run $browser $dialog $target
-            }
-            Wait-BrowserReturn $run $browser $dialog
-        }
-        switch ($case) {
-            'save' {
-                Wait-Notice $run $browser "Arquivo salvo ($($fixture.Payload.Length) bytes)."
-                if (-not (Test-Path -LiteralPath $target -PathType Leaf) -or
-                    (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -cne $expectedHash) {
-                    throw 'Saved bytes differ from the original response.'
+                Assert-QaOfferLive $fixture "/$case"
+                Click-OwnedElement $choose $browser $run.Root.Id
+                $dialog = Wait-SaveDialog $run $browser
+                if ($case -eq 'cancel') {
+                    Assert-QaOfferLive $fixture "/$case"
+                    if ([NimboQa.Native]::GetForegroundWindow() -ne $dialog -or
+                        -not (Is-OwnedSaveDialog $dialog $browser $run.Root.Id)) {
+                        throw 'Save dialog lost ownership before cancellation.'
+                    }
+                    [Windows.Forms.SendKeys]::SendWait('{ESC}')
+                } else {
+                    Set-SyntheticDestination $run $browser $dialog $target $folder $fixture "/$case"
                 }
-                $motw = Get-Content -LiteralPath $target -Stream Zone.Identifier -Raw
-                if ($motw -notmatch '(?m)^ZoneId=3\s*$') { throw 'Saved response lacks Internet Zone mark.' }
+                Wait-BrowserReturn $run $browser $dialog
             }
-            'existing' {
-                Wait-Notice $run $browser 'Destino inválido, já existente ou oferta expirada. Nenhum arquivo foi substituído.'
-                if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -cne $beforeHash) {
-                    throw 'The pre-existing synthetic destination was replaced.'
+            $caseResult.stage='verify-result'
+            switch ($case) {
+                'save' {
+                    Wait-Notice $run $browser "Arquivo salvo ($($fixture.Payload.Length) bytes)."
+                    if (-not (Test-Path -LiteralPath $target -PathType Leaf) -or
+                        (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -cne $expectedHash) {
+                        throw 'Saved bytes differ from the original response.'
+                    }
+                    $motw = Get-Content -LiteralPath $target -Stream Zone.Identifier -Raw
+                    if ($motw -notmatch '(?m)^ZoneId=3\s*$') { throw 'Saved response lacks Internet Zone mark.' }
+                }
+                'existing' {
+                    Wait-Notice $run $browser 'Destino inválido, já existente ou oferta expirada. Nenhum arquivo foi substituído.'
+                    if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -cne $beforeHash) {
+                        throw 'The pre-existing synthetic destination was replaced.'
+                    }
+                }
+                default {
+                    # Require the offer itself to have disappeared before closing.
+                    $clock = [Diagnostics.Stopwatch]::StartNew()
+                    do {
+                        Assert-QaAlive $run
+                        $pending=$null
+                        try { $pending = Find-Element $browser 'Escolher destino…' ([Windows.Automation.ControlType]::Button) }
+                        catch [Windows.Automation.ElementNotAvailableException] { }
+                        if (-not $pending) { break }
+                        Start-Sleep -Milliseconds 100
+                    } while ($clock.Elapsed.TotalSeconds -lt 5)
+                    if ($pending) { throw 'The declined attachment offer was not removed.' }
                 }
             }
-            default {
-                # Require the offer itself to have disappeared before closing.
-                $clock = [Diagnostics.Stopwatch]::StartNew()
-                do {
-                    Assert-QaAlive $run
-                    $pending = Find-Element $browser 'Escolher destino…' ([Windows.Automation.ControlType]::Button)
-                    if (-not $pending) { break }
-                    Start-Sleep -Milliseconds 100
-                } while ($clock.Elapsed.TotalSeconds -lt 5)
-                if ($pending) { throw 'The declined attachment offer was not removed.' }
+            try { Close-QaProcess $run -RequireCleanExit } finally { $run=$null }
+            $files = @(Get-ChildItem -LiteralPath $folder -Force)
+            $expectedFiles = if ($case -in @('save','existing')) { 1 } else { 0 }
+            if ($files.Count -ne $expectedFiles -or $fixture.Count("/$case") -ne 1) {
+                throw "Unexpected extra file, incomplete staging file or repeated network request for $case."
+            }
+            $caseResult.status='pass'
+            $caseResult.stage='complete'
+            $caseResult.files=$files.Count
+            $caseResult.payload_sha256=if ($case -eq 'save') { $expectedHash } else { $null }
+            $caseResult.existing_sha256=if ($case -eq 'existing') { $beforeHash } else { $null }
+        } catch {
+            $caseResult.status='fail'
+            $caseResult.error=$_.Exception.Message
+            if ($script:caseDiagnostic) { $caseResult.uia=$script:caseDiagnostic }
+            Write-Warning "Download GUI case $case failed at $($caseResult.stage): $($caseResult.error)"
+        } finally {
+            try {
+                if ($run) { Close-QaProcess $run -RequireCleanExit }
+            } catch {
+                $caseResult.status='fail'
+                $caseResult.cleanup_error=$_.Exception.Message
+            } finally {
+                $run=$null
+                $caseResult.requests=$fixture.Count("/$case")
+                $result.cases.Add([pscustomobject]$caseResult)
             }
         }
-        try { Close-QaProcess $run -RequireCleanExit } finally { $run=$null }
-        $files = @(Get-ChildItem -LiteralPath $folder -Force)
-        $expectedFiles = if ($case -in @('save','existing')) { 1 } else { 0 }
-        if ($files.Count -ne $expectedFiles -or $fixture.Count("/$case") -ne 1) {
-            throw "Unexpected extra file, incomplete staging file or repeated network request for $case."
-        }
-        $result.cases.Add([pscustomobject]@{
-            name=$case; status='pass'; requests=$fixture.Count("/$case"); files=$files.Count
-            payload_sha256=if ($case -eq 'save') { $expectedHash } else { $null }
-            existing_sha256=if ($case -eq 'existing') { $beforeHash } else { $null }
-        })
     }
+    $failed=@($result.cases | Where-Object status -ne 'pass')
+    if ($failed.Count) { throw "Download GUI cases not fully successful: $($failed.name -join ', ')" }
     $result.status='pass'
     'ok: browser-owned local download Save, native cancellation, no overwrite, explicit refusal and one request per transfer'
 } catch {
@@ -345,10 +445,12 @@ try {
         if ($run) { Close-QaProcess $run }
     } finally {
         try { if ($fixture) { $fixture.Dispose() } }
+        catch { $result.status='fail'; $result.cleanup_error=$_.Exception.Message; throw }
         finally {
-            $result.finished_utc=[DateTime]::UtcNow.ToString('o')
-            $result | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $Evidence 'download-dialog-results.json') -Encoding utf8
-            Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
+            try {
+                $result.finished_utc=[DateTime]::UtcNow.ToString('o')
+                $result | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $Evidence 'download-dialog-results.json') -Encoding utf8
+            } finally { Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue }
         }
     }
 }

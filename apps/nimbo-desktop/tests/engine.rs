@@ -18,6 +18,7 @@ use winit::dpi::PhysicalSize;
 
 mod servo_contracts;
 mod download_contract;
+mod web_contracts;
 
 const LIMIT: Duration = Duration::from_secs(30);
 
@@ -240,6 +241,7 @@ fn main() {
 
     servo_contracts::exercise(&bench, &base);
     download_contract::exercise(&bench);
+    web_contracts::exercise(&bench);
 
     let direct = format!("{outside}/direct");
     bench.complete.set(false);

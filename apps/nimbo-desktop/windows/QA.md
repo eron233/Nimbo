@@ -176,3 +176,32 @@ de propósito. Nenhum gate foi relaxado.
 **Estado de evidência:** prova do fixture e sintaxe PowerShell verificadas
 isoladamente; a execução das interfaces reais continua dependente da CI
 Windows x64 com desktop interativo.
+
+## Cobertura de compatibilidade do motor
+
+A próxima rodada do teste `cargo test --release --locked --test engine`
+inclui um fixture HTTP sintético separado, limitado a `127.0.0.1` sem
+document-root, para validar Fetch/JSON, CORS entre duas origens loopback,
+execução de um módulo WebAssembly mínimo e submissão real de formulário POST.
+O servidor e seus limites foram conferidos isoladamente; cada resultado do
+motor será atribuído à execução Windows correspondente, não presumido.
+
+O próximo nível de homologação, após estabilizar a interface e manter o gate
+de produção fechado, é fixar a revisão do [Web Platform Tests](https://web-platform-tests.org/running-tests/from-local-system.html)
+e a revisão do Servo, rodando a infraestrutura em Windows x64. O Nimbo não é
+o servoshell: precisa de adaptador de teste para seus WebViews reais (por
+exemplo, interface WebDriver ou runner Rust disponível apenas em builds de QA).
+Não publicar DevTools/controle remoto de teste na distribuição. Resoluções,
+portas e certificados de teste devem estar restritos ao servidor descartável
+local; não modificar DNS, certificados ou hosts da máquina do usuário nem
+abrir o gate público para rodar WPT. Começar com DOM, HTML/forms, CSS,
+Promise/Fetch/CORS, cache/storage e ampliar para reftests/testdriver. Relatar
+PASS/FAIL/TIMEOUT/CRASH/SKIP e o SHA exato; comparar com outro navegador no
+mesmo ambiente quando útil. Resultado upstream em wpt.fyi não é resultado
+do Nimbo. Referências: [testes Servo](https://book.servo.org/contributing/testing.html),
+[Servodriver](https://book.servo.org/design-documentation/servodriver.html).
+
+Sites públicos e fluxos com login só entram na homologação depois de
+confirmar o isolamento e a mediação dos recursos de runtime, usando contas
+sintéticas autorizadas para autenticação. Não importar tokens ou cookies
+de outros navegadores.
