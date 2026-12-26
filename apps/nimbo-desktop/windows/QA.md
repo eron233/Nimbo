@@ -52,6 +52,17 @@ interativo ou falha de ativação é uma limitação de homologação.
 
 ## Comparação Nimbo x Chrome no mesmo Windows
 
+A workflow independente `windows-comparison.yml` executa este mesmo harness em
+Windows 2022 hospedado, com Chrome já instalado no runner, sem download ou
+substituição. Faz duas rodadas alternadas por contagem de 1, 3 e 10 abas, perfis
+novos descartáveis, cinco amostras e intervalos de dois segundos, tudo em
+loopback. Não altera a aceitação funcional nem a trava de internet do Nimbo.
+Evidência separada inclui hashes, JSON bruto e CSV apenas se calculável.
+Se houver amostras inconclusivas, o job sinaliza isso e preserva as evidências;
+cada métrica deve ser interpretada apenas para pares elegíveis. Não é teste no
+hardware i3-2120, em sites públicos, nem uma promessa de consumo menor.
+
+
 `compare-chrome.ps1` não roda na CI por padrão: o hardware do runner não é a
 máquina de referência. Execute no hardware Windows que deseja medir, com
 desktop exclusivo, sem aplicações concorrentes e com ambos os navegadores

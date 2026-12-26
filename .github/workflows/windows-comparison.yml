@@ -1,0 +1,101 @@
+name: Nimbo vs Chrome (Windows hosted, synthetic)
+on:
+  push:
+    branches: [dev]
+    paths:
+      - '.github/workflows/windows-comparison.yml'
+      - 'apps/nimbo-desktop/windows/compare-chrome.ps1'
+      - 'apps/nimbo-desktop/windows/qa-metrics.ps1'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-comparison-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  compare:
+    # Disposable runner only. This is separate from functional acceptance,
+    # and is NOT a result on the i3-2120 reference machine.
+    runs-on: windows-2022
+    timeout-minutes: 120
+    defaults:
+      run:
+        working-directory: apps/nimbo-desktop
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: 1
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Select preinstalled Chrome
+        id: chrome
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force target/compare-windows | Out-Null
+          $candidates = @(
+            (Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe')
+            (Join-Path ${env:ProgramFiles(x86)} 'Google\Chrome\Application\chrome.exe')
+          ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }
+          if (-not $candidates) {
+            throw 'Chrome is not preinstalled on this runner; comparison unavailable. No download or substitute.'
+          }
+          $chrome = (Resolve-Path -LiteralPath @($candidates)[0]).Path
+          if (Get-Process nimbo,chrome -ErrorAction SilentlyContinue) {
+            throw 'A browser is already running: this run will not stop or interact with it.'
+          }
+          "exe=$chrome" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+          [ordered]@{
+            sha=$env:GITHUB_SHA; scope='hosted Windows, synthetic local pages only'
+            chrome_file_version=(Get-Item -LiteralPath $chrome).VersionInfo.FileVersion
+            chrome_sha256=(Get-FileHash -LiteralPath $chrome -Algorithm SHA256).Hash
+          } | ConvertTo-Json | Set-Content -LiteralPath target/compare-windows/runner.json -Encoding utf8
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.95.0 --profile minimal
+      - name: Restore compiled dependencies
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.cargo/registry
+            apps/nimbo-desktop/target/release
+          key: desktop-windows-2022-1.95.0-deps-v2-${{ hashFiles('apps/nimbo-desktop/Cargo.lock', 'apps/nimbo-desktop/Cargo.toml') }}
+          restore-keys: desktop-windows-2022-1.95.0-
+      - name: Build the same locked desktop binary
+        shell: pwsh
+        run: |
+          cargo +1.95.0 build --release --locked --all-targets --message-format=json-render-diagnostics |
+            Tee-Object -FilePath target/nimbo-build-messages.jsonl | Out-Null
+          $cargoExit = $LASTEXITCODE
+          if ($cargoExit -ne 0) {
+            Get-Content target/nimbo-build-messages.jsonl | ForEach-Object {
+              try {
+                $entry = $_ | ConvertFrom-Json
+                if ($entry.reason -eq 'compiler-message' -and $entry.message.rendered) {
+                  Write-Host $entry.message.rendered
+                }
+              } catch {}
+            }
+            throw "Cargo build failed: $cargoExit"
+          }
+      - name: Package and verify the actual executable
+        run: ./windows/package.ps1 -BuildMessages target/nimbo-build-messages.jsonl
+      - name: Run two paired rounds of 1, 3 and 10 local tabs
+        shell: pwsh
+        env:
+          CHROME_EXE: ${{ steps.chrome.outputs.exe }}
+        run: |
+          ./windows/compare-chrome.ps1 -ExclusiveDesktop -ChromeExe $env:CHROME_EXE -TabCounts 1,3,10 -Rounds 2 -ProfileModes fresh -SettleSeconds 5 -InterRunSeconds 3 -Samples 5 -SampleSeconds 2
+          $reports = @(Get-ChildItem -LiteralPath target/compare-windows -Filter comparison.json -File -Recurse)
+          if ($reports.Count -ne 1) { throw 'Expected exactly one comparison report.' }
+          $result = Get-Content -LiteralPath $reports[0].FullName -Raw | ConvertFrom-Json
+          "Hosted Windows synthetic comparison status: $($result.status)" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          if ($result.status -ne 'complete') {
+            throw "Not all metrics have two valid pairs: $($result.status). Inspect eligible metrics independently."
+          }
+      - name: Keep comparison evidence even if inconclusive
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-hosted-comparison
+          path: apps/nimbo-desktop/target/compare-windows
+          if-no-files-found: warn
+          retention-days: 14
