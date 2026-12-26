@@ -1,6 +1,6 @@
 # Run only in an authorized, disposable Windows validation runner.
 # Downloads the locked ipc-channel release, validates the crate checksum,
-# applies the local experimental bootstrap-only patch, and runs the lab.
+# applies the local experimental patches and desktop shutdown regression, then runs the lab.
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 if ($env:OS -ne "Windows_NT") { throw "Windows validation only" }
@@ -8,7 +8,8 @@ Set-Location $PSScriptRoot
 $patches = @(
     (Join-Path $PSScriptRoot "ipc-channel-0.23.2-bootstrap.patch"),
     (Join-Path $PSScriptRoot "ipc-channel-0.23.2-content.patch"),
-    (Join-Path $PSScriptRoot "ipc-channel-0.23.2-runtime.patch")
+    (Join-Path $PSScriptRoot "ipc-channel-0.23.2-runtime.patch"),
+    (Join-Path $PSScriptRoot "ipc-channel-0.23.2-shutdown.patch")
 )
 $vendor = Join-Path $PSScriptRoot "vendor"
 $destination = Join-Path $vendor "ipc-channel-0.23.2"
@@ -39,6 +40,10 @@ if (-not (Test-Path $destination)) {
                 if ($LASTEXITCODE -ne 0) { throw "ipc-channel patch application failed" }
             }
         } finally { Pop-Location }
+        # Match the desktop regression on the exact patched lab crate, before
+        # moving it beneath the separate lab Cargo workspace.
+        cargo +1.95.0 test --locked --manifest-path (Join-Path $source "Cargo.toml") --target x86_64-pc-windows-msvc --lib receiver_set_drop_drains_completed_and_pending_reads
+        if ($LASTEXITCODE -ne 0) { throw "IPC receiver shutdown regression failed" }
         if (-not (Test-Path $vendor)) { New-Item -ItemType Directory -Path $vendor | Out-Null }
         Move-Item -Path $source -Destination $destination
     } finally { Remove-Item -LiteralPath $stage -Recurse -Force }

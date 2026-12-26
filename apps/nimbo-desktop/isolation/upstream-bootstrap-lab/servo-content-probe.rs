@@ -268,11 +268,23 @@ fn render_received_document() -> io::Result<()> {
     RENDER_STAGE.store(9, Ordering::SeqCst);
     spin_render(&servo, &host, deadline, || pix([20,180,60]), &mut |_| {})?;
     RENDER_STAGE.store(10, Ordering::SeqCst);
+    // Host events can own WebView clones; release them before dropping the
+    // last view handle so Servo issues its normal CloseWebView request.
+    drop(host.take_events());
     drop(view);
+    // Give normal close messages a bounded drain window before engine exit.
+    // No rendering/callback is replayed after the last owned view is dropped.
+    let close_deadline = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < close_deadline {
+        servo.spin_event_loop();
+        drop(host.take_events());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    drop(host.take_events());
+    drop(host);
     RENDER_STAGE.store(11, Ordering::SeqCst);
     drop(servo);
     RENDER_STAGE.store(12, Ordering::SeqCst);
-    drop(host);
     drop(context);
     RENDER_STAGE.store(13, Ordering::SeqCst);
     Ok(())

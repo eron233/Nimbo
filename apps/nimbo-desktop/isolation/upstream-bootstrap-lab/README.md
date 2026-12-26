@@ -165,6 +165,8 @@ JavaScript deve alterar a cor; a segunda leitura real verifica a alteração.
 O pai exige término com código zero e o marcador de renderização. Não há
 bitmap fabricado ou renderização feita fora do AppContainer.
 
+A [rodada Windows de `10ee86d`](https://github.com/eron233/Nimbo/actions/runs/51948888421) chegou ao estágio 11 (encerramento do motor), após conferir todos os pixels e a interação JavaScript. O watchdog encerrou com falha, portanto o ciclo integral ainda não passou. O laboratório agora aplica também a mesma correção de vida útil de leituras IOCP já testada no desktop, com seu teste de regressão no pacote gerado; drena eventos e encerra a WebView antes de solicitar o encerramento normal do Servo. A validação Windows da correção continua pendente.
+
 Essa prova separada mede viabilidade de execução isolada da instância completa,
 não o modelo de produção de renderizadores por origem. Não comprova navegação
 pública, IPC normal isolado, compatibilidade geral, acesso seguro a recursos
