@@ -199,7 +199,47 @@ function Test-QaAttachmentWindow($Run,[IntPtr]$Browser) {
         $Run.Root.StartTime.ToUniversalTime().Ticks -eq $Run.RootStart -and
         $Run.Root.MainWindowHandle -eq $Browser -and
         [NimboDownloadQa.Native]::OwnerPid($Browser) -eq $Run.Root.Id -and
-        $Run.Root.MainWindowTitle -ceq 'Nova aba – Nimbo'
+        $Run.Root.MainWindowTitle -ceq 'Nova aba – Nimbo' -and
+        [NimboDownloadQa.Native]::Title($Browser) -ceq 'Nova aba – Nimbo'
+}
+
+# Select the final new-tab HWND before any input. An unready or replaced
+# startup window never receives focus or keys, even if owned by this process.
+# Once latched, the original strict navigation guard remains in effect.
+function Wait-QaAttachmentWindow($Run,$CaseResult) {
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $candidate=[IntPtr]::Zero
+    $stable=0
+    $observations=0
+    $changes=0
+    do {
+        Assert-QaAlive $Run
+        if ($Run.Root.StartTime.ToUniversalTime().Ticks -ne $Run.RootStart) {
+            throw 'Synthetic browser process identity changed during startup.'
+        }
+        $observations++
+        $current=$Run.Root.MainWindowHandle
+        if (Test-QaAttachmentWindow $Run $current) {
+            if ($current -eq $candidate) {
+                $stable++
+            } else {
+                if ($candidate -ne [IntPtr]::Zero) { $changes++ }
+                $candidate=$current
+                $stable=1
+            }
+            if ($stable -ge 3) {
+                $CaseResult.startup_window=[ordered]@{observations=$observations;candidate_changes=$changes;stable_observations=$stable}
+                return $candidate
+            }
+        } else {
+            if ($candidate -ne [IntPtr]::Zero) { $changes++ }
+            $candidate=[IntPtr]::Zero
+            $stable=0
+        }
+        Start-Sleep -Milliseconds 120
+    } while ($clock.Elapsed.TotalSeconds -lt $StartupSeconds)
+    $CaseResult.startup_window=[ordered]@{observations=$observations;candidate_changes=$changes;stable_observations=$stable}
+    throw 'No stable exact synthetic new-tab window before navigation; no input sent.'
 }
 
 function Test-QaAttachmentAddressFocus($Run,[IntPtr]$Browser) {
@@ -521,7 +561,8 @@ try {
             New-Item -ItemType Directory -Path $profile | Out-Null
             [IO.File]::WriteAllText((Join-Path $profile 'settings.json'),'{"show_bookmarks_bar":false,"restore_session":false}',[Text.UTF8Encoding]::new($false))
             $run = Start-QaProcess $exe @('--profile',$profile,'nimbo://newtab') $profile
-            $browser = Focus-QaWindow $run -Seconds $StartupSeconds
+            $caseResult.stage='wait-stable-new-tab-window'
+            $browser = Wait-QaAttachmentWindow $run $caseResult
             $caseResult.stage='navigate-local-attachment'
             Start-QaAttachmentNavigation $run $browser $url $fixture $case
             $caseResult.stage='wait-offer'

@@ -134,7 +134,15 @@ por número de abas nem se compara PSS do Linux.
   primeiro recorte comparável; não extrapolar economia de RAM/CPU para Chrome
   de uso cotidiano nem declarar desempenho no i3-2120 sem executar ali.
 
-**Estado de evidência (25/12/2026):** a [CI Windows no commit c90bbe1](https://github.com/eron233/Nimbo/actions/runs/51868996189) aprovou build, 88 testes Rust, sessão, modo privado, pacote portátil e motor real com fixtures locais. O artifact registra primeira pintura em 1,8 s e 92 MiB de memória privada, **no runner**, não no hardware de referência. A mesma execução reprovou a segunda abertura do seletor de importação e três casos de download pela interface; o primeiro seletor/cancelamento e o cancelamento de download passaram. Não há ainda comparação Windows Nimbo x Chrome executada sob este protocolo, nem homologação pública.
+**Estado de evidência (26/12/2026):** [comparação hospedada `66773a1`](https://github.com/eron233/Nimbo/actions/runs/51906500378), [artifact JSON/CSV](https://github.com/eron233/Nimbo/actions/runs/51906500378/artifacts/17896478155). Windows Server 2022 build 20348, Xeon Platinum 8573C (2 núcleos/4 lógicos), ~16 GiB, vídeo Hyper-V, Chrome 159.0.8154.59. Todas as 12 execuções fizeram as visitas por título/pixels e cada URL recebeu um GET; estado final `inconclusive-samples` porque nem todas as métricas tiveram dois pares válidos.
+
+| Abas | Pares memória | Privado Nimbo/Chrome (MiB) | Residente somado Nimbo/Chrome (MiB) | Pares CPU | CPU ociosa Nimbo/Chrome (% do host) | Tempo visita Nimbo/Chrome (ms), 2 pares |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 104.04 / 240.07 | 120.71 / 515.37 | 1 | 0 / 0.1938 | 314.5 / 111.0 |
+| 3 | 2 | 153.65 / 310.89 | 225.82 / 653.92 | 2 | 0 / 0.0966 | 447.8 / 374.0 |
+| 10 | 2 | 298.33 / 499.48 | 562.66 / 1091.25 | 1 | 0 / 0 | 1753.7 / 1367.4 |
+
+Primeira pintura controlada com 1 aba: 1626.9 / 4463.7 ms (2 pares); com 3 ou 10, primeira aba diferente em ambos, logo sem comparação de startup. CPU zero significa nenhuma variação nos intervalos observados, não ausência universal de custo. A soma residente conta compartilhamento repetido; a memória privada é comprometida, não RAM física exclusiva. Os resultados são apenas do runner e da carga sintética local, não comparação real em sites públicos nem medição no i3-2120. Navegação pública continua bloqueada. A [CI funcional `683fdf3`](https://github.com/eron233/Nimbo/actions/runs/51903474304) aprovou 101 testes e 10 categorias; a seguinte `66773a1` aprovou 9/10, Salvar interrompido antes do GET por mudança de HWND. Não considerar o laboratório homologação de distribuição.
 
 A verificação SHA-256 confirma integridade em relação ao manifesto fornecido;
 não autentica autoria, não comprova assinatura de código nem substitui
