@@ -66,6 +66,7 @@ mod wait_status_tests {
 /// A running page process. Dropping it ends the process and removes its container.
 pub struct Page {
     process: OwnedHandle,
+    pid: u32,
     job: OwnedHandle,
     _container: Container,
 }
@@ -159,7 +160,7 @@ fn start_inner(name: &str, program: &Path, arguments: &[&str], stdio: Option<[Fi
             &mut started,
         ))?;
         drop(OwnedHandle::from_raw_handle(started.hThread));
-        Ok(Page { process: OwnedHandle::from_raw_handle(started.hProcess), job, _container: container })
+        Ok(Page { process: OwnedHandle::from_raw_handle(started.hProcess), pid: started.dwProcessId, job, _container: container })
     }
 }
 
@@ -287,6 +288,9 @@ impl ControlledPage {
         }
         Ok(())
     }
+
+    /// Diagnostic identifier from trusted process creation; never used to reopen or authorize.
+    pub fn process_id(&self) -> u32 { self.page.pid }
 
     pub fn wait(&self, milliseconds: u32) -> io::Result<Option<u32>> {
         self.page.wait(milliseconds)

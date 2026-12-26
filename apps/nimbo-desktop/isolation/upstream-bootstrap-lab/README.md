@@ -73,8 +73,8 @@ restaurando manifesto, lock e teste ao final. Não usa esse caminho para o
 binário de distribuição. O build recompila dependências reversas do Servo e
 precisa do runner Windows do desktop; não faz parte do CI leve da ponte.
 
-A prova instrumenta o ponto **real** `spawn_multiprocess` da constellation,
-quando `EventLoop::spawn_in_process` acaba de criar o
+A prova instrumenta o ponto **real** `EventLoop::spawn_in_process` da constellation,
+imediatamente antes de `spawn_multiprocess`, quando acaba de criar o
 `UnprivilegedContent::ScriptEventLoop`. A callback envia esse valor real pelo
 broker e inicia o próprio executável de teste com o `--content-process`
 original, dentro de AppContainer. O filho chama o verdadeiro
@@ -84,9 +84,18 @@ inicializa e encerra o motor JavaScript real por `script::init()` após
 descartar o pacote e seus endpoints. A execução termina antes de
 `ScriptThread`, IPC runtime, mídia, profiler cross-process ou script de página.
 O filho verifica o marcador de conclusão definido somente após a destruição
-do `JSEngineSetup`; a callback exige o código de saída zero e o CI exige o
-marcador do pai. A execução Windows dessa etapa adicional ainda está pendente. O pai recusa
-continuar a criação do WebView e não há fallback ao spawn legado. Não existe
+do `JSEngineSetup`; a [CI Windows de `5986386`](https://github.com/eron233/Nimbo/actions/runs/51925541162) confirmou esse ciclo real.
+
+A nova etapa entrega o dono da ponte/Job ao `ProcessManager` real, registra
+um receptor Crossbeam exclusivamente local, observa a saída do processo pelo
+handle retido com prazo de 30 s e encerra o registro usando `Select` e
+`remove`. A confirmação exige código de saída zero, registro vazio e a
+destruição do dono antes do callback; a limpeza não depende do lifeline IPC
+legado. O PID é obtido da criação do processo e usado somente em diagnóstico.
+Esse recorte é síncrono e exclusivo da prova, não um escalonador de produção.
+A execução nativa da nova etapa ainda está pendente. O pai recusa
+continuar a criação do WebView e, enquanto o hook está instalado, todo spawn
+legado é recusado, inclusive de ServiceWorker. Não existe
 uma simulação do tipo `UnprivilegedContent` nessa prova.
 
 Ao desserializar o conteúdo, `servo-base::generic_channel::use_ipc()`

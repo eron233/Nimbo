@@ -5,20 +5,21 @@ use nimbo::engine::{self, EngineOptions, Host, ShieldRules};
 use nimbo::shield::Shield;
 use nimbo_ipc_upstream_bootstrap_lab::{offer_content, receive_content};
 use nimbo_isolation::{ControlledPage, IpcPageBridge, IpcChildClient, IpcResourceBroker, IpcOobLimits, TransferBroker};
-use servo::{EventLoopWaker, RenderingContext, SoftwareRenderingContext, UnprivilegedContent};
+use servo::{EventLoopWaker, RenderingContext, SoftwareRenderingContext, UnprivilegedContent, WindowsProbeProcess};
 use std::collections::BTreeSet;
 use std::io;
 use std::os::windows::io::OwnedHandle;
 use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, atomic::{AtomicU8, Ordering}};
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU8, Ordering}};
 use std::time::{Duration, Instant};
 use winit::dpi::PhysicalSize;
 
 const TOKEN: &str = "nimbo-brokered-bootstrap-probe-v1";
 const DEADLINE: Duration = Duration::from_secs(30);
 static STATUS: AtomicU8 = AtomicU8::new(0);
+static OWNER_RELEASED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone)]
 struct NoWaker;
@@ -38,28 +39,54 @@ fn receive() -> io::Result<UnprivilegedContent> {
     Ok(content)
 }
 
-fn spawn(content: UnprivilegedContent) -> io::Result<()> {
+fn spawn(content: UnprivilegedContent) -> io::Result<WindowsProbeProcess> {
     // Only the first actual constellation creation attempt is the proof.
     if STATUS.compare_exchange(0, 3, Ordering::SeqCst, Ordering::SeqCst).is_err() {
         return Err(io::Error::other("no additional page process permitted in probe"));
     }
     let result = spawn_inner(content);
     match &result {
-        Ok(()) => STATUS.store(1, Ordering::SeqCst),
+        Ok(_) => {},
         Err(error) => { eprintln!("real Servo bootstrap probe failed: {error}"); STATUS.store(2, Ordering::SeqCst); }
     }
     result
 }
 
-fn spawn_inner(content: UnprivilegedContent) -> io::Result<()> {
+struct Cleanup(PathBuf);
+impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+
+// The closure handed to ProcessManager owns both the real control bridge
+// and temporary files. Field order releases the job before directory cleanup.
+struct Released;
+impl Drop for Released { fn drop(&mut self) { OWNER_RELEASED.store(true, Ordering::SeqCst); } }
+struct ProbeOwner { bridge: IpcPageBridge, _cleanup: Cleanup, _released: Released }
+impl ProbeOwner {
+    fn wait(&mut self) -> io::Result<()> {
+        if self.bridge.wait(30_000)? != Some(0) {
+            return Err(io::Error::other("Servo isolated content entry point did not exit successfully"));
+        }
+        Ok(())
+    }
+}
+
+fn completed(result: io::Result<()>) {
+    match result {
+        Ok(()) => {
+            assert!(OWNER_RELEASED.load(Ordering::SeqCst), "manager reported success before dropping the owner");
+            println!("ok: actual Servo::run_content_process decoded and initialized UnprivilegedContent from the real constellation via AppContainer broker; restricted JavaScript engine init/shutdown completed; ProcessManager retained and reaped the isolated child");
+            STATUS.store(1, Ordering::SeqCst);
+        },
+        Err(error) => { eprintln!("real Servo process manager probe failed: {error}"); STATUS.store(2, Ordering::SeqCst); },
+    }
+}
+
+fn spawn_inner(content: UnprivilegedContent) -> io::Result<WindowsProbeProcess> {
     if !matches!(&content, UnprivilegedContent::ScriptEventLoop(_)) {
         return Err(io::Error::other("unexpected service-worker bootstrap"));
     }
     let root = std::env::temp_dir().join(format!("nimbo-servo-content-probe-{}", std::process::id()));
     std::fs::create_dir(&root)?;
-    struct Cleanup(PathBuf);
-    impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
-    let _cleanup = Cleanup(root.clone());
+    let cleanup = Cleanup(root.clone());
     let program = root.join("child.exe");
     std::fs::copy(std::env::current_exe()?, &program)?;
     let angle = PathBuf::from(std::env::var_os("NIMBO_TEST_ANGLE_DIR").ok_or_else(|| io::Error::other("ANGLE build directory not provided"))?);
@@ -71,11 +98,11 @@ fn spawn_inner(content: UnprivilegedContent) -> io::Result<()> {
     let typed = Arc::new(Mutex::new(IpcResourceBroker::<OwnedHandle>::new(64, 64, DEADLINE,
         IpcOobLimits::new(8 * 1024 * 1024, 8 * 1024 * 1024, 0)?)?));
     let page = ControlledPage::start(&format!("Nimbo.ServoProbe.{}", std::process::id()), &program, &["--content-process", TOKEN], raw)?;
+    let pid = page.process_id();
     let mut bridge = IpcPageBridge::new(page, typed)?;
     offer_content(&mut bridge, content, DEADLINE)?;
-    if bridge.wait(30_000)? != Some(0) { return Err(io::Error::other("Servo isolated content entry point did not exit successfully")); }
-    println!("ok: actual Servo::run_content_process decoded and initialized UnprivilegedContent from the real constellation via AppContainer broker; restricted JavaScript engine init/shutdown completed");
-    Ok(())
+    let mut owner = ProbeOwner { bridge, _cleanup: cleanup, _released: Released };
+    Ok(WindowsProbeProcess::new(pid, move || owner.wait(), completed))
 }
 
 fn main() {

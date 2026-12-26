@@ -1,12 +1,12 @@
 diff --git a/lib.rs b/lib.rs
-index 71e2d2f..0071608 100644
+index 71e2d2f..9f5911d 100644
 --- a/lib.rs
 +++ b/lib.rs
 @@ -119,0 +120,4 @@ pub use crate::servo::run_content_process;
 +#[cfg(all(feature = "multiprocess", target_os = "windows"))]
 +pub use crate::servo::{install_windows_content_receive_probe, windows_content_js_probe_completed};
 +#[cfg(all(feature = "multiprocess", target_os = "windows"))]
-+pub use servo_constellation::{UnprivilegedContent, install_windows_content_spawn_probe};
++pub use servo_constellation::{UnprivilegedContent, WindowsProbeProcess, install_windows_content_spawn_probe};
 diff --git a/servo.rs b/servo.rs
 index 702b156..dd21c64 100644
 --- a/servo.rs
