@@ -274,8 +274,7 @@ impl Browser {
         match event {
             Event::Url(view, url) => {
                 if let Some(tab) = tab!(view) {
-                    tab.destination = Destination::Web(url);
-                    tab.edited = false;
+                    tab.report_url(url);
                 }
                 if is_active(&view) && !self.state.address_edited {
                     self.state.show_address(self.tabs.active().map(|t| &t.destination));
@@ -451,6 +450,7 @@ impl Browser {
                 view.set_page_zoom(zoom);
             }
             tab.view = Some(view);
+            tab.edited = false; // This is a fresh view, not a history notification.
             tab.loading = true;
             created = true;
         }
@@ -526,7 +526,6 @@ impl Browser {
                 let loadable = matches!(&destination, Destination::Web(url) if self.host.verdict(url) == Verdict::Allow);
                 let Some(tab) = self.tabs.active_mut() else { return };
                 tab.crashed = false;
-                tab.edited = false;
                 // Servo ignores a load while another is pending, so that case needs a new view.
                 if let (Destination::Web(url), Some(view), true) = (&destination, &tab.view, loadable && !tab.navigating) {
                     view.load(url.clone());
@@ -537,6 +536,9 @@ impl Browser {
                         self.state.controls.retain(|(id, _)| *id != view.id());
                         self.state.permissions.retain(|(id, _)| *id != view.id());
                     }
+                    // Only clear the guard when this action actually discards
+                    // the old view. A same-view load can be a fragment change.
+                    tab.edited = false;
                     tab.title.clear();
                     tab.loading = false;
                     tab.navigating = false;

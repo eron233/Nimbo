@@ -30,6 +30,13 @@ pub struct Tab<V> {
 }
 
 impl<V> Tab<V> {
+    /// The renderer also reports URL changes for same-document history
+    /// (pushState, replaceState, fragments). They do not prove that a draft
+    /// was discarded. Keep the conservative edit guard for this live view.
+    pub fn report_url(&mut self, url: url::Url) {
+        self.destination = Destination::Web(url);
+    }
+
     pub fn page_zoom(&self) -> f32 {
         f32::from(self.zoom_milli) / 1000.0
     }
@@ -332,6 +339,32 @@ mod tests {
         let limit = Duration::from_secs(60);
         assert!(tabs.idle(Instant::now(), limit).is_empty());
         assert_eq!(tabs.idle(Instant::now() + limit, limit), [ids[0]]);
+    }
+
+    #[test]
+    fn renderer_url_change_preserves_edits_in_same_live_view() {
+        let (mut tabs, [a, b, c]) = three();
+        for id in [a, b, c] {
+            tabs.get_mut(id).unwrap().view = Some(());
+        }
+        let changed = url::Url::parse("https://a.example/#draft").unwrap();
+        let editing = tabs.get_mut(a).unwrap();
+        editing.edited = true;
+        editing.report_url(changed.clone());
+        assert_eq!(editing.destination, Destination::Web(changed));
+        assert!(editing.edited, "a renderer URL notification is not proof a draft was discarded");
+        assert_eq!(tabs.idle(Instant::now(), Duration::ZERO), [b]);
+    }
+
+    #[test]
+    fn renderer_url_change_does_not_protect_an_unedited_tab() {
+        let (mut tabs, [a, b, _]) = three();
+        let tab = tabs.get_mut(a).unwrap();
+        tab.view = Some(());
+        tab.report_url(url::Url::parse("https://a.example/next").unwrap());
+        assert!(!tab.edited);
+        assert!(tabs.idle(Instant::now(), Duration::ZERO).contains(&a));
+        assert!(!tabs.idle(Instant::now(), Duration::ZERO).contains(&b));
     }
 
     #[test]

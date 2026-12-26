@@ -53,7 +53,7 @@ function New-QaSuspensionPages($Fixture) {
             '<label for="qa-edit">Synthetic input</label><input id="qa-edit" type="text" autocomplete="off" autofocus>'
         } else { '' }
         $script = if ($id -eq 'edited') {
-            "const field=document.getElementById('qa-edit');field.focus();field.addEventListener('input',()=>{document.title=field.value==='x'?'$editedTitle':'$title';});"
+            "const field=document.getElementById('qa-edit');field.focus();field.addEventListener('input',()=>{if(field.value==='x'){history.pushState({draft:true},'',location.pathname+'#draft');document.title='$editedTitle';}else{document.title='$title';}});"
         } else { '' }
         $html=@"
 <!doctype html><html><head><meta charset="utf-8"><title>Nimbo QA carregando</title>
@@ -319,6 +319,25 @@ try {
         rgb=$pages[1].rgb;route=$pages[1].route
     }
     Check-QaVisible $edited 'edit-input-observed'
+    # Prove that the real engine's same-document URL event was applied by
+    # the browser before suspension. A title change alone would not prove
+    # that the renderer's history notification reached tab state.
+    $draftAddress=$pages[1].url+'#draft'
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $draftObserved=$false
+    do {
+        Assert-QaAlive $run
+        try {
+            $draft=Get-Content -LiteralPath (Join-Path $profile 'session.json') -Raw | ConvertFrom-Json
+            if (@($draft.tabs).Count -eq 4 -and $draft.active -eq 1 -and
+                $draft.tabs[1].address -ceq $draftAddress -and $draft.tabs[1].title -ceq $edited.title) {
+                $draftObserved=$true; break
+            }
+        } catch [System.Management.Automation.RuntimeException] { }
+        Start-Sleep -Milliseconds 120
+    } while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+    if (-not $draftObserved) { throw 'The same-document draft URL and title never reached the real saved browser session.' }
+    $result.checks.Add([pscustomobject]@{name='same-document-draft-url-observed';status='pass';requests=$fixture.Count($pages[1].route)})
     $result.stage='visit-eligible'
     Send-QaShortcut $run '^3'
     Check-QaVisible $pages[2] 'initial-eligible'
@@ -414,8 +433,9 @@ try {
         throw 'Manual suspension changed the persisted tab order, active selection or pinned state.'
     }
     for ($i=0;$i -lt 4;$i++) {
-        if ($saved.tabs[$i].address -cne $pages[$i].url -or $saved.tabs[$i].pinned -ne $pages[$i].pinned) {
-            throw 'Manual suspension changed an original tab address or pin status.'
+        $expectedAddress=if ($i -eq 1) { $draftAddress } else { $pages[$i].url }
+        if ($saved.tabs[$i].address -cne $expectedAddress -or $saved.tabs[$i].pinned -ne $pages[$i].pinned) {
+            throw 'Manual suspension changed a tab address (including the draft hash) or pin status.'
         }
     }
     $result.checks.Add([pscustomobject]@{name='session-order-and-pins-retained';status='pass'})
@@ -424,7 +444,7 @@ try {
         throw "Behavior checks completed, but required exact suspension status failed: $noticeFailure"
     }
     $result.status='pass';$result.stage='complete'
-    'ok: manual background suspension reloads exactly one eligible tab; pinned, edited and active views remain live'
+    'ok: manual background suspension reloads exactly one eligible tab; pinned, edited (including same-document draft URL) and active views remain live'
 } catch {
     $result.status='fail';$result.error=$_.Exception.Message
     throw
