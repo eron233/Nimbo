@@ -12,6 +12,7 @@ if (-not $ExclusiveDesktop) { throw 'Run only on an exclusive test desktop; pass
 . "$PSScriptRoot/qa-common.ps1"
 if (Get-Process nimbo -ErrorAction SilentlyContinue) { throw 'An existing Nimbo process is running; no QA input will be sent.' }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
+. "$PSScriptRoot/qa-native-picker.ps1"
 if (-not ('NimboImportQa.Native' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
@@ -248,16 +249,26 @@ function Select-QaFixture($Run, [IntPtr]$Window, [IntPtr]$Dialog, [string]$Title
     $edit=$null
     $confirm=$null
     do {
+        $edit=$null
         $fileControl=$root.FindFirst([Windows.Automation.TreeScope]::Descendants,$filenameId)
         if ($fileControl) {
             if ($fileControl.Current.ControlType -eq [Windows.Automation.ControlType]::Edit) { $edit=$fileControl }
             else { $edit=$fileControl.FindFirst([Windows.Automation.TreeScope]::Descendants,$editType) }
         }
         $confirm=$root.FindFirst([Windows.Automation.TreeScope]::Descendants,$confirmCondition)
-        if ($edit -and $confirm -and $edit.Current.IsEnabled -and $confirm.Current.IsEnabled) { break }
+        if ((-not $edit -or -not $confirm) -and
+            [NimboQa.Native]::GetForegroundWindow() -eq $Dialog -and
+            (Is-OwnedDialog $Dialog $Window $Run.Root.Id $Title)) {
+            $native=Find-QaNativePickerControls $Dialog $Run.Root.Id 'Open'
+            if ($native) { $edit=$native.edit; $confirm=$native.button }
+        }
+        if ($edit -and $confirm -and $edit.Current.ProcessId -eq $Run.Root.Id -and
+            $confirm.Current.ProcessId -eq $Run.Root.Id -and $edit.Current.IsEnabled -and -not $confirm.Current.IsOffscreen) { break }
         Start-Sleep -Milliseconds 150
     } while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds)
-    if (-not $edit -or -not $confirm -or -not $edit.Current.IsEnabled -or -not $confirm.Current.IsEnabled) {
+    if (-not $edit -or -not $confirm -or -not $edit.Current.IsEnabled -or $confirm.Current.IsOffscreen -or
+        $edit.Current.IsOffscreen -or $edit.Current.ProcessId -ne $Run.Root.Id -or
+        $confirm.Current.ProcessId -ne $Run.Root.Id) {
         throw 'Cannot safely identify the native file-name edit and Open button.'
     }
     if ([NimboQa.Native]::GetForegroundWindow() -ne $Dialog -or
@@ -271,6 +282,19 @@ function Select-QaFixture($Run, [IntPtr]$Window, [IntPtr]$Dialog, [string]$Title
         [NimboQa.Native]::GetForegroundWindow() -ne $Dialog -or
         -not (Is-OwnedDialog $Dialog $Window $Run.Root.Id $Title)) {
         throw 'The native dialog did not retain the verified synthetic file path.'
+    }
+    # Open starts disabled on some native picker versions. Require it to
+    # become enabled and remain in the expected process after exact readback.
+    $clock.Restart()
+    while (-not $confirm.Current.IsEnabled -and $clock.Elapsed.TotalSeconds -lt 3) {
+        if ([NimboQa.Native]::GetForegroundWindow() -ne $Dialog -or
+            -not (Is-OwnedDialog $Dialog $Window $Run.Root.Id $Title)) { throw 'Picker changed before Open.' }
+        Start-Sleep -Milliseconds 100
+    }
+    if (-not $confirm.Current.IsEnabled -or $confirm.Current.IsOffscreen -or
+        $confirm.Current.ProcessId -ne $Run.Root.Id -or $value.Current.Value -cne $fixturePath -or
+        [NimboQa.Native]::GetForegroundWindow() -ne $Dialog -or -not (Is-OwnedDialog $Dialog $Window $Run.Root.Id $Title)) {
+        throw 'The verified Open control or synthetic path changed before confirmation.'
     }
     $invoke=[Windows.Automation.InvokePattern]$confirm.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
     $invoke.Invoke()

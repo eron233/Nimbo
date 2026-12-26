@@ -14,6 +14,7 @@ if (Get-Process nimbo -ErrorAction SilentlyContinue) {
     throw 'An existing Nimbo process is running; no QA input will be sent.'
 }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
+. "$PSScriptRoot/qa-native-picker.ps1"
 
 if (-not ('NimboDownloadQa.Native' -as [type])) {
     Add-Type -TypeDefinition @'
@@ -188,6 +189,15 @@ function Invoke-QaChromeControl($Run,[IntPtr]$Browser,$Element) {
     } else { Click-OwnedElement $Element $Browser $Run.Root.Id }
 }
 function Start-QaAttachmentNavigation($Run,[IntPtr]$Browser,[string]$BookmarkTitle) {
+    # Prime the real chrome accessibility provider before the offer's timer.
+    # This is a harmless focus change in the owned synthetic new-tab window;
+    # the exact bookmark is still required before any attachment request.
+    if ([NimboDownloadQa.Native]::OwnerPid($Browser) -ne $Run.Root.Id -or
+        [NimboQa.Native]::GetForegroundWindow() -ne $Browser) {
+        throw 'Cannot safely warm the owned browser window.'
+    }
+    Send-QaShortcut $Run '^l'
+    Send-QaShortcut $Run '{ESC}'
     $clock=[Diagnostics.Stopwatch]::StartNew()
     do {
         Assert-QaAlive $Run
@@ -357,6 +367,10 @@ function Set-SyntheticDestination($Run,[IntPtr]$Browser,[IntPtr]$Dialog,[string]
                 }
             )
             if ($candidates.Count -eq 1) { $save=$candidates[0] }
+        }
+        if (-not $edit -or -not $save) {
+            $native=Find-QaNativePickerControls $Dialog $Run.Root.Id 'Save' $suggestion
+            if ($native) { $edit=$native.edit; $save=$native.button }
         }
         if ($edit -and $save -and $save.Current.ProcessId -eq $Run.Root.Id -and $save.Current.IsEnabled -and -not $save.Current.IsOffscreen) { break }
         Start-Sleep -Milliseconds 100

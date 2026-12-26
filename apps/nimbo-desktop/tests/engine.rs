@@ -151,10 +151,21 @@ impl Bench {
     /// Waits until the page area shows these colours, as the window would.
     fn shows(&self, view: &WebView, context: &dyn RenderingContext, expected: &[(u32, u32, [u8; 3])]) {
         let area = Box2D::from_origin_and_size(Point2D::zero(), context.size2d().to_i32());
+        let started = Instant::now();
+        let next_log = Cell::new(Duration::ZERO);
         self.spin("the expected pixels", |_| {
             view.paint();
             let Some(image) = context.read_to_image(area) else { return false };
-            expected.iter().all(|&(x, y, color)| image.get_pixel(x, y).0[..3] == color)
+            let matches = expected.iter().all(|&(x, y, color)| image.get_pixel(x, y).0[..3] == color);
+            if !matches && started.elapsed() >= next_log.get() {
+                let samples: Vec<_> = expected
+                    .iter()
+                    .map(|&(x, y, color)| (x, y, color, image.get_pixel(x, y).0))
+                    .collect();
+                eprintln!("pixel contract mismatch (x,y,expected RGB,actual RGBA): {samples:?}");
+                next_log.set(started.elapsed() + Duration::from_secs(5));
+            }
+            matches
         });
     }
 }

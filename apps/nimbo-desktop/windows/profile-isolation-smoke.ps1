@@ -26,6 +26,26 @@ namespace NimboProfileQa {
         private delegate bool EnumWindowProc(IntPtr hwnd, IntPtr data);
         [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowProc callback, IntPtr data);
         [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+        [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, EnumWindowProc callback, IntPtr data);
+        [DllImport("user32.dll")] static extern bool IsChild(IntPtr parent, IntPtr child);
+        [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageTimeoutW")]
+        static extern IntPtr ReadText(IntPtr hwnd, uint msg, UIntPtr wp, StringBuilder buffer, uint flags, uint ms, out UIntPtr result);
+        public static bool VisibleStaticContains(IntPtr dialog, uint pid, string expected) {
+            if (Pid(dialog)!=pid || ClassName(dialog)!="#32770" || Title(dialog)!="Nimbo" || !IsWindowVisible(dialog)) return false;
+            bool found=false;
+            int inspected=0;
+            EnumChildWindows(dialog,(child,data) => {
+                if (Pid(child)!=pid || !IsChild(dialog,child) || !IsWindowVisible(child) || ClassName(child)!="Static") return true;
+                if (++inspected>8) return false;
+                var buffer=new StringBuilder(4096);
+                UIntPtr count;
+                if (ReadText(child,0x000D,(UIntPtr)buffer.Capacity,buffer,2,200,out count)!=IntPtr.Zero &&
+                    count.ToUInt64()<(ulong)buffer.Capacity && buffer.ToString().Contains(expected,StringComparison.Ordinal))
+                    found=true;
+                return !found;
+            },IntPtr.Zero);
+            return found;
+        }
         public static uint Pid(IntPtr hwnd) { uint value; GetWindowThreadProcessId(hwnd,out value); return value; }
         public static IntPtr[] VisibleWindowsForPid(uint expectedPid) {
             var windows = new List<IntPtr>();
@@ -176,6 +196,12 @@ function Verify-DuplicateRefused($Run,$Owner,[string]$BlockedRoute,[string]$Hist
         Assert-QaAlive $Run
         Assert-QaAlive $Owner
         if (-not (Test-OwnedLeaseAlert $dialog $Run)) { break }
+        # The CI accessibility tree omitted the visible Win32 Static label
+        # even though the exclusively owned modal was present. Read only
+        # its bounded native label; retain the same exact message requirement.
+        if ([NimboProfileQa.Native]::VisibleStaticContains($dialog,$Run.Root.Id,'Este perfil do Nimbo já está em uso')) {
+            $matched=$true;break
+        }
         try {
             $root=[Windows.Automation.AutomationElement]::FromHandle($dialog)
             $texts=$root.FindAll([Windows.Automation.TreeScope]::Descendants,$kind)

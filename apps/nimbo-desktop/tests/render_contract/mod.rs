@@ -73,6 +73,7 @@ enum Case {
     Css,
     Canvas,
     Svg,
+    SvgNoXmlns,
 }
 
 impl Case {
@@ -81,6 +82,7 @@ impl Case {
             "css" => Some(Self::Css),
             "canvas" => Some(Self::Canvas),
             "svg" => Some(Self::Svg),
+            "svg-no-xmlns" => Some(Self::SvgNoXmlns),
             _ => None,
         }
     }
@@ -90,6 +92,7 @@ impl Case {
             Self::Css => "css",
             Self::Canvas => "canvas",
             Self::Svg => "svg",
+            Self::SvgNoXmlns => "svg-no-xmlns",
         }
     }
 
@@ -97,15 +100,18 @@ impl Case {
         match self {
             Self::Css => "nimbo CSS fixture",
             Self::Canvas => "nimbo Canvas fixture",
-            Self::Svg => "nimbo SVG fixture",
+            Self::Svg | Self::SvgNoXmlns => "nimbo SVG fixture",
         }
     }
 
-    fn html(self) -> &'static str {
+    fn html(self) -> String {
         match self {
-            Self::Css => CSS,
-            Self::Canvas => CANVAS,
-            Self::Svg => SVG,
+            Self::Css => CSS.to_owned(),
+            Self::Canvas => CANVAS.to_owned(),
+            Self::Svg => SVG.to_owned(),
+            // Paired control for Servo issue #50993. Keep the original
+            // explicit-namespace SVG case as an independent required gate.
+            Self::SvgNoXmlns => SVG.replace(" xmlns=\"http://www.w3.org/2000/svg\"", ""),
         }
     }
 }
@@ -120,7 +126,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn start(html: &'static str) -> Self {
+    fn start(html: String) -> Self {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         listener.set_nonblocking(true).unwrap();
         let url = format!("http://{}/fixture", listener.local_addr().unwrap());
@@ -132,7 +138,7 @@ impl Fixture {
             thread::spawn(move || {
                 while !stop.load(Ordering::Acquire) {
                     match listener.accept() {
-                        Ok((stream, _)) => answer(stream, html, &gets),
+                        Ok((stream, _)) => answer(stream, &html, &gets),
                         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                             thread::sleep(Duration::from_millis(5))
                         }
@@ -160,8 +166,14 @@ impl Drop for Fixture {
 }
 
 fn answer(mut stream: TcpStream, html: &str, gets: &AtomicUsize) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    if let Err(error) = stream
+        .set_nonblocking(false)
+        .and_then(|_| stream.set_read_timeout(Some(Duration::from_secs(2))))
+        .and_then(|_| stream.set_write_timeout(Some(Duration::from_secs(2))))
+    {
+        eprintln!("graphics fixture socket setup failed: {error}");
+        return;
+    }
     let requested_path = {
         let mut reader = BufReader::new((&mut stream).take(8192));
         let mut line = String::new();
@@ -210,7 +222,7 @@ pub(super) fn all() {
     assert!(!nimbo::gate::PUBLIC_WEB, "graphics QA must remain loopback-only");
     let executable = std::env::current_exe().expect("locate this test executable");
     let mut failures = Vec::new();
-    for case in [Case::Css, Case::Canvas, Case::Svg] {
+    for case in [Case::Css, Case::Canvas, Case::Svg, Case::SvgNoXmlns] {
         let arg = format!("--render-contract-{}", case.name());
         println!("graphics contract: running {}", case.name());
         let result = std::process::Command::new(&executable).arg(arg).status();
@@ -327,7 +339,7 @@ pub(super) fn exercise(name: &str) {
             );
             println!("ok: Canvas 2D RGBA readback and transparent compositor pixels");
         }
-        Case::Svg => {
+        Case::Svg | Case::SvgNoXmlns => {
             let dom = bench.script(
                 &view,
                 r#"(()=>{
@@ -348,6 +360,7 @@ pub(super) fn exercise(name: &str) {
                 ),
                 "SVG parsed namespace, dynamic createElementNS and layout"
             );
+            println!("ok: SVG DOM namespace, dynamic append and outer bounds");
             bench.shows(
                 &view,
                 &*context,

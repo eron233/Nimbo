@@ -132,8 +132,16 @@ fn answer(
     trace: &Mutex<Vec<String>>,
     id: usize,
 ) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    // An accepted WinSock socket may inherit its listener's nonblocking
+    // mode; timeouts do not change that mode.
+    if let Err(error) = stream
+        .set_nonblocking(false)
+        .and_then(|_| stream.set_read_timeout(Some(Duration::from_secs(2))))
+        .and_then(|_| stream.set_write_timeout(Some(Duration::from_secs(2))))
+    {
+        record(trace, format!("connection {id} socket setup: {error}"));
+        return;
+    }
     let conn = match ServerConnection::new(config) {
         Ok(conn) => conn,
         Err(error) => {
@@ -150,15 +158,22 @@ fn answer(
             record(trace, format!("connection {id} TLS handshake deadline"));
             return;
         }
-        if let Err(error) = tls.conn.complete_io(&mut tls.sock) {
-            record(
-                trace,
-                format!(
-                    "connection {id} handshake error {:?}: {error}",
-                    error.kind()
-                ),
-            );
-            return;
+        match tls.conn.complete_io(&mut tls.sock) {
+            Ok((0, 0)) if tls.conn.is_handshaking() => {
+                record(trace, format!("connection {id} TLS handshake no progress"));
+                return;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                record(
+                    trace,
+                    format!(
+                        "connection {id} handshake error {:?}: {error}",
+                        error.kind()
+                    ),
+                );
+                return;
+            }
         }
     }
     record(
