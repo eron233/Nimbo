@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 const LIMIT: Duration = Duration::from_secs(10);
 const SHORT: Duration = Duration::from_millis(100);
-const CHANNELS: usize = 6;
+const CHANNELS: usize = 7;
 
 fn header(data: u32, oob: u32) -> [u8; 8] {
     let mut bytes = [0; 8];
@@ -40,6 +40,8 @@ fn child() {
     tx.send(&vec![0xa5; WINDOWS_RESTRICTED_RUNTIME_MAX]).unwrap();
     assert_eq!(tx.send(&vec![0; WINDOWS_RESTRICTED_RUNTIME_MAX + 1]).unwrap_err().kind(), io::ErrorKind::InvalidInput);
     tx.send(b"last valid frame").unwrap();
+    let mut second = unsafe { WindowsRestrictedRuntimeSender::from_owned_handle(endpoints.next().unwrap()) };
+    second.send(b"other valid frame").unwrap();
 
     // The remaining sender handles are deliberately used raw: a compromised
     // content process need not obey the client wrapper or its framing rules.
@@ -97,17 +99,31 @@ fn main() {
     bridge.announce(&wire, LIMIT).unwrap();
     bridge.serve_one(LIMIT).unwrap();
 
-    assert_eq!(receivers[0].recv(LIMIT).unwrap(), b"first valid frame");
-    assert_eq!(receivers[0].recv(LIMIT).unwrap(), b"");
-    assert_eq!(receivers[0].recv(LIMIT).unwrap(), vec![0xa5; WINDOWS_RESTRICTED_RUNTIME_MAX]);
-    assert_eq!(receivers[0].recv(LIMIT).unwrap(), b"last valid frame");
+    // The positive endpoints are owned by the browser-side table. These
+    // synthetic scopes are assigned only at creation and are never on the wire.
+    let mut scoped = RuntimeReceivers::new(2).unwrap();
+    let alpha = scoped.register(receivers.remove(0), ("laboratory-alpha", 1u64)).unwrap();
+    let beta = scoped.register(receivers.remove(0), ("laboratory-beta", 1u64)).unwrap();
+    assert_ne!(alpha, beta);
+    for expected in [b"first valid frame".to_vec(), Vec::new(), vec![0xa5; WINDOWS_RESTRICTED_RUNTIME_MAX], b"last valid frame".to_vec()] {
+        let (data, scope) = scoped.read(alpha, |rx| rx.recv(LIMIT)).unwrap();
+        assert_eq!(data, expected);
+        assert_eq!(*scope, ("laboratory-alpha", 1));
+    }
+    let (data, scope) = scoped.read(beta, |rx| rx.recv(LIMIT)).unwrap();
+    assert_eq!(data, b"other valid frame");
+    assert_eq!(*scope, ("laboratory-beta", 1));
+    scoped.revoke(alpha);
+    assert_eq!(scoped.read(alpha, |rx| rx.recv(LIMIT)).unwrap_err().kind(), io::ErrorKind::NotFound);
+    scoped.revoke(beta);
     println!("ok: restricted runtime accepts repeated bounded data-only frames on real AppContainer IPC");
+    println!("ok: broker-owned runtime receivers retain independent scopes and revoke on closure");
+    reject(&mut receivers[0], io::ErrorKind::InvalidData, LIMIT);
     reject(&mut receivers[1], io::ErrorKind::InvalidData, LIMIT);
     reject(&mut receivers[2], io::ErrorKind::InvalidData, LIMIT);
-    reject(&mut receivers[3], io::ErrorKind::InvalidData, LIMIT);
     println!("ok: forged PID/channel/section/large-data handles and huge OOB/data headers rejected before legacy parser");
+    reject(&mut receivers[3], io::ErrorKind::TimedOut, SHORT);
     reject(&mut receivers[4], io::ErrorKind::TimedOut, SHORT);
-    reject(&mut receivers[5], io::ErrorKind::TimedOut, SHORT);
     println!("ok: partial header/payload deadlines revoke receiver, no fallback or retry");
     assert_eq!(bridge.wait(10_000).unwrap(), Some(0));
 }

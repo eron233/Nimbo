@@ -149,3 +149,26 @@ cada endpoint na fronteira correta e substituir as mensagens com OOB por
 identificadores de capacidades brokerados (sem PIDs no wire), além de validar
 payload antes de desserialização e executar provas de autoridade por origem.
 Não iniciar ScriptThread nem liberar navegação pública com o recorte isolado.
+
+### Associação de contexto ao receptor de runtime
+
+A biblioteca `nimbo-isolation` passa a ter uma tabela reutilizável de
+receptores de runtime, com identidade criada no processo do navegador,
+posse do endpoint, escopo imutável atribuído pelo navegador, quantidade
+limitada de receptores e revogação na falha de recepção. A tabela não
+desserializa identificadores do filho nem escolhe origem a partir do
+conteúdo do frame. Cada conexão deve possuir sua própria tabela; seu
+encerramento descarta todos os endpoints restantes. A substituição de um
+endpoint requer uma nova identidade. A identidade é local ao processo,
+não uma capability que possa ser enviada pelo wire.
+
+A prova Windows utiliza a tabela com dois receptores reais do transporte
+restrito, com escopos sintéticos distintos, verifica múltiplas mensagens e
+confirma que o endpoint revogado não pode mais ser lido. Os quatro testes
+da tabela cobrem escopo, revogação, falha de leitura, limites, descarte e
+identidade entre tabelas. O teste nativo deve passar antes de considerar
+a integração de laboratório validada. Os escopos do laboratório não são
+origens autenticadas do Servo: integração com a constellation,
+atribuição de origem real, validação de mensagens, mediação de recursos
+e ciclo de vida completo continuam pendentes. Não altera o motor
+distribuído nem habilita a navegação pública.

@@ -4,6 +4,8 @@
 //! independently; the Windows launcher remains the real process boundary.
 mod transfer;
 mod ipc_oob;
+mod runtime_receivers;
+pub use runtime_receivers::{RuntimeReceiverId, RuntimeReceivers};
 
 pub use transfer::{ConnectionId, TransferBroker, TransferToken};
 pub use ipc_oob::{
