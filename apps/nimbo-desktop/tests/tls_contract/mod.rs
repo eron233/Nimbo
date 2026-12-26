@@ -38,6 +38,7 @@ struct Fixture {
     port: u16,
     accepted: Arc<AtomicUsize>,
     paths: Arc<Mutex<Vec<String>>>,
+    trace: Arc<Mutex<Vec<String>>>,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
@@ -62,22 +63,28 @@ impl Fixture {
         );
         let accepted = Arc::new(AtomicUsize::new(0));
         let paths = Arc::new(Mutex::new(Vec::new()));
+        let trace = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let worker = {
             let accepted = accepted.clone();
             let paths = paths.clone();
             let stop = stop.clone();
+            let trace = trace.clone();
             thread::spawn(move || {
                 while !stop.load(Ordering::Acquire) {
                     match listener.accept() {
                         Ok((stream, _)) => {
-                            accepted.fetch_add(1, Ordering::AcqRel);
-                            answer(stream, config.clone(), &paths);
+                            let id = accepted.fetch_add(1, Ordering::AcqRel) + 1;
+                            record(&trace, format!("connection {id} accepted"));
+                            answer(stream, config.clone(), &paths, &trace, id);
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                             thread::sleep(Duration::from_millis(5))
                         }
-                        Err(_) => break,
+                        Err(error) => {
+                            record(&trace, format!("listener error: {:?}", error.kind()));
+                            break;
+                        }
                     }
                 }
             })
@@ -86,9 +93,17 @@ impl Fixture {
             port,
             accepted,
             paths,
+            trace,
             stop,
             worker: Some(worker),
         }
+    }
+    fn diagnostics(&self) {
+        eprintln!(
+            "TLS fixture accepted={}; trace={:?}",
+            self.accepted.load(Ordering::Acquire),
+            self.trace.lock().unwrap()
+        );
     }
     fn requested(&self, path: &str) -> bool {
         self.paths.lock().unwrap().iter().any(|p| p == path)
@@ -103,33 +118,98 @@ impl Drop for Fixture {
     }
 }
 
-fn answer(stream: TcpStream, config: Arc<ServerConfig>, paths: &Mutex<Vec<String>>) {
+fn record(trace: &Mutex<Vec<String>>, event: String) {
+    let mut trace = trace.lock().unwrap();
+    if trace.len() < 64 {
+        trace.push(event);
+    }
+}
+
+fn answer(
+    stream: TcpStream,
+    config: Arc<ServerConfig>,
+    paths: &Mutex<Vec<String>>,
+    trace: &Mutex<Vec<String>>,
+    id: usize,
+) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-    let Ok(conn) = ServerConnection::new(config) else {
-        return;
+    let conn = match ServerConnection::new(config) {
+        Ok(conn) => conn,
+        Err(error) => {
+            record(trace, format!("connection {id} TLS setup: {error}"));
+            return;
+        }
     };
     let mut tls = StreamOwned::new(conn, stream);
+    // Complete TLS first, so a failed certificate handshake is distinguishable
+    // from an authenticated connection whose HTTP request never arrived.
+    let handshake_started = Instant::now();
+    while tls.conn.is_handshaking() {
+        if handshake_started.elapsed() >= Duration::from_secs(5) {
+            record(trace, format!("connection {id} TLS handshake deadline"));
+            return;
+        }
+        if let Err(error) = tls.conn.complete_io(&mut tls.sock) {
+            record(
+                trace,
+                format!(
+                    "connection {id} handshake error {:?}: {error}",
+                    error.kind()
+                ),
+            );
+            return;
+        }
+    }
+    record(
+        trace,
+        format!(
+            "connection {id} TLS handshake complete: {:?}",
+            tls.conn.protocol_version()
+        ),
+    );
     let path = {
         // A failed TLS handshake has no HTTP request. Accept only tiny
         // synthetic headers and fixed responses, with no arbitrary disk access.
         let mut reader = BufReader::new((&mut tls).take(8192));
         let mut line = String::new();
-        if reader.read_line(&mut line).ok().unwrap_or(0) == 0 {
-            return;
+        match reader.read_line(&mut line) {
+            Ok(n) if n != 0 => {}
+            result => {
+                record(
+                    trace,
+                    format!(
+                        "connection {id} HTTP first line: {:?}",
+                        result.map_err(|e| e.kind())
+                    ),
+                );
+                return;
+            }
         }
         let mut parts = line.split_whitespace();
         if parts.next() != Some("GET") {
+            record(trace, format!("connection {id} non-GET request"));
             return;
         }
         let Some(path) = parts.next().map(str::to_owned) else {
+            record(trace, format!("connection {id} missing request target"));
             return;
         };
         let mut end = false;
         for _ in 0..64 {
             line.clear();
-            if reader.read_line(&mut line).ok().unwrap_or(0) == 0 {
-                return;
+            match reader.read_line(&mut line) {
+                Ok(n) if n != 0 => {}
+                result => {
+                    record(
+                        trace,
+                        format!(
+                            "connection {id} HTTP header read: {:?}",
+                            result.map_err(|e| e.kind())
+                        ),
+                    );
+                    return;
+                }
             }
             if line.trim_end().is_empty() {
                 end = true;
@@ -137,6 +217,7 @@ fn answer(stream: TcpStream, config: Arc<ServerConfig>, paths: &Mutex<Vec<String
             }
         }
         if !end {
+            record(trace, format!("connection {id} HTTP header limit"));
             return;
         }
         path
@@ -152,24 +233,75 @@ fn answer(stream: TcpStream, config: Arc<ServerConfig>, paths: &Mutex<Vec<String
         "/wrong-host" => "unsafe if accepted",
         _ => "",
     };
-    let _ = write!(
+    let known_path = match path.as_str() {
+        "/trusted" => "/trusted",
+        "/wrong-host" => "/wrong-host",
+        _ => "other",
+    };
+    record(trace, format!("connection {id} HTTP GET {known_path}"));
+    let write_result = write!(
         tls,
         "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     );
-    let _ = tls.flush();
+    let flush_result = write_result.and_then(|_| tls.flush());
+    record(
+        trace,
+        format!(
+            "connection {id} HTTP response: {:?}",
+            flush_result.map_err(|e| e.kind())
+        ),
+    );
     tls.conn.send_close_notify();
     let _ = tls.flush();
 }
 
-fn spin(servo: &Servo, host: &Rc<Host>, what: &str, done: impl Fn() -> bool) {
+fn spin(
+    servo: &Servo,
+    host: &Rc<Host>,
+    what: &str,
+    done: impl Fn() -> bool,
+    on_timeout: impl FnOnce(),
+) {
     let start = Instant::now();
+    let mut event_trace = Vec::new();
     while !done() {
-        assert!(start.elapsed() < LIMIT, "TLS fixture timed out: {what}");
+        if start.elapsed() >= LIMIT {
+            eprintln!("TLS Host events: {event_trace:?}");
+            on_timeout();
+            panic!("TLS fixture timed out: {what}");
+        }
         servo.spin_event_loop();
         for event in host.take_events() {
-            if let Event::Frame(view) = event {
-                view.paint();
+            let entry = match event {
+                Event::Frame(view) => {
+                    view.paint();
+                    None
+                }
+                Event::Load(_, status) => Some(format!("load={status:?}")),
+                Event::Title(_, title) => Some(format!(
+                    "title_matches_fixture={}",
+                    title == "Nimbo TLS fixture"
+                )),
+                Event::Url(_, url) => Some(format!(
+                    "url_scheme={};host={:?};path={}",
+                    url.scheme(),
+                    url.host_str(),
+                    url.path()
+                )),
+                Event::Locked(url) => Some(format!(
+                    "locked_scheme={};host={:?}",
+                    url.scheme(),
+                    url.host_str()
+                )),
+                Event::Crashed(_) => Some("view_crashed".into()),
+                Event::Control(_, _) => Some("embedder_control".into()),
+                _ => None,
+            };
+            if event_trace.len() < 64 {
+                if let Some(entry) = entry {
+                    event_trace.push(entry);
+                }
             }
         }
         thread::sleep(Duration::from_millis(1));
@@ -179,9 +311,19 @@ fn script(servo: &Servo, host: &Rc<Host>, view: &WebView, code: &str) -> JSValue
     let result = Rc::new(RefCell::new(None));
     let slot = result.clone();
     view.evaluate_javascript(code, move |r| *slot.borrow_mut() = Some(r));
-    spin(servo, host, "JavaScript result", || {
-        result.borrow().is_some()
-    });
+    spin(
+        servo,
+        host,
+        "JavaScript result",
+        || result.borrow().is_some(),
+        || {
+            eprintln!(
+                "TLS JS: load={:?}, title_matches_fixture={}",
+                view.load_status(),
+                view.page_title().as_deref() == Some("Nimbo TLS fixture")
+            )
+        },
+    );
     result.take().unwrap().unwrap()
 }
 
@@ -224,11 +366,31 @@ pub(super) fn exercise() {
         .build();
     let url = Url::parse(&format!("https://127.0.0.1:{}/trusted", fixture.port)).unwrap();
     assert_eq!(host.verdict(&url), nimbo::gate::Verdict::Allow);
+    eprintln!(
+        "TLS fixture root file exists={}, clock={:?}, endpoint port={}",
+        ca.is_file(),
+        std::time::SystemTime::now(),
+        fixture.port
+    );
     let view = host.open(&servo, url);
-    spin(&servo, &host, "trusted loopback page", || {
-        view.load_status() == LoadStatus::Complete
-            && view.page_title().as_deref() == Some("Nimbo TLS fixture")
-    });
+    spin(
+        &servo,
+        &host,
+        "trusted loopback page",
+        || {
+            view.load_status() == LoadStatus::Complete
+                && view.page_title().as_deref() == Some("Nimbo TLS fixture")
+        },
+        || {
+            eprintln!(
+                "TLS positive: load={:?}, title_matches_fixture={}",
+                view.load_status(),
+                view.page_title().as_deref() == Some("Nimbo TLS fixture")
+            );
+            fixture.diagnostics();
+        },
+    );
+    fixture.diagnostics();
     assert!(fixture.requested("/trusted"));
     assert_eq!(
         script(
@@ -275,5 +437,6 @@ pub(super) fn exercise() {
         !fixture.requested("/wrong-host"),
         "HTTP request passed an invalid certificate hostname"
     );
+    fixture.diagnostics();
     println!("ok: real TLS wrong-hostname request rejected before HTTP");
 }

@@ -20,6 +20,7 @@ mod servo_contracts;
 mod download_contract;
 mod web_contracts;
 mod tls_contract;
+mod render_contract;
 
 const LIMIT: Duration = Duration::from_secs(30);
 
@@ -169,6 +170,14 @@ fn main() {
 
     if args.as_slice() == ["--tls-contract"] {
         return tls_contract::exercise();
+    }
+    if args.as_slice() == ["--render-contract"] {
+        return render_contract::all();
+    }
+    if let [flag] = args.as_slice()
+        && let Some(case) = flag.strip_prefix("--render-contract-")
+    {
+        return render_contract::exercise(case);
     }
 
     let (base, seen) = serve(std::net::Ipv4Addr::LOCALHOST.into());

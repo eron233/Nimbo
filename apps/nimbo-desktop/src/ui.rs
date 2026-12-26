@@ -495,7 +495,11 @@ fn notices(ui: &mut Ui, state: &mut State) {
                 if ui.button("Fechar").clicked() {
                     state.notice = None;
                 }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(text).truncate()));
+                // A browser result (including a long suspension count or
+                // privacy report) must remain readable at the window width.
+                // Wrapping rather than ellipsizing also preserves its text
+                // for accessibility inspection.
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(text).wrap()));
             });
         });
     });

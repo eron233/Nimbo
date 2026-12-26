@@ -15,6 +15,7 @@ Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
 if (-not ('NimboProfileQa.Native' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
+using System.Collections.Generic;
 using System.Text;
 using System.Runtime.InteropServices;
 namespace NimboProfileQa {
@@ -22,7 +23,20 @@ namespace NimboProfileQa {
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
         [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder text, int capacity);
         [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int capacity);
+        private delegate bool EnumWindowProc(IntPtr hwnd, IntPtr data);
+        [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowProc callback, IntPtr data);
+        [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
         public static uint Pid(IntPtr hwnd) { uint value; GetWindowThreadProcessId(hwnd,out value); return value; }
+        public static IntPtr[] VisibleWindowsForPid(uint expectedPid) {
+            var windows = new List<IntPtr>();
+            // EnumWindows enumerates top-level HWNDs synchronously. Retain
+            // only visible windows belonging to the single test process.
+            EnumWindows((hwnd,data) => {
+                if (Pid(hwnd) == expectedPid && IsWindowVisible(hwnd)) windows.Add(hwnd);
+                return true;
+            }, IntPtr.Zero);
+            return windows.ToArray();
+        }
         public static string ClassName(IntPtr hwnd) { var value=new StringBuilder(256); GetClassName(hwnd,value,value.Capacity); return value.ToString(); }
         public static string Title(IntPtr hwnd) { var value=new StringBuilder(256); GetWindowText(hwnd,value,value.Capacity); return value.ToString(); }
     }
@@ -108,6 +122,24 @@ function Test-OwnedLeaseAlert([IntPtr]$Handle,$Run) {
         [NimboProfileQa.Native]::Title($Handle) -ceq 'Nimbo'
 }
 
+function Save-LeaseAlertDiagnostic($Run,[string]$BlockedRoute,[string]$Reason) {
+    # Only metadata from the newly launched synthetic duplicate process.
+    # No foreign window title/content or screenshot is read.
+    $owned=@(
+        foreach ($hwnd in [NimboProfileQa.Native]::VisibleWindowsForPid($Run.Root.Id)) {
+            if ([NimboProfileQa.Native]::Pid($hwnd) -eq $Run.Root.Id) {
+                [pscustomobject]@{class=[NimboProfileQa.Native]::ClassName($hwnd);title=[NimboProfileQa.Native]::Title($hwnd)}
+            }
+        }
+    )
+    $foreground=[NimboQa.Native]::GetForegroundWindow()
+    $result.checks.Add([pscustomobject]@{
+        name='duplicate-profile-alert-diagnostic';status='fail';reason=$Reason;owned_visible_windows=$owned
+        foreground_owned=($foreground -ne [IntPtr]::Zero -and [NimboProfileQa.Native]::Pid($foreground) -eq $Run.Root.Id)
+        blocked_fixture_requests=$fixture.Count($BlockedRoute)
+    })
+}
+
 function Verify-DuplicateRefused($Run,$Owner,[string]$BlockedRoute,[string]$HistoryPath,[string]$HistoryHash) {
     $clock=[Diagnostics.Stopwatch]::StartNew()
     $dialog=[IntPtr]::Zero
@@ -115,22 +147,72 @@ function Verify-DuplicateRefused($Run,$Owner,[string]$BlockedRoute,[string]$Hist
         Assert-QaAlive $Owner
         Assert-QaAlive $Run
         if ($fixture.Count($BlockedRoute) -ne 0) { throw 'A duplicate profile process loaded a page.' }
-        $candidate=[NimboQa.Native]::GetForegroundWindow()
-        if (Test-OwnedLeaseAlert $candidate $Run) { $dialog=$candidate; break }
+        # MB_SETFOREGROUND is a request, not a guarantee of foreground on
+        # Windows. The previous run waited for a foreground-only alert while
+        # the duplicate stayed alive and never loaded its fixture. Locate the
+        # actual process-owned alert even when another window has focus.
+        $matches=@(
+            foreach ($hwnd in [NimboProfileQa.Native]::VisibleWindowsForPid($Run.Root.Id)) {
+                if (Test-OwnedLeaseAlert $hwnd $Run) { $hwnd }
+            }
+        )
+        if ($matches.Count -gt 1) {
+            Save-LeaseAlertDiagnostic $Run $BlockedRoute 'ambiguous-owned-alerts'
+            throw 'More than one exact duplicate-owned error dialog exists.'
+        }
+        if ($matches.Count -eq 1) { $dialog=$matches[0];break }
         Start-Sleep -Milliseconds 150
     } while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds)
-    if ($dialog -eq [IntPtr]::Zero) { throw 'The duplicate-profile refusal alert did not appear.' }
-    # Identify the actual lock violation, not any startup failure.
-    $root=[Windows.Automation.AutomationElement]::FromHandle($dialog)
-    $kind=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Text)
-    $texts=$root.FindAll([Windows.Automation.TreeScope]::Descendants,$kind)
-    $matched=$false
-    foreach ($entry in $texts) {
-        if ($entry.Current.Name.Contains('Este perfil do Nimbo já está em uso',[StringComparison]::Ordinal)) { $matched=$true;break }
+    if ($dialog -eq [IntPtr]::Zero) {
+        Save-LeaseAlertDiagnostic $Run $BlockedRoute 'no-owned-alert'
+        throw 'The duplicate-profile refusal alert did not appear among the duplicate process windows.'
     }
-    if (-not $matched) { throw 'The duplicate process displayed an unexpected error, not the profile lease refusal.' }
+    # Identify the actual lock violation, not any startup failure. Bounded
+    # wait for the native alert's own accessibility text to become available.
+    $kind=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Text)
+    $matched=$false
+    $clock.Restart()
+    do {
+        Assert-QaAlive $Run
+        Assert-QaAlive $Owner
+        if (-not (Test-OwnedLeaseAlert $dialog $Run)) { break }
+        try {
+            $root=[Windows.Automation.AutomationElement]::FromHandle($dialog)
+            $texts=$root.FindAll([Windows.Automation.TreeScope]::Descendants,$kind)
+            foreach ($entry in $texts) {
+                if ($entry.Current.ProcessId -eq $Run.Root.Id -and $entry.Current.Name -and
+                    $entry.Current.Name.Contains('Este perfil do Nimbo já está em uso',[StringComparison]::Ordinal)) {
+                    $matched=$true;break
+                }
+            }
+        } catch [Windows.Automation.ElementNotAvailableException] { }
+        if ($matched) { break }
+        Start-Sleep -Milliseconds 120
+    } while ($clock.Elapsed.TotalSeconds -lt [Math]::Min($TimeoutSeconds,10))
+    if (-not $matched) {
+        Save-LeaseAlertDiagnostic $Run $BlockedRoute 'missing-exact-lock-message'
+        throw 'The duplicate process did not display the exact profile lease refusal message.'
+    }
+    $result.checks.Add([pscustomobject]@{name='duplicate-exact-refusal-alert-observed';status='pass';initially_foreground=([NimboQa.Native]::GetForegroundWindow() -eq $dialog)})
+
+    # Only now focus the exact identified alert of the duplicate process. No
+    # input is sent unless the foreground HWND is still that exact alert.
+    $clock.Restart()
+    $shell=New-Object -ComObject WScript.Shell
+    try {
+        do {
+            Assert-QaAlive $Run
+            if (-not (Test-OwnedLeaseAlert $dialog $Run)) { break }
+            if ([NimboQa.Native]::GetForegroundWindow() -eq $dialog) { break }
+            $null=[NimboQa.Native]::SetForegroundWindow($dialog)
+            if ([NimboQa.Native]::GetForegroundWindow() -ne $dialog) { $null=$shell.AppActivate($Run.Root.Id) }
+            Start-Sleep -Milliseconds 100
+        } while ($clock.Elapsed.TotalSeconds -lt [Math]::Min($TimeoutSeconds,10))
+    } finally { $null=[Runtime.InteropServices.Marshal]::ReleaseComObject($shell) }
+    Assert-QaAlive $Run
     if ([NimboQa.Native]::GetForegroundWindow() -ne $dialog -or -not (Test-OwnedLeaseAlert $dialog $Run)) {
-        throw 'The exact duplicate-profile alert lost focus; refusing to send input.'
+        Save-LeaseAlertDiagnostic $Run $BlockedRoute 'exact-alert-not-foreground'
+        throw 'The exact duplicate-profile alert could not be focused; refusing to send input.'
     }
     [Windows.Forms.SendKeys]::SendWait('{ENTER}')
     if (-not $Run.Root.WaitForExit(15000) -or $Run.Root.ExitCode -eq 0) {

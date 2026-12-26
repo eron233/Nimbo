@@ -80,6 +80,10 @@ jobs:
         id: portable
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         run: ./windows/portable-smoke.ps1 -ExclusiveDesktop
+      - name: Verify real find shortcuts and rendered page zoom
+        id: find_zoom
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: ./windows/find-zoom-smoke.ps1 -ExclusiveDesktop
       - name: Verify manual background tab suspension and reload
         id: suspension
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
@@ -104,28 +108,36 @@ jobs:
         id: tls_engine
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         run: cargo +1.95.0 test --release --locked --test engine -- --tls-contract
+      - name: Prove real CSS layout, Canvas and SVG on loopback
+        id: render_contract
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: cargo +1.95.0 test --release --locked --test engine -- --render-contract
       - name: Record independent Windows QA outcomes
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         shell: pwsh
         env:
           QA_SMOKE: ${{ steps.smoke.outcome }}
           QA_PORTABLE: ${{ steps.portable.outcome }}
+          QA_FIND_ZOOM: ${{ steps.find_zoom.outcome }}
           QA_SUSPENSION: ${{ steps.suspension.outcome }}
           QA_PROFILE_ISOLATION: ${{ steps.profile_isolation.outcome }}
           QA_IMPORT: ${{ steps.import_dialog.outcome }}
           QA_DOWNLOAD: ${{ steps.download_dialog.outcome }}
           QA_ENGINE: ${{ steps.engine.outcome }}
           QA_TLS_ENGINE: ${{ steps.tls_engine.outcome }}
+          QA_RENDER_CONTRACT: ${{ steps.render_contract.outcome }}
         run: |
           $outcomes = [ordered]@{
             smoke = $env:QA_SMOKE
             portable_session = $env:QA_PORTABLE
+            find_zoom = $env:QA_FIND_ZOOM
             manual_suspension = $env:QA_SUSPENSION
             profile_isolation = $env:QA_PROFILE_ISOLATION
             import_dialog = $env:QA_IMPORT
             download_dialog = $env:QA_DOWNLOAD
             engine = $env:QA_ENGINE
             tls_engine = $env:QA_TLS_ENGINE
+            render_contract = $env:QA_RENDER_CONTRACT
           }
           New-Item -ItemType Directory -Force target/smoke | Out-Null
           [ordered]@{schema=1; sha=$env:GITHUB_SHA; outcomes=$outcomes} |

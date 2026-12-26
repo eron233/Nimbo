@@ -58,9 +58,17 @@ servo-base = { path = "isolation/upstream-bootstrap-lab/vendor/servo-base-0.9.0"
 '@
     if (-not $manifest.Contains('[patch.crates-io]') -or -not $manifest.Contains('[dependencies]')) { throw 'Desktop manifest shape changed' }
     if (-not $manifest.Contains('servo-net = { path = "vendor/servo-net" }')) { throw 'Expected desktop Servo network patch missing' }
+    # The desktop now pins ipc-channel separately for its ordinary Windows
+    # shutdown fix. The disposable probe must select exactly its own pinned
+    # lab dependency, never leave duplicate TOML entries or alter the desktop.
+    $ipcPatch = [regex]::Match($manifest, '(?m)^ipc-channel[ \t]*=[ \t]*\{[ \t]*path[ \t]*=[ \t]*"vendor/ipc-channel"[ \t]*\}[ \t]*\r?\n')
+    if (-not $ipcPatch.Success -or [regex]::Matches($manifest, '(?m)^ipc-channel[ \t]*=').Count -ne 1) {
+        throw 'Expected single desktop ipc-channel path override missing'
+    }
+    $manifest = $manifest.Remove($ipcPatch.Index, $ipcPatch.Length)
     $manifest = $manifest.Replace('[patch.crates-io]', $patches)
     # Nested independent workspaces must not auto-join the desktop. Preserve
-    # existing exclusions (currently "vault") and all other workspace fields.
+    # existing exclusions and all other workspace fields.
     $workspace = [regex]::Match($manifest, '(?ms)^\[workspace\][ \t]*\r?\n(?<body>.*?)(?=^\[|\z)')
     if (-not $workspace.Success) { throw 'Desktop workspace section missing' }
     $body = $workspace.Groups['body'].Value

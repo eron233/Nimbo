@@ -122,6 +122,38 @@ function Wait-QaNamedControl($Run,[IntPtr]$Browser,[string]$Name,[switch]$Clicka
     throw "Required exact AccessKit control missing, ambiguous, disabled or offscreen: $Name"
 }
 
+function Save-QaSuspensionNoticeEvidence($Run,[IntPtr]$Browser,[string]$EvidenceDirectory) {
+    # Capture only the owned foreground fixture browser, never the desktop.
+    Assert-QaAlive $Run
+    if ([NimboSuspensionQa.Native]::OwnerPid($Browser) -ne $Run.Root.Id -or
+        [NimboQa.Native]::GetForegroundWindow() -ne $Browser) { return }
+    $rect=Get-QaWindowRect $Run
+    if ($rect) {
+        $image=[Drawing.Bitmap]::new($rect.Width,$rect.Height)
+        $graphics=[Drawing.Graphics]::FromImage($image)
+        try {
+            $graphics.CopyFromScreen($rect.Location,[Drawing.Point]::Empty,$rect.Size)
+            if ([NimboQa.Native]::GetForegroundWindow() -eq $Browser -and
+                [NimboSuspensionQa.Native]::OwnerPid($Browser) -eq $Run.Root.Id) {
+                $image.Save((Join-Path $EvidenceDirectory 'manual-action-notice.png'),[Drawing.Imaging.ImageFormat]::Png)
+            }
+        } finally { $graphics.Dispose(); $image.Dispose() }
+    }
+    $root=[Windows.Automation.AutomationElement]::FromHandle($Browser)
+    $all=$root.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)
+    $observed=@(
+        for ($i=0; $i -lt [Math]::Min($all.Count,256); $i++) {
+            try {
+                $current=$all[$i].Current
+                if ($current.ProcessId -ne $Run.Root.Id) { continue }
+                [pscustomobject]@{name=$current.Name; type=$current.ControlType.ProgrammaticName;
+                    enabled=$current.IsEnabled; offscreen=$current.IsOffscreen}
+            } catch [Windows.Automation.ElementNotAvailableException] { }
+        }
+    )
+    $observed | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $EvidenceDirectory 'manual-action-controls.json') -Encoding utf8
+}
+
 function Click-QaOwnedControl($Run,[IntPtr]$Browser,$Element) {
     # UIA identifies the exact named button. Its own clickable point must be
     # within the expected foreground browser HWND; never guess coordinates.
@@ -224,8 +256,20 @@ try {
     $suspend=Wait-QaNamedControl $run $browser 'Suspender abas em segundo plano' -Clickable
     Click-QaOwnedControl $run $browser $suspend
     $notice='1 aba(s) em segundo plano suspensa(s). Reabrem ao selecionar; não há garantia de preservar o estado da página.'
-    $null=Wait-QaNamedControl $run $browser $notice
-    $result.checks.Add([pscustomobject]@{name='manual-exact-action';status='pass';suspended_count=1})
+    $noticeFailure=$null
+    try {
+        $null=Wait-QaNamedControl $run $browser $notice
+        $result.checks.Add([pscustomobject]@{name='manual-exact-action';status='pass';suspended_count=1})
+    } catch {
+        $noticeFailure=$_.Exception.Message
+        $result.notice_error=$noticeFailure
+        $result.checks.Add([pscustomobject]@{name='manual-exact-action';status='fail';error=$noticeFailure})
+    } finally {
+        try { Save-QaSuspensionNoticeEvidence $run $browser $Evidence }
+        catch { $result.notice_evidence_error=$_.Exception.Message }
+    }
+    # Continue independently with the actual reload/form/pin checks even
+    # when the status is absent. Missing exact status still fails this run.
     # Escape merely dismisses a still-open menu, if any. It is not a text edit
     # and no keyboard input is delivered to a window outside this test.
     Send-QaShortcut $run '{ESC}'
@@ -278,6 +322,10 @@ try {
         }
     }
     $result.checks.Add([pscustomobject]@{name='session-order-and-pins-retained';status='pass'})
+    if ($noticeFailure) {
+        $result.stage='manual-action-notice'
+        throw "Behavior checks completed, but required exact suspension status failed: $noticeFailure"
+    }
     $result.status='pass';$result.stage='complete'
     'ok: manual background suspension reloads exactly one eligible tab; pinned, edited and active views remain live'
 } catch {
