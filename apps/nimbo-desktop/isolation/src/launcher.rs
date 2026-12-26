@@ -21,7 +21,7 @@ use crate::{ConnectionId, TransferBroker, TransferToken};
 use crate::control_pipe::ControlWriter;
 
 use windows_sys::Win32::Foundation::{
-    DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0,
+    DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT, WAIT_FAILED,
 };
 use windows_sys::Win32::Security::Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile};
 use windows_sys::Win32::Security::{FreeSid, PSID, SECURITY_CAPABILITIES};
@@ -40,6 +40,29 @@ use windows_sys::Win32::System::Threading::{
 /// Windows needs LOCALAPPDATA to find the storage of the container.
 const ENVIRONMENT: [&str; 2] = ["LOCALAPPDATA", "SystemRoot"];
 
+fn process_signalled(status: u32, last_error: impl FnOnce() -> io::Error) -> io::Result<bool> {
+    match status {
+        WAIT_OBJECT_0 => Ok(true),
+        WAIT_TIMEOUT => Ok(false),
+        WAIT_FAILED => Err(last_error()),
+        _ => Err(io::Error::other(format!("unexpected process wait status {status:#x}"))),
+    }
+}
+
+#[cfg(test)]
+mod wait_status_tests {
+    use super::*;
+
+    #[test]
+    fn exit_timeout_and_os_failure_are_distinct() {
+        assert!(process_signalled(WAIT_OBJECT_0, || panic!("unexpected OS error")).unwrap());
+        assert!(!process_signalled(WAIT_TIMEOUT, || panic!("unexpected OS error")).unwrap());
+        let error = process_signalled(WAIT_FAILED, || io::Error::from_raw_os_error(6)).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(6));
+        assert!(process_signalled(42, || panic!("unexpected OS error")).is_err());
+    }
+}
+
 /// A running page process. Dropping it ends the process and removes its container.
 pub struct Page {
     process: OwnedHandle,
@@ -53,7 +76,7 @@ impl Page {
         let mut code = 0;
         // SAFETY: the handle is owned and open; `code` outlives the call.
         unsafe {
-            if WaitForSingleObject(self.process.as_raw_handle(), milliseconds) != WAIT_OBJECT_0 {
+            if !process_signalled(WaitForSingleObject(self.process.as_raw_handle(), milliseconds), io::Error::last_os_error)? {
                 return Ok(None);
             }
             check(GetExitCodeProcess(self.process.as_raw_handle(), &mut code))?;
@@ -64,6 +87,9 @@ impl Page {
 
 impl Drop for Page {
     fn drop(&mut self) {
+        if matches!(self.wait(0), Ok(Some(_))) {
+            return;
+        }
         // SAFETY: both handles are owned and open. The container can only be removed once the
         // process has ended.
         unsafe {

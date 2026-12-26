@@ -31,6 +31,15 @@ mod windows {
             return;
         }
 
+        if args == ["--lifecycle-child"] {
+            std::io::stdout().write_all(&[1]).unwrap();
+            std::io::stdout().flush().unwrap();
+            let mut stop = [0; 1];
+            std::io::stdin().read_exact(&mut stop).unwrap();
+            assert_eq!(stop, [2]);
+            return;
+        }
+
         if args == ["--stall-child"] {
             // Deliberately retain the input pipe without ever reading it.
             std::thread::sleep(Duration::from_secs(60));
@@ -123,11 +132,28 @@ mod windows {
         drop(partial);
         println!("ok: incomplete control frame revokes the desynchronized channel");
 
-        let mut noisy = ControlledPage::start(&format!("Nimbo.Control.{}.noisy", std::process::id()), &fixture.program, &["--noisy-child"], broker).unwrap();
+        let mut noisy = ControlledPage::start(&format!("Nimbo.Control.{}.noisy", std::process::id()), &fixture.program, &["--noisy-child"], broker.clone()).unwrap();
         noisy.read_control(&mut result, LIMIT).unwrap();
         assert_eq!(result, [1]);
         assert_eq!(noisy.wait(10_000).unwrap(), Some(0));
         println!("ok: excessive page diagnostics cannot block the broker channel");
+
+        // A normal child stays alive until explicitly asked to stop. Repeat
+        // with the same synthetic name after dropping its owner to confirm
+        // that the previous AppContainer registration no longer blocks it.
+        drop(noisy);
+        let lifecycle_name = format!("Nimbo.Control.{}.lifecycle", std::process::id());
+        for _ in 0..2 {
+            let mut child = ControlledPage::start(&lifecycle_name, &fixture.program, &["--lifecycle-child"], broker.clone()).unwrap();
+            child.read_control(&mut result, LIMIT).unwrap();
+            assert_eq!(result, [1]);
+            assert_eq!(child.wait(0).unwrap(), None);
+            child.write_control(&[2]).unwrap();
+            assert_eq!(child.wait(10_000).unwrap(), Some(0));
+            drop(child);
+        }
+        println!("ok: controlled child cooperative exit and container reuse");
+
     }
 
     fn child(secret: &Path) {
