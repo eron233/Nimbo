@@ -329,7 +329,7 @@ fn probe_standalone_render(document: Vec<u8>) -> io::Result<()> {
     offer_content(&mut bridge, document, DEADLINE)?;
     let exit = bridge.wait(45_000)?;
     if exit != Some(0) {
-        return Err(io::Error::other(format!("standalone AppContainer page rendering failed: exit {exit:?}; stage = exit-10 on regular failure, exit-40 on watchdog; 1=receive, 2=context, 3=host, 4=engine start, 5=open view, 6=load, 7=pixels, 8=interaction, 9=updated pixels, 10=drop view, 11=drop engine, 12=drop graphics, 13=return")));
+        return Err(io::Error::other(format!("standalone AppContainer page rendering failed: exit {exit:?}; stage = exit-10 on regular failure, exit-40 on watchdog; exit>=100 encodes constellation=(exit-100)/8 and embedder=(exit-100)%8; 1=receive, 2=context, 3=host, 4=engine start, 5=open view, 6=load, 7=pixels, 8=interaction, 9=updated pixels, 10=drop view, 11=drop engine, 12=drop graphics, 13=return")));
     }
     println!("ok: separate AppContainer engine rendered fetched HTML and verified CSS pixels plus JavaScript interaction");
     Ok(())
@@ -344,7 +344,14 @@ fn main() {
         // reached stage. This is a failure exit, never a successful proof.
         std::thread::spawn(|| {
             std::thread::sleep(Duration::from_secs(36));
-            std::process::exit(40 + i32::from(RENDER_STAGE.load(Ordering::SeqCst)));
+            let stage = RENDER_STAGE.load(Ordering::SeqCst);
+            if stage == 11 {
+                // Separate atomics avoid racing a constellation mark with an
+                // embedder mark, and encode both in the Windows exit status.
+                std::process::exit(100 + 8*i32::from(servo::windows_shutdown_probe_stage())
+                    + i32::from(servo::windows_embedder_shutdown_probe_stage()));
+            }
+            std::process::exit(40 + i32::from(stage));
         });
         if let Err(error) = render_received_document() {
             eprintln!("isolated standalone page contract failed: {error}");
