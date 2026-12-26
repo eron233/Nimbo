@@ -97,10 +97,27 @@ sem reabrir por PID). O resultado tipado local chega antes da notificação;
 O callback verifica a destruição do dono, confirma sucesso só com saída zero;
 desconexão, erro, timeout ou encerramento antecipado encerram a posse e
 reportam falha. A prova tem um único observador, não é um escalonador de
-produção nem mediação de recursos. A execução nativa ainda está pendente. O pai recusa
+produção nem mediação de recursos. A [CI de `6c8d3fd`](https://github.com/eron233/Nimbo/actions/runs/51932079617) confirmou o encerramento assíncrono real. O pai recusa
 continuar a criação do WebView e, enquanto o hook está instalado, todo spawn
 legado é recusado, inclusive de ServiceWorker. Não existe
 uma simulação do tipo `UnprivilegedContent` nessa prova.
+
+### Primeiro pedido tipado de runtime: namespace
+
+A prova agora mantém um endpoint de solicitação restrito e uma resposta
+one-shot, criados no navegador e entregues pelo broker. O pedido aceito é uma
+constante de quatro bytes, sem ID, canal de resposta, PID, objeto ou OOB.
+A tabela `ScopedRuntimePage` atribui uma autorização de uso único ao receptor;
+qualquer falha consome/revoga o endpoint. Apenas o pedido exato pode chamar o
+alocador real `Constellation::next_pipeline_namespace_id`, uma vez por prova;
+a resposta tem quatro bytes e nenhum canal/objeto. No filho, o tipo real
+`PipelineNamespaceId` é instalado e dois `PipelineId` distintos são gerados
+localmente, antes de inicializar JavaScript. Não se chama o
+`PipelineNamespaceInstaller` legado, que usaria um `GenericSender` serializado.
+Namespace é identidade de objetos, não autorização de origem ou recurso.
+A troca ainda ocorre durante a inicialização limitada da prova (não é
+um despacho assíncrono geral). Validação Windows pendente; nenhuma execução
+normal de script, rede, armazenamento ou outros pedidos foi liberada.
 
 Ao desserializar o conteúdo, `servo-base::generic_channel::use_ipc()`
 ainda não pode consultar `Opts`: o Servo original inicializa opções

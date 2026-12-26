@@ -68,3 +68,66 @@ pub fn receive_content<T: for<'de> Deserialize<'de> + Serialize, R: Read, W: Wri
     };
     unsafe { windows_decode_content(packet) }.map_err(io::Error::other)
 }
+
+mod namespace_wire;
+use ipc_channel::platform::{windows_bootstrap_channel, windows_restricted_runtime_channel,
+    WindowsBootstrapReceiver, WindowsRestrictedRuntimeReceiver, WindowsRestrictedRuntimeSender};
+use nimbo_isolation::ScopedRuntimePage;
+
+/// Owns the real bridge and any remaining receiver until the isolated probe ends.
+pub type NamespaceScopedPage = ScopedRuntimePage<WindowsRestrictedRuntimeReceiver, namespace_wire::NamespacePermit>;
+
+/// One typed, isolated namespace request. Only the browser-created endpoint
+/// can invoke the supplied real constellation allocator (at most once).
+/// No generic IPC decoding or sender/identity chosen by the child is accepted.
+pub fn offer_namespace(bridge: IpcPageBridge, allocate: impl FnOnce() -> io::Result<u32>, deadline: Duration) -> io::Result<NamespaceScopedPage> {
+    let started = std::time::Instant::now();
+    let remaining = || deadline.checked_sub(started.elapsed()).filter(|d| !d.is_zero())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "namespace probe deadline"));
+    let mut page = ScopedRuntimePage::new(bridge, 1)?;
+    let (request_tx, request_rx) = windows_restricted_runtime_channel()?;
+    let (reply_tx, reply_rx) = windows_bootstrap_channel()?;
+    let id = page.register(request_rx, namespace_wire::NamespacePermit::default())?;
+    let wire = page.issue_oob(IpcOobBatch {
+        channels: vec![
+            IpcChannel { role: IpcChannelRole::Sender, handle: request_tx.into_owned_handle()? },
+            IpcChannel { role: IpcChannelRole::Receiver, handle: reply_rx.into_owned_handle()? },
+        ],
+        ..IpcOobBatch::default()
+    })?;
+    page.announce(&wire, remaining()?)?;
+    page.serve_one(remaining()?)?;
+    let response = match page.read(id, |receiver| receiver.recv(remaining()?)) {
+        Ok((request, permit)) => permit.accept(&request, allocate),
+        Err(error) => Err(error),
+    };
+    // Exactly one request; even an invalid request cannot be retried.
+    page.revoke(id);
+    let response = response?;
+    remaining()?;
+    // Fresh, private, one-shot channel: one four-byte response, no OOB.
+    reply_tx.send_once(&response)?;
+    Ok(page)
+}
+
+/// Trusted child bootstrap only. The request contains no namespace identifier
+/// or reply capability; the browser grants both endpoints in advance.
+pub fn request_namespace<R: Read, W: Write>(client: &mut IpcChildClient<R, W>, timeout: Duration) -> io::Result<u32> {
+    let wire = client.read_announced()?;
+    let mut batch = client.redeem(&wire)?;
+    if batch.channels.len() != 2 || !batch.shared_memory.is_empty() || batch.big_data.is_some() {
+        return Err(invalid("namespace endpoint grant shape"));
+    }
+    let reply = batch.channels.pop().expect("checked count");
+    let request = batch.channels.pop().expect("checked count");
+    if request.role != IpcChannelRole::Sender || reply.role != IpcChannelRole::Receiver {
+        return Err(invalid("namespace endpoint grant roles"));
+    }
+    // SAFETY: the trusted browser created these two fresh dedicated endpoints;
+    // the child never chooses or recovers a handle from a runtime message.
+    let mut request = unsafe { WindowsRestrictedRuntimeSender::from_owned_handle(request.handle) };
+    let reply = unsafe { WindowsBootstrapReceiver::from_owned_handle(reply.handle) };
+    request.send(&namespace_wire::REQUEST)?;
+    drop(request);
+    namespace_wire::decode_reply(&reply.recv_once(timeout)?)
+}

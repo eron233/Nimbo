@@ -3,9 +3,9 @@
 //! script, no old child-to-browser IPC. The actual Servo entry point runs.
 use nimbo::engine::{self, EngineOptions, Host, ShieldRules};
 use nimbo::shield::Shield;
-use nimbo_ipc_upstream_bootstrap_lab::{offer_content, receive_content};
+use nimbo_ipc_upstream_bootstrap_lab::{offer_content, receive_content, offer_namespace, request_namespace, NamespaceScopedPage};
 use nimbo_isolation::{ControlledPage, IpcPageBridge, IpcChildClient, IpcResourceBroker, IpcOobLimits, TransferBroker};
-use servo::{EventLoopWaker, RenderingContext, SoftwareRenderingContext, UnprivilegedContent, WindowsProbeProcess};
+use servo::{EventLoopWaker, RenderingContext, SoftwareRenderingContext, UnprivilegedContent, WindowsProbeProcess, WindowsProbeNamespaceId};
 use std::collections::BTreeSet;
 use std::io;
 use std::os::windows::io::OwnedHandle;
@@ -28,7 +28,7 @@ impl EventLoopWaker for NoWaker {
     fn wake(&self) {}
 }
 
-fn receive() -> io::Result<UnprivilegedContent> {
+fn receive() -> io::Result<(UnprivilegedContent, WindowsProbeNamespaceId)> {
     // SAFETY: only the trusted launcher supplies these dedicated handles,
     // and the process runs the probe before any page content can execute.
     let mut bridge = unsafe { IpcChildClient::from_inherited_control(std::io::stdin().lock(), std::io::stdout().lock()) };
@@ -36,15 +36,16 @@ fn receive() -> io::Result<UnprivilegedContent> {
     if !matches!(&content, UnprivilegedContent::ScriptEventLoop(_)) || !content.opts().multiprocess {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "expected real multiprocess ScriptEventLoop initialization"));
     }
-    Ok(content)
+    let namespace = WindowsProbeNamespaceId(request_namespace(&mut bridge, DEADLINE)?);
+    Ok((content, namespace))
 }
 
-fn spawn(content: UnprivilegedContent) -> io::Result<WindowsProbeProcess> {
+fn spawn(content: UnprivilegedContent, allocate: &mut dyn FnMut() -> io::Result<WindowsProbeNamespaceId>) -> io::Result<WindowsProbeProcess> {
     // Only the first actual constellation creation attempt is the proof.
     if STATUS.compare_exchange(0, 3, Ordering::SeqCst, Ordering::SeqCst).is_err() {
         return Err(io::Error::other("no additional page process permitted in probe"));
     }
-    let result = spawn_inner(content);
+    let result = spawn_inner(content, allocate);
     match &result {
         Ok(_) => {},
         Err(error) => { eprintln!("real Servo bootstrap probe failed: {error}"); STATUS.store(2, Ordering::SeqCst); }
@@ -59,19 +60,19 @@ impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&se
 // and temporary files. Field order releases the job before directory cleanup.
 struct Released;
 impl Drop for Released { fn drop(&mut self) { OWNER_RELEASED.store(true, Ordering::SeqCst); } }
-struct ProbeOwner { _bridge: IpcPageBridge, _cleanup: Cleanup, _released: Released }
+struct ProbeOwner { _bridge: NamespaceScopedPage, _cleanup: Cleanup, _released: Released }
 fn completed(result: io::Result<()>) {
     match result {
         Ok(()) => {
             assert!(OWNER_RELEASED.load(Ordering::SeqCst), "manager reported success before dropping the owner");
-            println!("ok: actual Servo::run_content_process decoded and initialized UnprivilegedContent from the real constellation via AppContainer broker; restricted JavaScript engine init/shutdown completed; ProcessManager retained and reaped the isolated child through the actual constellation selector asynchronously");
+            println!("ok: actual Servo::run_content_process decoded and initialized UnprivilegedContent from the real constellation via AppContainer broker; restricted JavaScript engine init/shutdown completed; ProcessManager retained and reaped the isolated child through the actual constellation selector asynchronously; one namespace request mediated by the real allocator");
             STATUS.store(1, Ordering::SeqCst);
         },
         Err(error) => { eprintln!("real Servo process manager probe failed: {error}"); STATUS.store(2, Ordering::SeqCst); },
     }
 }
 
-fn spawn_inner(content: UnprivilegedContent) -> io::Result<WindowsProbeProcess> {
+fn spawn_inner(content: UnprivilegedContent, allocate: &mut dyn FnMut() -> io::Result<WindowsProbeNamespaceId>) -> io::Result<WindowsProbeProcess> {
     if !matches!(&content, UnprivilegedContent::ScriptEventLoop(_)) {
         return Err(io::Error::other("unexpected service-worker bootstrap"));
     }
@@ -93,6 +94,7 @@ fn spawn_inner(content: UnprivilegedContent) -> io::Result<WindowsProbeProcess> 
     let observer = page.exit_observer()?;
     let mut bridge = IpcPageBridge::new(page, typed)?;
     offer_content(&mut bridge, content, DEADLINE)?;
+    let bridge = offer_namespace(bridge, || allocate().map(|id| id.0), DEADLINE)?;
     let owner = ProbeOwner { _bridge: bridge, _cleanup: cleanup, _released: Released };
     Ok(WindowsProbeProcess::new(pid, owner, move || {
         let exit = observer.wait(30_000);

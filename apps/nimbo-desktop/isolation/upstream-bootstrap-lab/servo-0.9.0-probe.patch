@@ -1,14 +1,16 @@
 diff --git a/lib.rs b/lib.rs
-index 71e2d2f..9f5911d 100644
+index 71e2d2f..8024c5f 100644
 --- a/lib.rs
 +++ b/lib.rs
-@@ -119,0 +120,4 @@ pub use crate::servo::run_content_process;
+@@ -119,0 +120,6 @@ pub use crate::servo::run_content_process;
 +#[cfg(all(feature = "multiprocess", target_os = "windows"))]
 +pub use crate::servo::{install_windows_content_receive_probe, windows_content_js_probe_completed};
 +#[cfg(all(feature = "multiprocess", target_os = "windows"))]
++pub use servo_base::id::PipelineNamespaceId as WindowsProbeNamespaceId;
++#[cfg(all(feature = "multiprocess", target_os = "windows"))]
 +pub use servo_constellation::{UnprivilegedContent, WindowsProbeProcess, install_windows_content_spawn_probe};
 diff --git a/servo.rs b/servo.rs
-index 702b156..dd21c64 100644
+index 702b156..d31c36d 100644
 --- a/servo.rs
 +++ b/servo.rs
 @@ -1434,0 +1435,22 @@ fn set_logger(script_to_constellation_sender: ScriptToConstellationSender) {
@@ -18,7 +20,7 @@ index 702b156..dd21c64 100644
 +/// It stops before ScriptThread, IPC runtime, or any script execution. The
 +/// general IPC transport is not safe across the Windows isolation boundary.
 +#[cfg(all(feature = "multiprocess", target_os = "windows"))]
-+pub type WindowsContentReceiveProbe = fn() -> std::io::Result<UnprivilegedContent>;
++pub type WindowsContentReceiveProbe = fn() -> std::io::Result<(UnprivilegedContent, servo_base::id::PipelineNamespaceId)>;
 +#[cfg(all(feature = "multiprocess", target_os = "windows"))]
 +static WINDOWS_CONTENT_RECEIVE_PROBE: std::sync::OnceLock<WindowsContentReceiveProbe> = std::sync::OnceLock::new();
 +#[cfg(all(feature = "multiprocess", target_os = "windows"))]
@@ -34,18 +36,31 @@ index 702b156..dd21c64 100644
 +    WINDOWS_CONTENT_RECEIVE_PROBE.set(probe).map_err(|_| std::io::Error::other("content receive probe already installed"))
 +}
 +
-@@ -1437,0 +1460,17 @@ pub fn run_content_process(token: String) {
+@@ -1437,0 +1460,30 @@ pub fn run_content_process(token: String) {
 +    #[cfg(target_os = "windows")]
 +    if let Some(probe) = WINDOWS_CONTENT_RECEIVE_PROBE.get() {
 +        assert_eq!(token, "nimbo-brokered-bootstrap-probe-v1");
-+        let content = probe().expect("brokered content bootstrap failed");
++        let (content, namespace) = probe().expect("brokered content bootstrap and namespace request failed");
 +        assert!(content.opts().multiprocess);
++        // This is an extra namespace minted by the real constellation, not
++        // the initial event-loop namespace or a child-supplied identity.
++        let UnprivilegedContent::ScriptEventLoop(info) = &content else { panic!("expected script event loop") };
++        assert_ne!(namespace, info.initial_script_state.pipeline_namespace_id);
++        assert!(namespace.0 >= servo_base::id::FIRST_CONTENT_PIPELINE_NAMESPACE_ID.0);
 +        opts::initialize_options(content.opts());
 +        prefs::set(content.prefs().clone());
 +        // Drop endpoint capabilities before any script thread or other
 +        // ordinary IPC can run. Exercise only the real local JS initialization
 +        // and shutdown path; no page, script thread, or profiler IPC starts.
 +        drop(content);
++        // Validate that the real type installs and generates unique local
++        // IDs. This installs no legacy namespace request sender or script.
++        PipelineNamespace::install(namespace);
++        let first = PipelineId::new();
++        let second = PipelineId::new();
++        assert_eq!(first.namespace_id, namespace);
++        assert_eq!(second.namespace_id, namespace);
++        assert_ne!(first, second);
 +        let js_engine_setup = script::init();
 +        drop(js_engine_setup);
 +        WINDOWS_CONTENT_JS_PROBE_COMPLETED.store(true, std::sync::atomic::Ordering::Release);
