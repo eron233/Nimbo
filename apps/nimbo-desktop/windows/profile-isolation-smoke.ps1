@@ -54,6 +54,36 @@ namespace NimboProfileQa {
                 VisibleStaticContains(dialog,pid,"Este perfil do Nimbo já está em uso") &&
                 PostMessageW(dialog,0x0010,IntPtr.Zero,IntPtr.Zero);
         }
+        // The exclusive Windows QA desktop permits a real click only on an
+        // exposed point of a uniquely identified synthetic browser window.
+        [StructLayout(LayoutKind.Sequential)] struct Point { public int X,Y; }
+        [StructLayout(LayoutKind.Sequential)] struct Rect { public int L,T,R,B; }
+        [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h,uint flags);
+        [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr h);
+        [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h,out Rect rect);
+        [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
+        [DllImport("user32.dll")] static extern bool SetCursorPos(int x,int y);
+        [DllImport("user32.dll")] static extern void mouse_event(uint f,uint x,uint y,uint data,UIntPtr extra);
+        public static bool BrowserOwned(IntPtr h,uint pid) {
+            return h!=IntPtr.Zero && Pid(h)==pid && GetAncestor(h,2)==h &&
+                ClassName(h)!="#32770" && IsWindowVisible(h) && IsWindowEnabled(h);
+        }
+        static bool HitBrowser(IntPtr h,uint pid,Point p) {
+            var hit=WindowFromPoint(p);
+            return hit!=IntPtr.Zero && Pid(hit)==pid && (hit==h || IsChild(h,hit));
+        }
+        public static bool ClickBrowser(IntPtr h,uint pid) {
+            Rect rect;
+            if (!BrowserOwned(h,pid) || !GetWindowRect(h,out rect) || rect.R<=rect.L || rect.B<=rect.T) return false;
+            foreach (int x in new[]{25,50,75}) foreach (int y in new[]{35,55,75}) {
+                var point=new Point {X=rect.L+(rect.R-rect.L)*x/100,Y=rect.T+(rect.B-rect.T)*y/100};
+                if (!HitBrowser(h,pid,point)) continue;
+                if (!SetCursorPos(point.X,point.Y) || !BrowserOwned(h,pid) || !HitBrowser(h,pid,point)) return false;
+                mouse_event(2,0,0,0,UIntPtr.Zero);mouse_event(4,0,0,0,UIntPtr.Zero);
+                return true;
+            }
+            return false;
+        }
         public static uint Pid(IntPtr hwnd) { uint value; GetWindowThreadProcessId(hwnd,out value); return value; }
         public static IntPtr[] VisibleWindowsForPid(uint expectedPid) {
             var windows = new List<IntPtr>();
@@ -126,7 +156,62 @@ try {
     return [pscustomobject]@{index=1; title=$title; rgb=@(22,155,89); route=$route; url=$url}
 }
 
+function Get-IdentityWindow($Run,$Page,[switch]$AllowStartupTitle) {
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    do {
+        Assert-QaAlive $Run
+        $h=$Run.Root.MainWindowHandle
+        $owned=@([NimboProfileQa.Native]::VisibleWindowsForPid($Run.Root.Id) | Where-Object { [NimboProfileQa.Native]::BrowserOwned($_,$Run.Root.Id) })
+        if ($owned.Count -eq 1 -and $owned[0] -eq $h -and $Run.Root.StartTime.ToUniversalTime().Ticks -eq $Run.RootStart) {
+            $title=[NimboProfileQa.Native]::Title($h)
+            if ($title.StartsWith($Page.title,[StringComparison]::Ordinal) -or
+                ($AllowStartupTitle -and $title -cin @('Nimbo','Nimbo (privado)'))) { return $h }
+        }
+        Start-Sleep -Milliseconds 100
+    } while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+    throw 'Exact owned synthetic identity browser window unavailable.'
+}
+
+function Arrange-IdentityWindows($A,$PageA,$B,$PageB) {
+    $ha=Get-IdentityWindow $A $PageA
+    $hb=Get-IdentityWindow $B $PageB -AllowStartupTitle
+    if ($ha -eq $hb -or $A.Root.Id -eq $B.Root.Id) { throw 'Expected distinct owned browser windows.' }
+    $area=[Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $w=[int][Math]::Floor(($area.Width-24)/2);$height=$area.Height-16
+    if ($w -lt 440 -or $height -lt 360) { throw 'Exclusive desktop too small for independent identity windows.' }
+    foreach ($pair in @(@{run=$A;h=$ha;x=$area.Left+8},@{run=$B;h=$hb;x=$area.Left+16+$w})) {
+        Assert-QaAlive $pair.run
+        if ($pair.run.Root.StartTime.ToUniversalTime().Ticks -ne $pair.run.RootStart -or
+            $pair.run.Root.MainWindowHandle -ne $pair.h -or
+            -not [NimboProfileQa.Native]::BrowserOwned($pair.h,$pair.run.Root.Id)) { throw 'Owned browser changed before moving.' }
+        if (-not [NimboQa.Native]::MoveWindow($pair.h,$pair.x,$area.Top+8,$w,$height,$true)) { throw 'Cannot arrange owned synthetic browser.' }
+    }
+    Start-Sleep -Milliseconds 300
+    $ra=Get-QaWindowRect $A;$rb=Get-QaWindowRect $B
+    if (-not $ra -or -not $rb -or $ra.IntersectsWith($rb)) { throw 'Owned identity windows overlap; no input sent.' }
+    'ok: two independent owned browser windows arranged without overlap'
+}
+
+function Focus-IdentityWindow($Run,$Page,[switch]$AllowStartupTitle) {
+    $h=Get-IdentityWindow $Run $Page -AllowStartupTitle:$AllowStartupTitle
+    if ([NimboQa.Native]::GetForegroundWindow() -eq $h) { return }
+    Assert-QaAlive $Run
+    if ($Run.Root.StartTime.ToUniversalTime().Ticks -ne $Run.RootStart -or
+        $Run.Root.MainWindowHandle -ne $h -or
+        -not [NimboProfileQa.Native]::ClickBrowser($h,$Run.Root.Id)) { throw 'Owned synthetic browser has no verified exposed point.' }
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    do {
+        Assert-QaAlive $Run
+        if ($Run.Root.MainWindowHandle -eq $h -and [NimboQa.Native]::GetForegroundWindow() -eq $h -and
+            [NimboProfileQa.Native]::BrowserOwned($h,$Run.Root.Id)) { return }
+        Start-Sleep -Milliseconds 100
+    } while ($clock.Elapsed.TotalSeconds -lt 2)
+    throw 'Verified synthetic browser click did not acquire foreground.'
+}
+
 function Check-Identity($Run, $Page, [string]$Name) {
+    # This does not replace the real page title, paint or fixture GET check.
+    Focus-IdentityWindow $Run $Page -AllowStartupTitle
     $ready=Wait-QaPage $Run @($Page) $TimeoutSeconds (Join-Path $Evidence "$Name.png")
     if ($fixture.Count($Page.route) -lt 1) { throw "The real fixture was not requested: $Name" }
     $result.checks.Add([pscustomobject]@{name=$Name;status='pass';colour_share=$ready.colour_share;elapsed_ms=$ready.elapsed_ms;requests=$fixture.Count($Page.route)})
@@ -289,11 +374,14 @@ try {
 
     # B is a genuine second host process, on the SAME origin as A.
     $runB=Start-QaProcess $exe @('--profile',$profileB,$setB.url) $profileB
+    Arrange-IdentityWindows $runA $setA $runB $setB
     Check-Identity $runB $setB 'profile-b-independent-positive-state'
     Assert-QaAlive $runA
+    Focus-IdentityWindow $runA $setA
     Navigate-Identity $runA $readA
     Check-Identity $runA $readA 'profile-a-state-intact-while-b-running'
     Assert-QaAlive $runB
+    Focus-IdentityWindow $runB $setB
     Navigate-Identity $runB $readB
     Check-Identity $runB $readB 'profile-b-state-intact-while-a-running'
     try { Close-QaProcess $runB -RequireCleanExit } finally { $runB=$null }

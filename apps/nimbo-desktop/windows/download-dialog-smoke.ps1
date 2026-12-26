@@ -60,7 +60,9 @@ namespace NimboDownloadQa {
         private readonly TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
         private readonly ConcurrentDictionary<string,int> seen = new ConcurrentDictionary<string,int>();
         private readonly ConcurrentDictionary<string,long> started = new ConcurrentDictionary<string,long>();
-        public readonly string Suggested = "nimbo-qa-" + Guid.NewGuid().ToString("N").Substring(0,12) + ".txt";
+        // Extensionless suggestion makes the strict nonce comparison
+        // independent of Explorer's hide-known-extensions preference.
+        public readonly string Suggested = "nimbo-qa-" + Guid.NewGuid().ToString("N").Substring(0,12);
         private readonly Task worker;
         private volatile bool stopping;
         public readonly byte[] Payload = Encoding.UTF8.GetBytes("Nimbo synthetic download fixture\n");
@@ -249,7 +251,24 @@ function Assert-QaOfferLive($Fixture,[string]$Route) {
     }
 }
 
-function Wait-DownloadOffer($Run,[IntPtr]$Browser,[string]$Url) {
+function Test-DownloadSuggestion($Run,[IntPtr]$Browser,[string]$Suggestion) {
+    if ($Suggestion -cnotmatch '^nimbo-qa-[0-9a-f]{12}$' -or
+        [NimboDownloadQa.Native]::OwnerPid($Browser) -ne $Run.Root.Id -or
+        [NimboQa.Native]::GetForegroundWindow() -ne $Browser) { return $false }
+    $root=[Windows.Automation.AutomationElement]::FromHandle($Browser)
+    $condition=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Text)
+    $items=$root.FindAll([Windows.Automation.TreeScope]::Descendants,$condition)
+    $matches=0
+    for ($i=0;$i -lt [Math]::Min($items.Count,256);$i++) {
+        $c=$items[$i].Current
+        if ($c.ProcessId -eq $Run.Root.Id -and -not $c.IsOffscreen -and
+            $c.Name -and $c.Name.StartsWith('Aba: ',[StringComparison]::Ordinal) -and
+            $c.Name.EndsWith(" · arquivo sugerido: $Suggestion",[StringComparison]::Ordinal)) { $matches++ }
+    }
+    return $matches -eq 1
+}
+
+function Wait-DownloadOffer($Run,[IntPtr]$Browser,[string]$Url,[string]$RequiredSuggestion='') {
     # Offer expiry is 25 seconds on the trusted broker. Do not extend it for QA.
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do {
@@ -258,14 +277,15 @@ function Wait-DownloadOffer($Run,[IntPtr]$Browser,[string]$Url) {
             $source = Find-Element $Browser "Origem: $Url"
             $choose = Find-Element $Browser 'Escolher destino…' ([Windows.Automation.ControlType]::Button)
             if ($source -and $choose -and $choose.Current.IsEnabled -and -not $choose.Current.IsOffscreen) {
-                return $choose
+                if (-not $RequiredSuggestion -or (Test-DownloadSuggestion $Run $Browser $RequiredSuggestion)) { return $choose }
             }
         } catch [Windows.Automation.ElementNotAvailableException] { }
         Start-Sleep -Milliseconds 100
     } while ($clock.Elapsed.TotalSeconds -lt 20)
     $diagnostic = Get-QaOfferDiagnostics $Run $Browser $Url
+    if ($RequiredSuggestion) { $diagnostic | Add-Member -NotePropertyName exact_suggestion_required -NotePropertyValue $true -Force }
     $script:caseDiagnostic = $diagnostic
-    throw 'The local attachment did not expose the browser-owned source and Save offer.'
+    throw 'The local attachment did not expose the browser-owned source, Save offer or required synthetic suggestion.'
 }
 
 function Wait-SaveDialog($Run,[IntPtr]$Browser) {
@@ -374,7 +394,7 @@ function Set-SyntheticDestination($Run,[IntPtr]$Browser,[IntPtr]$Dialog,[string]
         if ([NimboPickerQa.Native]::OwnedDialog($Dialog,$Browser,$Run.Root.Id,'Salvar download')) {
             $raw=@([NimboPickerQa.Native]::Find($Dialog,$Run.Root.Id,'Save',$suggestion))
             $script:caseDiagnostic | Add-Member -NotePropertyName raw_pair -NotePropertyValue ($raw.Count -eq 2) -Force
-            $script:caseDiagnostic | Add-Member -NotePropertyName native_controls -NotePropertyValue @([NimboPickerQa.Native]::Inventory($Dialog,$Run.Root.Id)) -Force
+            $script:caseDiagnostic | Add-Member -NotePropertyName native_controls -NotePropertyValue @([NimboPickerQa.Native]::Inventory($Dialog,$Run.Root.Id,$suggestion)) -Force
             $guard={ Assert-QaOfferLive $Fixture $Route }
             if (Set-QaNativePickerFixture $Dialog $Browser $Run.Root.Id 'Salvar download' 'Save' $Path $suggestion @($suggestion) $guard) { return }
         }
@@ -434,7 +454,9 @@ try {
             $caseResult.stage='navigate-local-attachment'
             Start-QaAttachmentNavigation $run $browser $url $fixture $case
             $caseResult.stage='wait-offer'
-            $choose = Wait-DownloadOffer $run $browser $url
+            $requiredSuggestion=if ($case -cin @('save','existing')) { $fixture.Suggested } else { '' }
+            $choose = Wait-DownloadOffer $run $browser $url $requiredSuggestion
+            if ($requiredSuggestion) { $caseResult.chrome_suggestion_verified=$true }
             Assert-QaOfferLive $fixture "/$case"
             if ($fixture.Count("/$case") -ne 1) { throw "Expected exactly one original HTTP request for $case." }
             $initialFiles = @(Get-ChildItem -LiteralPath $folder -Force).Count

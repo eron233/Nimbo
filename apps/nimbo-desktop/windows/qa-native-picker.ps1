@@ -69,14 +69,27 @@ namespace NimboPickerQa {
             GetWindowText(dialog,text,text.Capacity);
             return text.ToString()==title;
         }
-        public static string[] Inventory(IntPtr dialog,uint pid) {
+        public static string[] Inventory(IntPtr dialog,uint pid) { return Inventory(dialog,pid,null); }
+        public static string[] Inventory(IntPtr dialog,uint pid,string suggestion) {
             if (Pid(dialog)!=pid || ClassName(dialog)!="#32770" || GetForegroundWindow()!=dialog) return Array.Empty<string>();
             var rows=new List<string>(); int inspected=0;
             EnumChildWindows(dialog,(h,data) => {
                 if (++inspected>512) { rows.Add("control-limit"); return false; }
-                if (Pid(h)==pid && IsChild(dialog,h)) rows.Add(ClassName(h)+" id="+GetDlgCtrlID(h)+
-                    " visible="+IsWindowVisible(h)+" enabled="+IsWindowEnabled(h));
-                return true;
+                if (Pid(h)!=pid || !IsChild(dialog,h)) return true;
+                string cls=ClassName(h);
+                string row=cls+" id="+GetDlgCtrlID(h)+" visible="+IsWindowVisible(h)+" enabled="+IsWindowEnabled(h);
+                // Diagnose only the synthetic filename predicate and exact
+                // affirmative caption. Never emit values, paths or listings.
+                if (!String.IsNullOrEmpty(suggestion) && cls=="Edit" && Filename(h,dialog,pid,true)) {
+                    string value=Text(h);
+                    row+=" filename_candidate=true text_read_ok="+(value!=null)+
+                        " nonce_full="+String.Equals(value,suggestion,StringComparison.Ordinal)+
+                        " nonce_stem="+String.Equals(value,System.IO.Path.GetFileNameWithoutExtension(suggestion),StringComparison.Ordinal);
+                } else if (!String.IsNullOrEmpty(suggestion) && cls=="Button" && GetDlgCtrlID(h)==1 && VisibleOwned(h,dialog,pid)) {
+                    string value=Text(h); string caption=value?.Replace("&","").Trim();
+                    row+=" text_read_ok="+(value!=null)+" caption_save="+(caption=="Save"||caption=="Salvar");
+                }
+                rows.Add(row);return true;
             },IntPtr.Zero);
             return rows.ToArray();
         }
