@@ -148,11 +148,20 @@ mod windows {
             child.read_control(&mut result, LIMIT).unwrap();
             assert_eq!(result, [1]);
             assert_eq!(child.wait(0).unwrap(), None);
+            let observer = child.exit_observer().unwrap();
+            assert_eq!(observer.wait(0).unwrap(), None);
+            let waiter = std::thread::spawn(move || {
+                assert_eq!(observer.wait(10_000).unwrap(), Some(0));
+                observer
+            });
             child.write_control(&[2]).unwrap();
             assert_eq!(child.wait(10_000).unwrap(), Some(0));
+            let observer = waiter.join().unwrap();
             drop(child);
+            assert_eq!(observer.wait(0).unwrap(), Some(0));
+            drop(observer);
         }
-        println!("ok: controlled child cooperative exit and container reuse");
+        println!("ok: controlled child cooperative exit and container reuse; independent bounded observer verified");
 
     }
 

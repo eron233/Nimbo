@@ -59,82 +59,117 @@ index 6ae4518..d8547a4 100644
 +        }
 +        let process = crate::sandboxing::spawn_multiprocess(content)?;
 diff --git a/process_manager.rs b/process_manager.rs
-index 0701d08..a800a34 100644
+index 0701d08..53262c4 100644
 --- a/process_manager.rs
 +++ b/process_manager.rs
 @@ -14,0 +15,2 @@ pub enum Process {
 +    #[cfg(target_os = "windows")]
-+    WindowsProbe(WindowsProbeProcess),
++    WindowsProbe(ActiveWindowsProbe),
 @@ -21,0 +24,2 @@ impl Process {
 +            #[cfg(target_os = "windows")]
 +            Self::WindowsProbe(probe) => probe.pid,
-@@ -33,0 +38,2 @@ impl Process {
+@@ -33,0 +38,61 @@ impl Process {
 +            #[cfg(target_os = "windows")]
 +            Self::WindowsProbe(_) => unreachable!("probe has its own bounded wait"),
-@@ -37,0 +44,18 @@ impl Process {
++        }
++    }
++}
++
 +/// Only the disposable Windows bootstrap test creates this ownership object.
-+/// The closure retains the actual broker/job, and its wait uses the original
-+/// process handle. PID is diagnostic only; no IPC-provided identity is used.
++/// The owner stays on the constellation thread. The observer is independent,
++/// Send, bounded, and only owns a native observation handle, not the broker.
 +#[cfg(target_os = "windows")]
 +pub struct WindowsProbeProcess {
 +    pid: u32,
-+    wait: Box<dyn FnMut() -> std::io::Result<()>>,
++    owner: Box<dyn std::any::Any>,
++    observe: Box<dyn FnOnce() -> std::io::Result<()> + Send>,
 +    completed: fn(std::io::Result<()>),
 +}
 +
 +#[cfg(target_os = "windows")]
 +impl WindowsProbeProcess {
-+    pub fn new(pid: u32, wait: impl FnMut() -> std::io::Result<()> + 'static,
++    pub fn new(pid: u32, owner: impl std::any::Any,
++        observe: impl FnOnce() -> std::io::Result<()> + Send + 'static,
 +        completed: fn(std::io::Result<()>)) -> Self {
-+        Self { pid, wait: Box::new(wait), completed }
++        Self { pid, owner: Box::new(owner), observe: Box::new(observe), completed }
 +    }
 +}
 +
-@@ -68,0 +93,41 @@ impl ProcessManager {
-+    /// Lab-only proof retaining the real process in the ordinary manager
-+    /// vector. No legacy IPC lifeline is routed. This deliberately blocks
-+    /// for the bounded probe wait, not a production scheduler.
++#[cfg(target_os = "windows")]
++pub struct ActiveWindowsProbe {
++    pid: u32,
++    owner: Option<Box<dyn std::any::Any>>,
++    result: std::sync::mpsc::Receiver<std::io::Result<()>>,
++    completed: Option<fn(std::io::Result<()>)>,
++}
++
++#[cfg(target_os = "windows")]
++impl ActiveWindowsProbe {
++    fn complete(mut self, outcome: std::io::Result<()>) {
++        drop(self.owner.take());
++        if let Some(completed) = self.completed.take() {
++            completed(outcome);
++        }
++    }
++
++    fn finish(self) {
++        // The observer delivers the result before sending the local signal.
++        // Never join a thread or block the constellation on a failed sender.
++        let outcome = self.result.try_recv().unwrap_or_else(|_| {
++            Err(std::io::Error::other("probe observation result missing"))
++        });
++        self.complete(outcome);
++    }
++}
++
++#[cfg(target_os = "windows")]
++impl Drop for ActiveWindowsProbe {
++    fn drop(&mut self) {
++        // Shutdown before selection must release the job and report failure
++        // once. No worker join; the observer's deadline is bounded.
++        drop(self.owner.take());
++        if let Some(completed) = self.completed.take() {
++            completed(Err(std::io::Error::other("probe manager closed before observation")));
+@@ -68,0 +134,34 @@ impl ProcessManager {
++    /// Lab-only proof: register the owner, then observe the process on an
++    /// independent bounded waiter. The actual constellation selector receives
++    /// the local completion event and calls remove; no legacy lifeline route.
 +    #[cfg(target_os = "windows")]
 +    pub(crate) fn run_windows_probe(&mut self, probe: WindowsProbeProcess) {
-+        let completed = probe.completed;
++        let WindowsProbeProcess { pid, owner, observe, completed } = probe;
 +        if !self.processes.is_empty() {
-+            drop(probe);
++            drop(owner);
 +            completed(Err(std::io::Error::other("probe requires an empty process manager")));
 +            return;
 +        }
 +        let (notify, receiver) = crossbeam_channel::bounded(1);
-+        self.add(receiver, Process::WindowsProbe(probe));
-+        let result = match &mut self.processes[0].0 {
-+            Process::WindowsProbe(probe) => (probe.wait)(),
-+            _ => unreachable!("registered probe process"),
-+        };
-+        // Only a trusted, successful native wait creates a local completion
-+        // notification. Failure still removes and drops the owned process.
-+        let result = result.and_then(|()| {
-+            notify.send(Ok(())).map_err(std::io::Error::other)?;
-+            let mut select = Select::new();
-+            self.register(&mut select);
-+            let selected = select.try_select().map_err(std::io::Error::other)?;
-+            let index = selected.index();
-+            // Exactly one receiver exists, and its result has no child input.
-+            let signal = selected.recv(self.receiver_at(index));
-+            if index != 0 || !matches!(signal, Ok(Ok(()))) {
-+                return Err(std::io::Error::other("unexpected local probe completion"));
++        let (result_sender, result) = std::sync::mpsc::sync_channel(1);
++        self.add(receiver, Process::WindowsProbe(ActiveWindowsProbe {
++            pid, owner: Some(owner), result, completed: Some(completed),
++        }));
++        let started = std::thread::Builder::new().name("nimbo-probe-exit".into()).spawn(move || {
++            let outcome = observe();
++            // One slot, one result; never wait for the constellation to read.
++            let _ = result_sender.send(outcome);
++            let _ = notify.send(Ok(()));
++            // Disconnect also wakes the selector if observation panics.
++        });
++        if let Err(error) = started {
++            // Thread did not start. Remove the exact owner immediately.
++            let (process, _) = self.processes.swap_remove(0);
++            if let Process::WindowsProbe(probe) = process {
++                probe.complete(Err(error));
 +            }
-+            Ok(())
-+        });
-+        self.remove(0);
-+        let result = result.and_then(|()| {
-+            if self.processes.is_empty() { Ok(()) }
-+            else { Err(std::io::Error::other("probe registry not empty after removal")) }
-+        });
-+        // Ownership has been removed and dropped before reporting success.
-+        completed(result);
++        }
++        // The disposable probe uses a single detached, deadline-bound waiter.
++        // Later work must design scalable runtime observation separately.
 +    }
 +
-@@ -72,0 +138,5 @@ impl ProcessManager {
+@@ -72,0 +172,7 @@ impl ProcessManager {
 +        #[cfg(target_os = "windows")]
-+        if matches!(&process, Process::WindowsProbe(_)) {
-+            // The local JS-only probe never registers a memory reporter.
++        if let Process::WindowsProbe(probe) = process {
++            // Invoked by the real constellation RemoveProcess request. The
++            // local JS-only probe never registers a memory reporter.
++            probe.finish();
 +            return;
 +        }

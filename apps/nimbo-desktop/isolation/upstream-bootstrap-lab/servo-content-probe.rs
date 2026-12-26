@@ -59,21 +59,12 @@ impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&se
 // and temporary files. Field order releases the job before directory cleanup.
 struct Released;
 impl Drop for Released { fn drop(&mut self) { OWNER_RELEASED.store(true, Ordering::SeqCst); } }
-struct ProbeOwner { bridge: IpcPageBridge, _cleanup: Cleanup, _released: Released }
-impl ProbeOwner {
-    fn wait(&mut self) -> io::Result<()> {
-        if self.bridge.wait(30_000)? != Some(0) {
-            return Err(io::Error::other("Servo isolated content entry point did not exit successfully"));
-        }
-        Ok(())
-    }
-}
-
+struct ProbeOwner { _bridge: IpcPageBridge, _cleanup: Cleanup, _released: Released }
 fn completed(result: io::Result<()>) {
     match result {
         Ok(()) => {
             assert!(OWNER_RELEASED.load(Ordering::SeqCst), "manager reported success before dropping the owner");
-            println!("ok: actual Servo::run_content_process decoded and initialized UnprivilegedContent from the real constellation via AppContainer broker; restricted JavaScript engine init/shutdown completed; ProcessManager retained and reaped the isolated child");
+            println!("ok: actual Servo::run_content_process decoded and initialized UnprivilegedContent from the real constellation via AppContainer broker; restricted JavaScript engine init/shutdown completed; ProcessManager retained and reaped the isolated child through the actual constellation selector asynchronously");
             STATUS.store(1, Ordering::SeqCst);
         },
         Err(error) => { eprintln!("real Servo process manager probe failed: {error}"); STATUS.store(2, Ordering::SeqCst); },
@@ -99,10 +90,19 @@ fn spawn_inner(content: UnprivilegedContent) -> io::Result<WindowsProbeProcess> 
         IpcOobLimits::new(8 * 1024 * 1024, 8 * 1024 * 1024, 0)?)?));
     let page = ControlledPage::start(&format!("Nimbo.ServoProbe.{}", std::process::id()), &program, &["--content-process", TOKEN], raw)?;
     let pid = page.process_id();
+    let observer = page.exit_observer()?;
     let mut bridge = IpcPageBridge::new(page, typed)?;
     offer_content(&mut bridge, content, DEADLINE)?;
-    let mut owner = ProbeOwner { bridge, _cleanup: cleanup, _released: Released };
-    Ok(WindowsProbeProcess::new(pid, move || owner.wait(), completed))
+    let owner = ProbeOwner { _bridge: bridge, _cleanup: cleanup, _released: Released };
+    Ok(WindowsProbeProcess::new(pid, owner, move || {
+        let exit = observer.wait(30_000);
+        // Release the observer before the manager receives completion.
+        drop(observer);
+        if exit? != Some(0) {
+            return Err(io::Error::other("Servo isolated content entry point did not exit successfully"));
+        }
+        Ok(())
+    }, completed))
 }
 
 fn main() {

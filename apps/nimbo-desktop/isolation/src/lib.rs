@@ -18,7 +18,7 @@ mod control_pipe;
 #[cfg(windows)]
 mod launcher;
 #[cfg(windows)]
-pub use launcher::{ControlledPage, Page, start};
+pub use launcher::{ControlledPage, Page, PageExitObserver, start};
 
 #[cfg(windows)]
 mod ipc_bridge;

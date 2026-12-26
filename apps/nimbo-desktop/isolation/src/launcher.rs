@@ -32,7 +32,7 @@ use windows_sys::Win32::System::JobObjects::{
 use windows_sys::Win32::System::Pipes::{CreatePipe, PeekNamedPipe};
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess, InitializeProcThreadAttributeList,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, STARTF_USESTDHANDLES, STARTUPINFOEXW,
     UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
@@ -71,18 +71,45 @@ pub struct Page {
     _container: Container,
 }
 
-impl Page {
-    /// `None` if the process is still running after `milliseconds`.
-    pub fn wait(&self, milliseconds: u32) -> io::Result<Option<u32>> {
-        let mut code = 0;
-        // SAFETY: the handle is owned and open; `code` outlives the call.
-        unsafe {
-            if !process_signalled(WaitForSingleObject(self.process.as_raw_handle(), milliseconds), io::Error::last_os_error)? {
-                return Ok(None);
-            }
-            check(GetExitCodeProcess(self.process.as_raw_handle(), &mut code))?;
+fn wait_process(process: &OwnedHandle, milliseconds: u32) -> io::Result<Option<u32>> {
+    let mut code = 0;
+    // SAFETY: the handle is owned and open; `code` outlives the call.
+    unsafe {
+        if !process_signalled(WaitForSingleObject(process.as_raw_handle(), milliseconds), io::Error::last_os_error)? {
+            return Ok(None);
         }
-        Ok(Some(code))
+        check(GetExitCodeProcess(process.as_raw_handle(), &mut code))?;
+    }
+    Ok(Some(code))
+}
+
+/// A browser-local observation capability. Holds neither the job nor the
+/// control channel and exposes no raw handle or process-opening operation.
+pub struct PageExitObserver(OwnedHandle);
+
+impl PageExitObserver {
+    /// None on timeout; otherwise the exit code from the observed process.
+    pub fn wait(&self, milliseconds: u32) -> io::Result<Option<u32>> {
+        wait_process(&self.0, milliseconds)
+    }
+}
+
+impl Page {
+    /// None if the process is still running after `milliseconds`.
+    pub fn wait(&self, milliseconds: u32) -> io::Result<Option<u32>> {
+        wait_process(&self.process, milliseconds)
+    }
+
+    fn exit_observer(&self) -> io::Result<PageExitObserver> {
+        let mut observed = null_mut();
+        // SAFETY: self owns the actual launch handle. Both source and target
+        // are this process; only wait/query rights, non-inheritable, no PID.
+        unsafe {
+            check(DuplicateHandle(GetCurrentProcess(), self.process.as_raw_handle(),
+                GetCurrentProcess(), &mut observed,
+                PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, 0))?;
+            Ok(PageExitObserver(OwnedHandle::from_raw_handle(observed)))
+        }
     }
 }
 
@@ -291,6 +318,9 @@ impl ControlledPage {
 
     /// Diagnostic identifier from trusted process creation; never used to reopen or authorize.
     pub fn process_id(&self) -> u32 { self.page.pid }
+
+    /// A restricted observer of the actual created process, not its authority.
+    pub fn exit_observer(&self) -> io::Result<PageExitObserver> { self.page.exit_observer() }
 
     pub fn wait(&self, milliseconds: u32) -> io::Result<Option<u32>> {
         self.page.wait(milliseconds)

@@ -86,14 +86,18 @@ descartar o pacote e seus endpoints. A execução termina antes de
 O filho verifica o marcador de conclusão definido somente após a destruição
 do `JSEngineSetup`; a [CI Windows de `5986386`](https://github.com/eron233/Nimbo/actions/runs/51925541162) confirmou esse ciclo real.
 
-A nova etapa entrega o dono da ponte/Job ao `ProcessManager` real, registra
-um receptor Crossbeam exclusivamente local, observa a saída do processo pelo
-handle retido com prazo de 30 s e encerra o registro usando `Select` e
-`remove`. A confirmação exige código de saída zero, registro vazio e a
-destruição do dono antes do callback; a limpeza não depende do lifeline IPC
-legado. O PID é obtido da criação do processo e usado somente em diagnóstico.
-Esse recorte é síncrono e exclusivo da prova, não um escalonador de produção.
-A execução nativa da nova etapa ainda está pendente. O pai recusa
+A [CI Windows de `a2efaa6`](https://github.com/eron233/Nimbo/actions/runs/51929060837)
+confirmou a prova síncrona de posse/remoção no `ProcessManager` real. A nova
+etapa mantém o dono da ponte/Job no gerenciador, registra um receptor Crossbeam
+exclusivamente local, e observa a saída em uma thread independente, com prazo
+de 30 s, usando um handle duplicado apenas para espera e consulta (não herdável,
+sem reabrir por PID). O resultado tipado local chega antes da notificação;
+`Constellation::handle_request` seleciona a notificação real e executa
+`RemoveProcess`, sem esperar pelo filho nem usar o lifeline IPC legado.
+O callback verifica a destruição do dono, confirma sucesso só com saída zero;
+desconexão, erro, timeout ou encerramento antecipado encerram a posse e
+reportam falha. A prova tem um único observador, não é um escalonador de
+produção nem mediação de recursos. A execução nativa ainda está pendente. O pai recusa
 continuar a criação do WebView e, enquanto o hook está instalado, todo spawn
 legado é recusado, inclusive de ServiceWorker. Não existe
 uma simulação do tipo `UnprivilegedContent` nessa prova.

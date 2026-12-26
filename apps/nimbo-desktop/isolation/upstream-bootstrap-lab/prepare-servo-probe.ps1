@@ -162,7 +162,7 @@ nimbo-isolation = { path = "isolation" }
     try {
         if (-not $child.WaitForExit(120000)) { $child.Kill(); throw 'Servo probe process exceeded deadline' }
         if ($child.ExitCode -ne 0) { throw "Servo probe failed: $($child.ExitCode)" }
-        if (-not (Select-String -LiteralPath $stdout -SimpleMatch 'ok: actual Servo::run_content_process decoded and initialized UnprivilegedContent from the real constellation via AppContainer broker; restricted JavaScript engine init/shutdown completed; ProcessManager retained and reaped the isolated child' -Quiet)) {
+        if (-not (Select-String -LiteralPath $stdout -SimpleMatch 'ok: actual Servo::run_content_process decoded and initialized UnprivilegedContent from the real constellation via AppContainer broker; restricted JavaScript engine init/shutdown completed; ProcessManager retained and reaped the isolated child through the actual constellation selector asynchronously' -Quiet)) {
             throw 'Servo content probe success marker missing'
         }
     } finally {
