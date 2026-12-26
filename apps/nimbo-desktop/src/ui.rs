@@ -7,6 +7,7 @@ use nimbo::gate::Verdict;
 use nimbo::profile::{Bookmark, Profile, Theme};
 use nimbo::site_data::{SiteDataSelection, NOT_CLEARED, RECREATION_WARNING};
 use nimbo::tabs::{Tab, TabId, Tabs};
+use nimbo::suggestions::{self, Selection};
 use servo::{ContextMenuAction, ContextMenuItem, EmbedderControl, PermissionFeature, PermissionRequest, RgbColor, SelectElementOptionOrOptgroup, SimpleDialog, WebView, WebViewId};
 
 pub enum Action {
@@ -69,6 +70,7 @@ pub struct DownloadNotice {
 pub struct State {
     pub address: String,
     pub address_edited: bool,
+    pub(crate) address_selection: Selection,
     /// Give the address bar the keyboard on the next pass.
     pub focus_address: bool,
     pub notice: Option<String>,
@@ -99,6 +101,7 @@ impl State {
             Some(Destination::Page(page)) => page.address().to_owned(),
         };
         self.address_edited = false;
+        self.address_selection.clear();
     }
 }
 
@@ -322,6 +325,20 @@ fn address_bar(ui: &mut Ui, state: &mut State, tab: &Tab<WebView>, model: &Model
         _ => "🔍",
     };
     let hint = format!("Pesquise no {} ou digite um endereço", model.profile.settings.search.name());
+    // Consume plain arrow navigation before TextEdit can move its cursor.
+    // No results means the editor keeps its normal keyboard behavior.
+    if state.address_edited && ui.memory(|m| m.has_focus(address_id()))
+        && ui.input(|i| i.modifiers == egui::Modifiers::NONE && (i.key_pressed(Key::ArrowDown) || i.key_pressed(Key::ArrowUp)))
+    {
+        let entries = address_suggestions(&state.address, model.profile);
+        if !entries.is_empty() {
+            for (key, forward) in [(Key::ArrowDown, true), (Key::ArrowUp, false)] {
+                if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key)) {
+                    state.address_selection.step(&entries, forward);
+                }
+            }
+        }
+    }
     let response = ui.add(
         TextEdit::singleline(&mut state.address)
             .id(address_id())
@@ -341,48 +358,43 @@ fn address_bar(ui: &mut Ui, state: &mut State, tab: &Tab<WebView>, model: &Model
         edit.cursor.set_char_range(Some(all));
         edit.store(ui.ctx(), response.id);
     }
-    state.address_edited |= response.changed();
+    if response.changed() {
+        state.address_edited = true;
+        state.address_selection.clear();
+    }
     if response.lost_focus() {
         if ui.input(|i| i.key_pressed(Key::Enter)) {
-            if let Some(destination) = address::resolve(&state.address, model.profile.settings.search) {
+            let entries = address_suggestions(&state.address, model.profile);
+            let chosen = state.address_selection.selected(&entries).and_then(Destination::parse);
+            if let Some(destination) = chosen.or_else(|| address::resolve(&state.address, model.profile.settings.search)) {
                 actions.push(Action::Go(destination));
             }
         } else if ui.input(|i| i.key_pressed(Key::Escape)) {
             state.show_address(Some(&tab.destination));
         }
+        state.address_selection.clear();
     }
     if response.has_focus() && state.address_edited {
-        suggestions(ui, state, &response, model.profile, actions);
+        let entries = address_suggestions(&state.address, model.profile);
+        suggestions_popup(ui, &response, &entries, state.address_selection.selected(&entries), actions);
     }
 }
 
-fn suggestions(ui: &mut Ui, state: &State, anchor: &egui::Response, profile: &Profile, actions: &mut Vec<Action>) {
-    let typed = state.address.trim().to_lowercase();
-    if typed.len() < 2 {
-        return;
-    }
-    let matches = |title: &str, address: &str| address.to_lowercase().contains(&typed) || title.to_lowercase().contains(&typed);
-    let mut found: Vec<(&str, &str)> = Vec::new();
+fn address_suggestions<'a>(query: &str, profile: &'a Profile) -> Vec<suggestions::Entry<'a>> {
     let bookmarks = profile.bookmarks.iter().map(|b| (b.title.as_str(), b.address.as_str()));
     let visits = profile.history.iter().rev().map(|v| (v.title.as_str(), v.address.as_str()));
-    for (title, address) in bookmarks.chain(visits) {
-        if found.len() == 6 {
-            break;
-        }
-        if matches(title, address) && !found.iter().any(|(_, a)| *a == address) {
-            found.push((title, address));
-        }
-    }
-    if found.is_empty() {
-        return;
-    }
+    suggestions::find(query, bookmarks.chain(visits))
+}
+
+fn suggestions_popup(ui: &mut Ui, anchor: &egui::Response, found: &[suggestions::Entry<'_>], selected: Option<&str>, actions: &mut Vec<Action>) {
+    if found.is_empty() { return; }
     egui::Area::new(egui::Id::unique("suggestions")).order(egui::Order::Foreground).fixed_pos(anchor.rect.left_bottom() + Vec2::new(0.0, 4.0)).show(ui.ctx(), |ui| {
         Frame::popup(ui.style()).show(ui, |ui| {
             ui.set_width(anchor.rect.width() - 16.0);
-            for (title, address) in found {
+            for &(title, address) in found {
                 let text = format!("{}  —  {}", shorten(title, 60), shorten(address, 80));
                 // React on press: the click itself would first take focus from the address bar.
-                if ui.selectable_label(false, text).is_pointer_button_down_on()
+                if ui.selectable_label(selected == Some(address), text).is_pointer_button_down_on()
                     && let Some(destination) = Destination::parse(address)
                 {
                     actions.push(Action::Go(destination));

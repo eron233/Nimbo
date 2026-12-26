@@ -161,6 +161,29 @@ try {
     Send-QaShortcut $run '^+t'
     Check-Page 'reopen-third' $pages[2]
     Check-Session 'reopened-tab-restored' 3 2
+
+    # The typed token uniquely matches a local visited URL but is not itself a URL.
+    # Raw Enter would search the web (blocked), so only a selected suggestion can
+    # retrieve the matching fixture. Keep the existing three-tab session intact.
+    $token = [regex]::Match($pages[0].route, '[a-f0-9]{32}').Value
+    if ($token.Length -ne 32) { throw 'Missing synthetic suggestion token.' }
+    $beforeSuggestion = $fixture.Count($pages[0].route)
+    Send-QaShortcut $run '^t'
+    Start-Sleep -Milliseconds 250
+    Send-QaShortcut $run '^l'
+    Start-Sleep -Milliseconds 250
+    Send-QaShortcut $run $token
+    Start-Sleep -Milliseconds 250
+    Send-QaShortcut $run '{DOWN}'
+    Start-Sleep -Milliseconds 250
+    Send-QaShortcut $run '{ENTER}'
+    Check-Page 'keyboard-history-suggestion' $pages[0]
+    if ($fixture.Count($pages[0].route) -le $beforeSuggestion) {
+        throw 'Keyboard selection did not retrieve the matching local history URL.'
+    }
+    Send-QaShortcut $run '^w'
+    Check-Page 'close-suggestion-tab' $pages[2]
+    Check-Session 'suggestion-left-original-session' 3 2
     Send-QaShortcut $run '^2'
     Check-Page 'select-second' $pages[1]
     try { Close-QaProcess $run -RequireCleanExit } finally { $run = $null }

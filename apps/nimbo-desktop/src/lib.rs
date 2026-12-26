@@ -9,4 +9,5 @@ pub mod gate;
 pub mod profile;
 pub mod shield;
 pub mod site_data;
+pub mod suggestions;
 pub mod tabs;
