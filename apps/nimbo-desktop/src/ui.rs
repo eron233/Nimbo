@@ -130,8 +130,10 @@ pub fn apply_theme(ctx: &egui::Context, theme: Theme, accent: [u8; 3]) {
         visuals.panel_fill = bar;
         visuals.window_fill = bar;
         visuals.faint_bg_color = strip;
-        visuals.selection.bg_fill = accent.gamma_multiply(0.45);
-        visuals.selection.stroke = Stroke::new(1.0, visuals.strong_text_color());
+        // User-selected accents must stay readable in both light and dark chrome.
+        let accent = readable_accent(accent, text, [bar, strip]);
+        visuals.selection.bg_fill = readable_selection(bar, accent, text);
+        visuals.selection.stroke = Stroke::new(1.0, text);
         visuals.hyperlink_color = accent;
         visuals.widgets.noninteractive.fg_stroke.color = text;
         visuals.widgets.inactive.fg_stroke.color = text;
@@ -139,6 +141,64 @@ pub fn apply_theme(ctx: &egui::Context, theme: Theme, accent: [u8; 3]) {
             widget.corner_radius = CornerRadius::same(8);
         }
         ctx.set_visuals_of(theme, visuals);
+    }
+}
+
+// Relative luminance and contrast use the sRGB transfer function (WCAG 2).
+// Only evaluated when applying a theme, not while painting or navigating.
+fn relative_luminance(color: Color32) -> f32 {
+    fn linear(channel: u8) -> f32 {
+        let srgb = f32::from(channel) / 255.0;
+        if srgb <= 0.04045 { srgb / 12.92 } else { ((srgb + 0.055) / 1.055).powf(2.4) }
+    }
+    0.2126 * linear(color.r()) + 0.7152 * linear(color.g()) + 0.0722 * linear(color.b())
+}
+
+fn contrast(a: Color32, b: Color32) -> f32 {
+    let a = relative_luminance(a);
+    let b = relative_luminance(b);
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+fn tint(from: Color32, to: Color32, step: u16) -> Color32 {
+    let blend = |a: u8, b: u8| ((u16::from(a) * (16 - step) + u16::from(b) * step) / 16) as u8;
+    Color32::from_rgb(blend(from.r(), to.r()), blend(from.g(), to.g()), blend(from.b(), to.b()))
+}
+
+fn readable_accent(accent: Color32, text: Color32, backgrounds: [Color32; 2]) -> Color32 {
+    (0..=16)
+        .map(|step| tint(accent, text, step))
+        .find(|candidate| backgrounds.iter().all(|background| contrast(*candidate, *background) >= 4.5))
+        .unwrap_or(text)
+}
+
+fn readable_selection(background: Color32, accent: Color32, text: Color32) -> Color32 {
+    (0..=4)
+        .rev()
+        .map(|step| tint(background, accent, step))
+        .find(|candidate| contrast(*candidate, text) >= 4.5)
+        .unwrap_or(background)
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::*;
+
+    #[test]
+    fn arbitrary_accents_remain_readable_in_light_and_dark_chrome() {
+        for (bar, strip, text) in [
+            (Color32::WHITE, Color32::from_rgb(222, 227, 235), Color32::from_gray(35)),
+            (Color32::from_rgb(41, 44, 51), Color32::from_rgb(24, 26, 31), Color32::from_gray(225)),
+        ] {
+            for accent in [Color32::BLACK, Color32::WHITE, Color32::RED, Color32::GREEN, Color32::BLUE] {
+                let adjusted = readable_accent(accent, text, [bar, strip]);
+                assert!(contrast(adjusted, bar) >= 4.5);
+                assert!(contrast(adjusted, strip) >= 4.5);
+                let selection = readable_selection(bar, adjusted, text);
+                assert!(contrast(selection, text) >= 4.5);
+                assert_ne!(selection, bar);
+            }
+        }
     }
 }
 
@@ -204,18 +264,22 @@ fn shorten(text: &str, max: usize) -> String {
 fn tab_strip(ui: &mut Ui, tabs: &Tabs<WebView>, icons: &HashMap<TabId, egui::TextureHandle>, actions: &mut Vec<Action>) {
     let frame = Frame::new().fill(ui.visuals().faint_bg_color).inner_margin(Margin { left: 8, right: 8, top: 6, bottom: 0 });
     Panel::top("tabs").frame(frame).show_separator_line(false).show(ui, |ui| {
-        ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                let pinned = tabs.iter().filter(|t| t.pinned).count();
-                let room = ui.available_width() - 40.0 - pinned as f32 * 44.0;
-                let width = (room / (tabs.len() - pinned).max(1) as f32 - 2.0).clamp(72.0, 230.0);
-                for (index, tab) in tabs.iter().enumerate() {
-                    tab_button(ui, tab, icons.get(&tab.id), index == tabs.active_index(), if tab.pinned { 42.0 } else { width }, actions);
-                }
-                if ui.button("+").on_hover_text("Nova aba (Ctrl+T)").clicked() {
-                    actions.push(Action::OpenTab(Destination::Page(Page::NewTab)));
-                }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.set_min_height(32.0);
+            if ui.button("+").on_hover_text("Nova aba (Ctrl+T)").clicked() {
+                actions.push(Action::OpenTab(Destination::Page(Page::NewTab)));
+            }
+            let pinned = tabs.iter().filter(|t| t.pinned).count();
+            let room = ui.available_width() - pinned as f32 * 44.0;
+            let width = (room / (tabs.len() - pinned).max(1) as f32 - 2.0).clamp(72.0, 230.0);
+            ScrollArea::horizontal().auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for (index, tab) in tabs.iter().enumerate() {
+                        tab_button(ui, tab, icons.get(&tab.id), index == tabs.active_index(), if tab.pinned { 42.0 } else { width }, actions);
+                    }
+                });
             });
         });
     });

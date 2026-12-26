@@ -14,8 +14,10 @@ use url::Url;
 
 const HOME: &str = r#"<!doctype html><meta charset="utf-8"><title>web contract</title>
 <form id="fixture" action="/submit" method="post">
-<input name="fixture" value="nimbo local"><input name="amount" value="42">
-</form>"#;
+<input name="fixture" value="nimbo local"><input name="amount" value="0">
+<button id="submit-button" type="submit">Submit</button>
+</form>
+<div id="interaction"><button id="action" type="button">Action</button><output id="result"></output></div>"#;
 const JSON: &str = r#"{"answer":42}"#;
 const POST_BODY: &str = "fixture=nimbo+local&amount=42";
 
@@ -236,15 +238,70 @@ pub(super) fn exercise(bench: &Bench) {
     }
     println!("ok: actual WebAssembly module runs in the WebView");
 
-    // Native form submission, not only JS constructing a synthetic response.
+    // Activation through a DOM button click, with capture/target/bubble listeners
+    // and a Promise callback. This checks asynchronous DOM effects in the actual
+    // WebView, not native mouse input or an arbitrary external page.
     bench.script(
         &view,
-        "setTimeout(() => document.getElementById('fixture').submit(), 0); 0",
+        r#"
+        window.interactionContract = "pending";
+        const container = document.getElementById("interaction");
+        const action = document.getElementById("action");
+        const order = [];
+        container.addEventListener("click", () => order.push("capture"), true);
+        action.addEventListener("click", () => {
+            order.push("target");
+            Promise.resolve().then(() => {
+                order.push("promise");
+                document.getElementById("result").textContent = order.join(":");
+                window.interactionContract = document.getElementById("result").textContent;
+            }).catch(() => window.interactionContract = "error");
+        });
+        container.addEventListener("click", () => order.push("bubble"));
+        action.click();
+        order.push("after-click");
+        0
+    "#,
+    );
+    let start = Instant::now();
+    loop {
+        let result = bench.script(&view, "window.interactionContract");
+        if result == JSValue::String("capture:target:bubble:after-click:promise".into()) {
+            break;
+        }
+        assert_eq!(
+            result,
+            JSValue::String("pending".into()),
+            "DOM click propagation / Promise microtask order failed"
+        );
+        assert!(start.elapsed() < LIMIT, "DOM interaction timed out");
+    }
+    assert_eq!(
+        bench.script(&view, "document.getElementById('result').textContent"),
+        JSValue::String("capture:target:bubble:after-click:promise".into()),
+    );
+    println!("ok: DOM click propagation, Promise microtask order and DOM update");
+
+    // Native form activation: the submit listener must run and change the
+    // amount before serialization. Direct form.submit() would bypass it.
+    assert!(!local.requested("POST", "/submit", POST_BODY.as_bytes()));
+    bench.script(
+        &view,
+        r#"
+        const form = document.getElementById("fixture");
+        form.addEventListener("submit", event => {
+            if (event.submitter === document.getElementById("submit-button")) {
+                form.elements.namedItem("amount").value = "42";
+            }
+        }, { once: true });
+        setTimeout(() => document.getElementById("submit-button").click(), 0);
+        0
+    "#,
     );
     bench.spin("form POST rendered its response", |_| {
         view.load_status() == LoadStatus::Complete
             && view.page_title().as_deref() == Some("form POST verified")
     });
     assert!(local.requested("POST", "/submit", POST_BODY.as_bytes()));
-    println!("ok: HTML form submitted expected URL-encoded body through Servo");
+    println!("ok: HTML submit-button activation fired its listener and posted expected URL-encoded body through Servo");
 }
