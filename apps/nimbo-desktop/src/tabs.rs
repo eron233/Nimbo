@@ -2,7 +2,7 @@
 use std::time::{Duration, Instant};
 
 use crate::address::{Destination, Page};
-use crate::profile::{SavedSession, SavedTab};
+use crate::profile::{DEFAULT_ZOOM_MILLI, SavedSession, SavedTab};
 
 const MAX_CLOSED: usize = 25;
 
@@ -16,6 +16,8 @@ pub struct Tab<V> {
     /// The live engine view. `None` for internal pages and suspended tabs.
     pub view: Option<V>,
     pub pinned: bool,
+    /// Retained independently of the engine view, even while suspended.
+    zoom_milli: u16,
     pub loading: bool,
     /// A page was requested and has not replaced the current one yet.
     pub navigating: bool,
@@ -28,6 +30,22 @@ pub struct Tab<V> {
 }
 
 impl<V> Tab<V> {
+    pub fn page_zoom(&self) -> f32 {
+        f32::from(self.zoom_milli) / 1000.0
+    }
+
+    /// A compact integer avoids floating-point persistence and keeps the
+    /// exact same bounded value when the view is destroyed or restored.
+    pub fn set_page_zoom(&mut self, scale: f32) -> bool {
+        if !scale.is_finite() {
+            return false;
+        }
+        let next = (scale.clamp(0.25, 5.0) * 1000.0).round() as u16;
+        let changed = next != self.zoom_milli;
+        self.zoom_milli = next;
+        changed
+    }
+
     pub fn is_suspended(&self) -> bool {
         self.view.is_none() && matches!(self.destination, Destination::Web(_))
     }
@@ -94,10 +112,10 @@ impl<V> Tabs<V> {
 
     pub fn open(&mut self, destination: Destination, activate: bool) -> TabId {
         let index = if self.list.is_empty() { 0 } else { self.active + 1 };
-        self.insert(index, destination, String::new(), false, activate)
+        self.insert(index, destination, String::new(), false, DEFAULT_ZOOM_MILLI, activate)
     }
 
-    fn insert(&mut self, index: usize, destination: Destination, title: String, pinned: bool, activate: bool) -> TabId {
+    fn insert(&mut self, index: usize, destination: Destination, title: String, pinned: bool, zoom_milli: u16, activate: bool) -> TabId {
         let id = TabId(self.next);
         self.next += 1;
         // Pinned tabs stay together at the start of the strip.
@@ -105,7 +123,7 @@ impl<V> Tabs<V> {
         let index = if pinned { index.min(first_unpinned) } else { index.clamp(first_unpinned, self.list.len()) };
         let was_empty = self.list.is_empty();
         self.list.insert(index, Tab {
-            id, destination, title, view: None, pinned, loading: false, navigating: false, playing: false,
+            id, destination, title, view: None, pinned, zoom_milli: zoom_milli.clamp(250, 5000), loading: false, navigating: false, playing: false,
             edited: false, crashed: false, blocked: 0, last_active: Instant::now(),
         });
         if activate {
@@ -162,7 +180,7 @@ impl<V> Tabs<V> {
     pub fn reopen(&mut self) -> Option<TabId> {
         let Closed { index, saved } = self.closed.pop()?;
         let destination = Destination::parse(&saved.address)?;
-        Some(self.insert(index, destination, saved.title, saved.pinned, true))
+        Some(self.insert(index, destination, saved.title, saved.pinned, saved.zoom_milli, true))
     }
 
     pub fn toggle_pin(&mut self, id: TabId) {
@@ -204,7 +222,7 @@ impl<V> Tabs<V> {
         let mut active = None;
         for (i, tab) in session.tabs.iter().enumerate() {
             if let Some(destination) = Destination::parse(&tab.address) {
-                let id = self.insert(self.list.len(), destination, tab.title.clone(), tab.pinned, false);
+                let id = self.insert(self.list.len(), destination, tab.title.clone(), tab.pinned, tab.zoom_milli, false);
                 if i == session.active {
                     active = Some(id);
                 }
@@ -217,7 +235,7 @@ impl<V> Tabs<V> {
 }
 
 fn save<V>(tab: &Tab<V>) -> SavedTab {
-    SavedTab { address: tab.destination.address().to_owned(), title: tab.title.clone(), pinned: tab.pinned }
+    SavedTab { address: tab.destination.address().to_owned(), title: tab.title.clone(), pinned: tab.pinned, zoom_milli: tab.zoom_milli }
 }
 
 #[cfg(test)]
@@ -337,6 +355,46 @@ mod tests {
             assert_eq!(tabs.idle_excluding(now, limit, &[a]), [b]);
             assert!(tabs.idle_excluding(now, limit, &[a,b]).is_empty());
         }
+    }
+
+    #[test]
+    fn saved_zoom_survives_restore_suspend_and_reopen() {
+        let session: SavedSession = serde_json::from_value(serde_json::json!({
+            "tabs": [
+                {"address": "https://a.example/", "title": "", "pinned": false, "zoom_milli": 1331},
+                {"address": "https://b.example/", "title": "", "pinned": false}
+            ],
+            "active": 0
+        })).unwrap();
+        let mut tabs: Tabs<()> = Tabs::default();
+        tabs.restore(&session);
+        let a = tabs.active().unwrap().id;
+        tabs.get_mut(a).unwrap().view = Some(());
+        tabs.activate_index(1);
+        tabs.get_mut(a).unwrap().view.take();
+        tabs.activate(a);
+        let snapshot = serde_json::to_value(tabs.save()).unwrap();
+        assert_eq!(snapshot["tabs"][0]["zoom_milli"], 1331);
+        assert_eq!(snapshot["tabs"][1]["zoom_milli"], 1000);
+        tabs.close(a);
+        tabs.reopen().unwrap();
+        let snapshot = serde_json::to_value(tabs.save()).unwrap();
+        assert_eq!(snapshot["tabs"][0]["zoom_milli"], 1331);
+    }
+
+    #[test]
+    fn restored_zoom_is_bounded() {
+        let session: SavedSession = serde_json::from_value(serde_json::json!({
+            "tabs": [
+                {"address": "https://a.example/", "title": "", "pinned": false, "zoom_milli": 0},
+                {"address": "https://b.example/", "title": "", "pinned": false, "zoom_milli": 6000}
+            ], "active": 0
+        })).unwrap();
+        let mut tabs: Tabs<()> = Tabs::default();
+        tabs.restore(&session);
+        let snapshot = serde_json::to_value(tabs.save()).unwrap();
+        assert_eq!(snapshot["tabs"][0]["zoom_milli"], 250);
+        assert_eq!(snapshot["tabs"][1]["zoom_milli"], 5000);
     }
 
     #[test]

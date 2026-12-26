@@ -146,11 +146,18 @@ fn read_chrome_history_entries<'de, D: serde::Deserializer<'de>>(deserializer: D
     deserializer.deserialize_seq(Entries)
 }
 
+pub const DEFAULT_ZOOM_MILLI: u16 = 1000;
+
+fn default_zoom_milli() -> u16 { DEFAULT_ZOOM_MILLI }
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedTab {
     pub address: String,
     pub title: String,
     pub pinned: bool,
+    /// Per-tab zoom, in thousandths. Old session files omit this field.
+    #[serde(default = "default_zoom_milli")]
+    pub zoom_milli: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1135,7 +1142,7 @@ mod tests {
         p.save_settings().unwrap();
         p.toggle_bookmark("Exemplo", "https://example.com/").unwrap();
         p.record_visit("Pão", "https://example.com/pao").unwrap();
-        let session = SavedSession { tabs: vec![SavedTab { address: "nimbo://newtab".into(), title: "x".into(), pinned: true }], active: 0 };
+        let session = SavedSession { tabs: vec![SavedTab { address: "nimbo://newtab".into(), title: "x".into(), pinned: true, zoom_milli: DEFAULT_ZOOM_MILLI }], active: 0 };
         p.save_session(session.clone()).unwrap();
 
         let q = Profile::open(&dir.0).unwrap();
@@ -1333,7 +1340,7 @@ mod tests {
     fn failed_session_save_can_be_retried_without_losing_snapshot() {
         let dir = Temp::new("session-retry");
         let mut p = Profile::open(&dir.0).unwrap();
-        let session = SavedSession { tabs: vec![SavedTab { address: "nimbo://newtab".into(), title: "x".into(), pinned: true }], active: 0 };
+        let session = SavedSession { tabs: vec![SavedTab { address: "nimbo://newtab".into(), title: "x".into(), pinned: true, zoom_milli: DEFAULT_ZOOM_MILLI }], active: 0 };
         fs::create_dir(dir.0.join("session.json")).unwrap();
         assert!(p.save_session(session.clone()).is_err());
         assert_eq!(p.session, SavedSession::default());
@@ -1360,7 +1367,7 @@ mod tests {
         let dir = Temp::new("preexisting-temp");
         let mut p = Profile::open(&dir.0).unwrap();
         fs::write(dir.0.join("session.tmp"), b"previous interrupted write").unwrap();
-        let session = SavedSession { tabs: vec![SavedTab { address: "nimbo://newtab".into(), title: "x".into(), pinned: false }], active: 0 };
+        let session = SavedSession { tabs: vec![SavedTab { address: "nimbo://newtab".into(), title: "x".into(), pinned: false, zoom_milli: DEFAULT_ZOOM_MILLI }], active: 0 };
         p.save_session(session.clone()).unwrap();
         assert_eq!(fs::read(dir.0.join("session.tmp")).unwrap(), b"previous interrupted write");
         assert_eq!(Profile::open(&dir.0).unwrap().session, session);

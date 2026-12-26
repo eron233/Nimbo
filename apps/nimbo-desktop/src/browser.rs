@@ -445,7 +445,12 @@ impl Browser {
             && let Destination::Web(url) = &tab.destination
             && self.host.verdict(url) == Verdict::Allow
         {
-            tab.view = Some(self.host.open(&self.servo, url.clone()));
+            let view = self.host.open(&self.servo, url.clone());
+            let zoom = tab.page_zoom();
+            if zoom != 1.0 {
+                view.set_page_zoom(zoom);
+            }
+            tab.view = Some(view);
             tab.loading = true;
             created = true;
         }
@@ -1136,10 +1141,22 @@ impl Browser {
         }
     }
 
-    fn zoom(&self, factor: f32) {
-        if let Some(view) = self.view() {
-            view.set_page_zoom((view.page_zoom() * factor).clamp(0.25, 5.0));
+    fn zoom(&mut self, factor: f32) {
+        if let Some(tab) = self.tabs.active() {
+            let scale = tab.page_zoom() * factor;
+            self.set_zoom(scale);
         }
+    }
+
+    fn set_zoom(&mut self, scale: f32) {
+        let Some(tab) = self.tabs.active_mut() else { return };
+        if tab.view.is_none() || !tab.set_page_zoom(scale) {
+            return;
+        }
+        if let Some(view) = &tab.view {
+            view.set_page_zoom(tab.page_zoom());
+        }
+        self.session_changed();
     }
 
     /// Returns whether there is a page to search.
@@ -1193,9 +1210,7 @@ impl Browser {
                     return true;
                 },
                 ("0", _) => {
-                    if let Some(view) = self.view() {
-                        view.set_page_zoom(1.0);
-                    }
+                    self.set_zoom(1.0);
                     return true;
                 },
                 ("9", false) => {

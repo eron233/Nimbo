@@ -285,6 +285,18 @@ try {
     if ($smaller -ge $larger*0.97) { throw 'Zoom-out ruler did not shrink relative to zoom-in.' }
     Send-FindQaKeys '^0'
     $null=Wait-ZoomRatio 'ctrl-zero-restores-rendered-scale' $baseline 0.94 1.06
+
+    # Restore an actual user-selected zoom after a clean process shutdown.
+    foreach ($i in 1..3) { Send-FindQaKeys '^=';Start-Sleep -Milliseconds 150 }
+    $retained=Wait-ZoomRatio 'zoom-before-session-close' $baseline 1.25 1.43
+    $beforeRestart=$fixture.Count($page.route)
+    try { Close-QaProcess $run -RequireCleanExit } finally { $run=$null }
+    $run=Start-QaProcess $exe @('--profile',$profile) $profile
+    Check-FindState 'restored-zoom-page' $page.idle
+    if ($fixture.Count($page.route) -le $beforeRestart) { throw 'Restored page did not reload the fixture.' }
+    $null=Wait-ZoomRatio 'restored-session-retains-optical-zoom' $retained 0.94 1.06
+    Send-FindQaKeys '^0'
+    $null=Wait-ZoomRatio 'restored-session-ctrl-zero' $baseline 0.94 1.06
     try { Close-QaProcess $run -RequireCleanExit } finally { $run=$null }
     $result.status='pass'
 } catch {

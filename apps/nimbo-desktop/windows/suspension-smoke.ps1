@@ -57,8 +57,8 @@ function New-QaSuspensionPages($Fixture) {
         } else { '' }
         $html=@"
 <!doctype html><html><head><meta charset="utf-8"><title>Nimbo QA carregando</title>
-<style>html,body{margin:0;min-height:100%;background:#d01010}body{font:20px sans-serif;color:white}main{padding:16px;width:45%;box-sizing:border-box}input{display:block;margin-top:10px;width:200px}</style>
-</head><body><main><h1>QA $id</h1>$extra</main><script>
+<style>html,body{margin:0;min-height:100%;background:#d01010}body{font:20px sans-serif;color:white}main{padding:16px;width:45%;box-sizing:border-box}input{display:block;margin-top:10px;width:200px}#zoom-ruler{position:fixed;right:24px;top:80px;width:140px;height:90px;background:#d335cd}</style>
+</head><body><main><h1>QA $id</h1>$extra</main><div id="zoom-ruler" aria-hidden="true"></div><script>
 document.documentElement.style.background='#$hex';document.body.style.background='#$hex';
 document.title='$title';$script
 </script></body></html>
@@ -211,6 +211,65 @@ function Check-QaVisible($Page,[string]$Name) {
         visible_title=$Page.title;colour_share=$ready.colour_share;requests=$fixture.Count($Page.route)})
 }
 
+function Measure-SuspendZoomRuler($Page, [string]$SavePath="",[double]$Baseline=0,[double]$Min=0,[double]$Max=0) {
+    Assert-QaAlive $run
+    $window=$run.Root.MainWindowHandle
+    if ($window -eq [IntPtr]::Zero -or [NimboSuspensionQa.Native]::OwnerPid($window) -ne $run.Root.Id -or
+        $run.Root.StartTime.ToUniversalTime().Ticks -ne $run.RootStart -or
+        -not $run.Root.MainWindowTitle.StartsWith($Page.title,[StringComparison]::Ordinal)) {
+        throw 'Wrong owned fixture before ruler capture.'
+    }
+    if ([NimboQa.Native]::GetForegroundWindow() -ne $window) { throw 'Zoom measurement lost the owned foreground window.' }
+    $rect=Get-QaWindowRect $run
+    if (-not $rect) { throw 'Cannot capture the synthetic browser window.' }
+    $image=[Drawing.Bitmap]::new($rect.Width,$rect.Height)
+    $graphics=[Drawing.Graphics]::FromImage($image)
+    try {
+        $graphics.CopyFromScreen($rect.Location,[Drawing.Point]::Empty,$rect.Size)
+        if ([NimboQa.Native]::GetForegroundWindow() -ne $window) { throw 'Foreground changed during optical zoom measurement.' }
+        $max=0;$rows=0
+        # The CSS ruler is a unique solid magenta. Sample every second
+        # horizontal pixel and fourth row; require multiple contiguous rows.
+        for ($y=0;$y -lt $image.Height;$y+=4) {
+            $current=0;$rowMax=0
+            for ($x=0;$x -lt $image.Width;$x+=2) {
+                $p=$image.GetPixel($x,$y)
+                if ([Math]::Abs([int]$p.R-211) -le 8 -and [Math]::Abs([int]$p.G-53) -le 8 -and [Math]::Abs([int]$p.B-205) -le 8) {
+                    $current+=2
+                    if ($current -gt $rowMax) { $rowMax=$current }
+                } else { $current=0 }
+            }
+            if ($rowMax -ge 40) { $rows++ }
+            if ($rowMax -gt $max) { $max=$rowMax }
+        }
+        if ($max -lt 40 -or $rows -lt 8) { return 0 }
+        if ($SavePath -and (($Baseline -eq 0 -and $max -ge 60) -or
+            ($Baseline -gt 0 -and $max/$Baseline -ge $Min -and $max/$Baseline -le $Max))) {
+            if ([NimboQa.Native]::GetForegroundWindow() -ne $window) { throw 'Foreground changed before saving zoom evidence.' }
+            $image.Save($SavePath,[Drawing.Imaging.ImageFormat]::Png)
+        }
+        return $max
+    } finally { $graphics.Dispose();$image.Dispose() }
+}
+
+function Wait-SuspendZoomRatio($Page, [string]$Name,[double]$Baseline,[double]$Min,[double]$Max) {
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $width=0
+    do {
+        $width=Measure-SuspendZoomRuler $Page (Join-Path $Evidence "$Name.png") $Baseline $Min $Max
+        if ($width -gt 0) {
+            $ratio=$width/$Baseline
+            if ($ratio -ge $Min -and $ratio -le $Max) {
+                $result.checks.Add([pscustomobject]@{name=$Name;status='pass';baseline_px=$Baseline;width_px=$width;ratio=$ratio})
+                "ok: $Name ($width px, ratio $([Math]::Round($ratio,3)))" | Write-Host
+                return $width
+            }
+        }
+        Start-Sleep -Milliseconds 200
+    } while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+    throw "$Name did not change the real rendered ruler into the expected range; baseline=$Baseline px, last=$width px"
+}
+
 try {
     $fixture=New-QaHttpFixture
     $pages=@(New-QaSuspensionPages $fixture)
@@ -238,8 +297,19 @@ try {
     $result.stage='visit-eligible'
     Send-QaShortcut $run '^3'
     Check-QaVisible $pages[2] 'initial-eligible'
+    $zoomClock=[Diagnostics.Stopwatch]::StartNew()
+    $eligibleBaseline=0
+    do {
+        $eligibleBaseline=Measure-SuspendZoomRuler $pages[2] (Join-Path $Evidence 'eligible-zoom-baseline.png')
+        if ($eligibleBaseline -ge 60) { break }
+        Start-Sleep -Milliseconds 200
+    } while ($zoomClock.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+    if ($eligibleBaseline -lt 60) { throw 'Cannot establish an optical zoom baseline for suspension.' }
+    foreach ($i in 1..3) { Send-QaShortcut $run '^=';Start-Sleep -Milliseconds 150 }
+    $eligibleZoom=Wait-SuspendZoomRatio $pages[2] 'eligible-zoom-before-suspend' $eligibleBaseline 1.25 1.43
     Send-QaShortcut $run '^4'
     Check-QaVisible $pages[3] 'active-before-action'
+    $null=Wait-SuspendZoomRatio $pages[3] 'active-tab-default-zoom' $eligibleBaseline 0.94 1.06
     # Give final load-complete events time to arrive, so the one chosen
     # eligible background view is not still protected by loading/navigating.
     Start-Sleep -Milliseconds 1000
@@ -303,6 +373,7 @@ try {
     }
     $null=Wait-QaPage $run @($pages[2]) $TimeoutSeconds $null
     Assert-QaSuspensionCounts (Get-QaSuspensionCounts $fixture $pages) $expected 'eligible tab reselect'
+    $null=Wait-SuspendZoomRatio $pages[2] 'eligible-zoom-retained-after-real-reload' $eligibleZoom 0.94 1.06
     $result.stage='verify-original-active'
     Send-QaShortcut $run '^4'
     Check-QaVisible $pages[3] 'original-active-retained'
