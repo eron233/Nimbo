@@ -116,8 +116,25 @@ localmente, antes de inicializar JavaScript. Não se chama o
 `PipelineNamespaceInstaller` legado, que usaria um `GenericSender` serializado.
 Namespace é identidade de objetos, não autorização de origem ou recurso.
 A troca ainda ocorre durante a inicialização limitada da prova (não é
-um despacho assíncrono geral). Validação Windows pendente; nenhuma execução
+um despacho assíncrono geral). A [CI de `76fd387`](https://github.com/eron233/Nimbo/actions/runs/51935562473) confirmou essa solicitação real; nenhuma execução
 normal de script, rede, armazenamento ou outros pedidos foi liberada.
+
+### Primeiro recurso imutável mediado: ícone de imagem quebrada
+
+O `ResourceBytes` real que a constellation carrega de `BrokenImageIcon` é
+removido do pacote inicial somente no caminho de prova. O filho precisa
+confirmar o campo inicial vazio. Depois de concluir o pedido de namespace, um
+segundo receptor dedicado, com escopo diferente, permite exatamente uma
+solicitação fixa para esse ícone (nenhum caminho, URL ou seletor arbitrário).
+A resposta é limitada aos 144 bytes esperados do `rippy.png` da versão
+bloqueada `servo-default-resources` 0.9.0; o PNG tem 20 × 20. O navegador e
+o filho verificam SHA-256 contra o recurso do pacote publicado e verificado
+(`af1a902c40275cae0a08ded086b7990444eef5dcdd11e5b27aba20125c1c8d0f`),
+usando o provedor já ligado ao binário. O filho reconstrói o campo
+`ResourceBytes` original sem leitura de arquivo, fallback ou consulta ao
+leitor de recursos. A prova termina antes de criar `ImageCacheFactoryImpl`,
+`ScriptThread` ou iniciar rede. O protocolo não é um serviço geral de arquivos.
+Validação integrada Windows pendente.
 
 Ao desserializar o conteúdo, `servo-base::generic_channel::use_ipc()`
 ainda não pode consultar `Opts`: o Servo original inicializa opções

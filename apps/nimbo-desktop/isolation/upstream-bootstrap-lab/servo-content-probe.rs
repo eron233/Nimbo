@@ -3,7 +3,7 @@
 //! script, no old child-to-browser IPC. The actual Servo entry point runs.
 use nimbo::engine::{self, EngineOptions, Host, ShieldRules};
 use nimbo::shield::Shield;
-use nimbo_ipc_upstream_bootstrap_lab::{offer_content, receive_content, offer_namespace, request_namespace, NamespaceScopedPage};
+use nimbo_ipc_upstream_bootstrap_lab::{offer_content, receive_content, offer_namespace, request_namespace, offer_broken_icon, request_broken_icon, ProbeScopedPage};
 use nimbo_isolation::{ControlledPage, IpcPageBridge, IpcChildClient, IpcResourceBroker, IpcOobLimits, TransferBroker};
 use servo::{EventLoopWaker, RenderingContext, SoftwareRenderingContext, UnprivilegedContent, WindowsProbeProcess, WindowsProbeNamespaceId};
 use std::collections::BTreeSet;
@@ -28,15 +28,43 @@ impl EventLoopWaker for NoWaker {
     fn wake(&self) {}
 }
 
+// Independent digest of the baked-in rippy.png in locked servo-default-resources 0.9.0.
+// Use the already-linked TLS provider; no new dependency or child reader fallback.
+fn verify_icon(bytes: &[u8]) -> io::Result<()> {
+    const EXPECTED: [u8; 32] = [
+        0xaf, 0x1a, 0x90, 0x2c, 0x40, 0x27, 0x5c, 0xae,
+        0x0a, 0x08, 0xde, 0xd0, 0x86, 0xb7, 0x99, 0x04,
+        0x44, 0xee, 0xf5, 0xdc, 0xdd, 0x11, 0xe5, 0xb2,
+        0x7a, 0xba, 0x20, 0x12, 0x5c, 0x1c, 0x8d, 0x0f,
+    ];
+    let rustls::SupportedCipherSuite::Tls13(suite) = rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256 else {
+        return Err(io::Error::other("expected SHA-256 provider"));
+    };
+    if bytes.len() != 144 || suite.common.hash_provider.hash(bytes).as_ref() != EXPECTED {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "bundled icon differs from locked resource"));
+    }
+    Ok(())
+}
+
 fn receive() -> io::Result<(UnprivilegedContent, WindowsProbeNamespaceId)> {
     // SAFETY: only the trusted launcher supplies these dedicated handles,
     // and the process runs the probe before any page content can execute.
     let mut bridge = unsafe { IpcChildClient::from_inherited_control(std::io::stdin().lock(), std::io::stdout().lock()) };
-    let content: UnprivilegedContent = receive_content(&mut bridge)?;
+    let mut content: UnprivilegedContent = receive_content(&mut bridge)?;
     if !matches!(&content, UnprivilegedContent::ScriptEventLoop(_)) || !content.opts().multiprocess {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "expected real multiprocess ScriptEventLoop initialization"));
     }
+    let UnprivilegedContent::ScriptEventLoop(info) = &mut content else { return Err(io::Error::other("expected script event loop")); };
+    if !info.broken_image_icon_data.as_ref().is_empty() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "icon was not withheld from bootstrap"));
+    }
     let namespace = WindowsProbeNamespaceId(request_namespace(&mut bridge, DEADLINE)?);
+    let icon = request_broken_icon(&mut bridge, DEADLINE)?;
+    verify_icon(&icon)?;
+    // Restore the actual resource field consumed by Servo's image cache in
+    // normal operation. No local file or resource reader is used in the child.
+    info.broken_image_icon_data = servo::resources::ResourceBytes::from_vec(icon);
+    verify_icon(info.broken_image_icon_data.as_ref())?;
     Ok((content, namespace))
 }
 
@@ -60,22 +88,27 @@ impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&se
 // and temporary files. Field order releases the job before directory cleanup.
 struct Released;
 impl Drop for Released { fn drop(&mut self) { OWNER_RELEASED.store(true, Ordering::SeqCst); } }
-struct ProbeOwner { _bridge: NamespaceScopedPage, _cleanup: Cleanup, _released: Released }
+struct ProbeOwner { _bridge: ProbeScopedPage, _cleanup: Cleanup, _released: Released }
 fn completed(result: io::Result<()>) {
     match result {
         Ok(()) => {
             assert!(OWNER_RELEASED.load(Ordering::SeqCst), "manager reported success before dropping the owner");
-            println!("ok: actual Servo::run_content_process decoded and initialized UnprivilegedContent from the real constellation via AppContainer broker; restricted JavaScript engine init/shutdown completed; ProcessManager retained and reaped the isolated child through the actual constellation selector asynchronously; one namespace request mediated by the real allocator");
+            println!("ok: actual Servo::run_content_process decoded and initialized UnprivilegedContent from the real constellation via AppContainer broker; restricted JavaScript engine init/shutdown completed; ProcessManager retained and reaped the isolated child through the actual constellation selector asynchronously; one namespace request mediated by the real allocator; bundled icon delivered separately from bootstrap");
             STATUS.store(1, Ordering::SeqCst);
         },
         Err(error) => { eprintln!("real Servo process manager probe failed: {error}"); STATUS.store(2, Ordering::SeqCst); },
     }
 }
 
-fn spawn_inner(content: UnprivilegedContent, allocate: &mut dyn FnMut() -> io::Result<WindowsProbeNamespaceId>) -> io::Result<WindowsProbeProcess> {
-    if !matches!(&content, UnprivilegedContent::ScriptEventLoop(_)) {
+fn spawn_inner(mut content: UnprivilegedContent, allocate: &mut dyn FnMut() -> io::Result<WindowsProbeNamespaceId>) -> io::Result<WindowsProbeProcess> {
+    let UnprivilegedContent::ScriptEventLoop(info) = &mut content else {
         return Err(io::Error::other("unexpected service-worker bootstrap"));
-    }
+    };
+    // Withdraw the exact bytes from the real constellation's packet, so the
+    // child can only obtain them via the typed, one-use broker operation.
+    let icon = std::mem::replace(&mut info.broken_image_icon_data,
+        servo::resources::ResourceBytes::from_vec(Vec::new())).into_vec();
+    verify_icon(&icon)?;
     let root = std::env::temp_dir().join(format!("nimbo-servo-content-probe-{}", std::process::id()));
     std::fs::create_dir(&root)?;
     let cleanup = Cleanup(root.clone());
@@ -95,6 +128,7 @@ fn spawn_inner(content: UnprivilegedContent, allocate: &mut dyn FnMut() -> io::R
     let mut bridge = IpcPageBridge::new(page, typed)?;
     offer_content(&mut bridge, content, DEADLINE)?;
     let bridge = offer_namespace(bridge, || allocate().map(|id| id.0), DEADLINE)?;
+    let bridge = offer_broken_icon(bridge, icon, DEADLINE)?;
     let owner = ProbeOwner { _bridge: bridge, _cleanup: cleanup, _released: Released };
     Ok(WindowsProbeProcess::new(pid, owner, move || {
         let exit = observer.wait(30_000);

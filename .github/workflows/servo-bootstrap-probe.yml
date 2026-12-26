@@ -12,6 +12,7 @@ on:
       - 'apps/nimbo-desktop/isolation/upstream-bootstrap-lab/servo-*-probe.patch'
       - 'apps/nimbo-desktop/isolation/upstream-bootstrap-lab/src/lib.rs'
       - 'apps/nimbo-desktop/isolation/upstream-bootstrap-lab/src/namespace_wire.rs'
+      - 'apps/nimbo-desktop/isolation/upstream-bootstrap-lab/src/icon_wire.rs'
 permissions:
   contents: read
 concurrency:

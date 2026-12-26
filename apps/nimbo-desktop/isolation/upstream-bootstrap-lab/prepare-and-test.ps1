@@ -48,7 +48,7 @@ if (-not (Test-Path $destination)) {
 cargo +1.95.0 fetch --locked --target x86_64-pc-windows-msvc
 if ($LASTEXITCODE -ne 0) { throw "locked fetch failed" }
 cargo +1.95.0 test --locked --offline --target x86_64-pc-windows-msvc --lib
-if ($LASTEXITCODE -ne 0) { throw "namespace wire validation failed" }
+if ($LASTEXITCODE -ne 0) { throw "typed probe wire validation failed" }
 cargo +1.95.0 run --locked --offline --target x86_64-pc-windows-msvc --bin nimbo-ipc-upstream-bootstrap-lab
 if ($LASTEXITCODE -ne 0) { throw "upstream IPC bootstrap validation failed" }
 cargo +1.95.0 run --locked --offline --target x86_64-pc-windows-msvc --bin runtime-safety
