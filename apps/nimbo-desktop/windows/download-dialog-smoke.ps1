@@ -188,31 +188,23 @@ function Invoke-QaChromeControl($Run,[IntPtr]$Browser,$Element) {
         ([Windows.Automation.InvokePattern]$pattern).Invoke()
     } else { Click-OwnedElement $Element $Browser $Run.Root.Id }
 }
-function Start-QaAttachmentNavigation($Run,[IntPtr]$Browser,[string]$BookmarkTitle) {
-    # Prime the real chrome accessibility provider before the offer's timer.
-    # This is a harmless focus change in the owned synthetic new-tab window;
-    # the exact bookmark is still required before any attachment request.
-    if ([NimboDownloadQa.Native]::OwnerPid($Browser) -ne $Run.Root.Id -or
+function Start-QaAttachmentNavigation($Run,[IntPtr]$Browser,[string]$Url,$Fixture,[string]$Case) {
+    # The attachment QA is not a bookmark test. Exercise the real address
+    # bar instead; the previous synthetic bookmark did not appear in UIA.
+    if ($Case -cnotin @('save','cancel','existing','reject') -or
+        $Url -cne "http://127.0.0.1:$($Fixture.Port)/$Case" -or
+        $Url -cnotmatch '^http://127\.0\.0\.1:[0-9]+/(save|cancel|existing|reject)$' -or
+        $Fixture.Count("/$Case") -ne 0 -or
+        [NimboDownloadQa.Native]::OwnerPid($Browser) -ne $Run.Root.Id -or
         [NimboQa.Native]::GetForegroundWindow() -ne $Browser) {
-        throw 'Cannot safely warm the owned browser window.'
+        throw 'Refusing non-synthetic or already-requested attachment navigation.'
     }
     Send-QaShortcut $Run '^l'
-    Send-QaShortcut $Run '{ESC}'
-    $clock=[Diagnostics.Stopwatch]::StartNew()
-    do {
-        Assert-QaAlive $Run
-        try {
-            $button=Find-Element $Browser $BookmarkTitle ([Windows.Automation.ControlType]::Button)
-            if ($button -and $button.Current.ProcessId -eq $Run.Root.Id -and
-                $button.Current.IsEnabled -and -not $button.Current.IsOffscreen) {
-                Invoke-QaChromeControl $Run $Browser $button
-                return
-            }
-        } catch [Windows.Automation.ElementNotAvailableException] { }
-        Start-Sleep -Milliseconds 120
-    } while ($clock.Elapsed.TotalSeconds -lt $StartupSeconds)
-    $script:caseDiagnostic=Get-QaOfferDiagnostics $Run $Browser ''
-    throw 'Exact synthetic bookmark unavailable; no attachment request was started.'
+    if ([NimboQa.Native]::GetForegroundWindow() -ne $Browser -or
+        [NimboDownloadQa.Native]::OwnerPid($Browser) -ne $Run.Root.Id) {
+        throw 'Navigation window changed before entering the local fixture.'
+    }
+    [Windows.Forms.SendKeys]::SendWait($Url+'{ENTER}')
 }
 
 function Is-OwnedSaveDialog([IntPtr]$Dialog,[IntPtr]$Browser,[int]$OwnerPid) {
@@ -379,6 +371,13 @@ function Set-SyntheticDestination($Run,[IntPtr]$Browser,[IntPtr]$Dialog,[string]
         -not $edit.Current.IsEnabled -or $edit.Current.IsOffscreen -or
         $save.Current.ProcessId -ne $Run.Root.Id -or -not $save.Current.IsEnabled -or $save.Current.IsOffscreen) {
         $script:caseDiagnostic=Get-QaPickerMetadata $Run $Browser $Dialog $suggestion
+        if ([NimboPickerQa.Native]::OwnedDialog($Dialog,$Browser,$Run.Root.Id,'Salvar download')) {
+            $raw=@([NimboPickerQa.Native]::Find($Dialog,$Run.Root.Id,'Save',$suggestion))
+            $script:caseDiagnostic | Add-Member -NotePropertyName raw_pair -NotePropertyValue ($raw.Count -eq 2) -Force
+            $script:caseDiagnostic | Add-Member -NotePropertyName native_controls -NotePropertyValue @([NimboPickerQa.Native]::Inventory($Dialog,$Run.Root.Id)) -Force
+            $guard={ Assert-QaOfferLive $Fixture $Route }
+            if (Set-QaNativePickerFixture $Dialog $Browser $Run.Root.Id 'Salvar download' 'Save' $Path $suggestion @($suggestion) $guard) { return }
+        }
         throw 'Unique prefilled filename editor and exact native Save button not identified; no path entered.'
     }
     Assert-QaOfferLive $Fixture $Route
@@ -428,15 +427,12 @@ try {
                 $beforeHash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
             }
             $url = "http://127.0.0.1:$($fixture.Port)/$case"
-            $bookmarkTitle="QA attach $case"
             New-Item -ItemType Directory -Path $profile | Out-Null
             [IO.File]::WriteAllText((Join-Path $profile 'settings.json'),'{"show_bookmarks_bar":false,"restore_session":false}',[Text.UTF8Encoding]::new($false))
-            $bookmarks=ConvertTo-Json -InputObject @(@{title=$bookmarkTitle;address=$url}) -Depth 3
-            [IO.File]::WriteAllText((Join-Path $profile 'bookmarks.json'),$bookmarks,[Text.UTF8Encoding]::new($false))
             $run = Start-QaProcess $exe @('--profile',$profile,'nimbo://newtab') $profile
             $browser = Focus-QaWindow $run -Seconds $StartupSeconds
-            $caseResult.stage='warm-accessibility'
-            Start-QaAttachmentNavigation $run $browser $bookmarkTitle
+            $caseResult.stage='navigate-local-attachment'
+            Start-QaAttachmentNavigation $run $browser $url $fixture $case
             $caseResult.stage='wait-offer'
             $choose = Wait-DownloadOffer $run $browser $url
             Assert-QaOfferLive $fixture "/$case"

@@ -265,10 +265,20 @@ function Select-QaFixture($Run, [IntPtr]$Window, [IntPtr]$Dialog, [string]$Title
         if ($edit -and $confirm -and $edit.Current.ProcessId -eq $Run.Root.Id -and
             $confirm.Current.ProcessId -eq $Run.Root.Id -and $edit.Current.IsEnabled -and -not $confirm.Current.IsOffscreen) { break }
         Start-Sleep -Milliseconds 150
-    } while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+    } while ($clock.Elapsed.TotalSeconds -lt [Math]::Min($TimeoutSeconds,5))
     if (-not $edit -or -not $confirm -or -not $edit.Current.IsEnabled -or $confirm.Current.IsOffscreen -or
         $edit.Current.IsOffscreen -or $edit.Current.ProcessId -ne $Run.Root.Id -or
         $confirm.Current.ProcessId -ne $Run.Root.Id) {
+        if ([NimboPickerQa.Native]::OwnedDialog($Dialog,$Window,$Run.Root.Id,$Title)) {
+            $raw=@([NimboPickerQa.Native]::Find($Dialog,$Run.Root.Id,'Open',''))
+            $result.checks.Add([pscustomobject]@{name='native-picker-diagnostic';status='observed';raw_pair=($raw.Count -eq 2);controls=@([NimboPickerQa.Native]::Inventory($Dialog,$Run.Root.Id))})
+            $allowed=@('', 'synthetic-history.json','synthetic-bookmarks.html',
+                       (Join-Path $scratch 'synthetic-history.json'),(Join-Path $scratch 'synthetic-bookmarks.html'))
+            if (Set-QaNativePickerFixture $Dialog $Window $Run.Root.Id $Title 'Open' $fixturePath '' $allowed) {
+                Wait-QaPickerClosed $Run $Window $Dialog $Title
+                return
+            }
+        }
         throw 'Cannot safely identify the native file-name edit and Open button.'
     }
     if ([NimboQa.Native]::GetForegroundWindow() -ne $Dialog -or

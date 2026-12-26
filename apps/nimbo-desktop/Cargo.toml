@@ -8,7 +8,7 @@ description = "Nimbo: privacy-first desktop browser on the Servo engine"
 
 # Isolated from the root workspace: the laboratory core stays dependency-free and offline.
 [workspace]
-exclude = ["vault", "vendor/ipc-channel"]
+exclude = ["vault", "vendor/ipc-channel", "vendor/xml5ever"]
 
 [patch.crates-io]
 # surfman 0.14.0 with one change, in src/angle/connection.rs: draw on Intel graphics when present.
@@ -19,6 +19,8 @@ servo-net = { path = "vendor/servo-net" }
 servo-net-traits = { path = "vendor/servo-net-traits" }
 # Keep completed Windows IOCP reads alive until their queued packet is drained.
 ipc-channel = { path = "vendor/ipc-channel" }
+# Narrow SVG duplicate default namespace serialization fix (Servo #50993).
+xml5ever = { path = "vendor/xml5ever" }
 
 [lib]
 name = "nimbo"

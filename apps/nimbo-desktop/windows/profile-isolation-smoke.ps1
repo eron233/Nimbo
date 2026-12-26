@@ -46,6 +46,14 @@ namespace NimboProfileQa {
             },IntPtr.Zero);
             return found;
         }
+        [DllImport("user32.dll", EntryPoint="PostMessageW", ExactSpelling=true, SetLastError=true)] static extern bool PostMessageW(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
+        public static bool CloseVerifiedLeaseAlert(IntPtr dialog, uint pid) {
+            // Close only the already verified error-only modal, never a
+            // consent picker. No keyboard focus or process termination.
+            return Pid(dialog)==pid && ClassName(dialog)=="#32770" && Title(dialog)=="Nimbo" &&
+                VisibleStaticContains(dialog,pid,"Este perfil do Nimbo já está em uso") &&
+                PostMessageW(dialog,0x0010,IntPtr.Zero,IntPtr.Zero);
+        }
         public static uint Pid(IntPtr hwnd) { uint value; GetWindowThreadProcessId(hwnd,out value); return value; }
         public static IntPtr[] VisibleWindowsForPid(uint expectedPid) {
             var windows = new List<IntPtr>();
@@ -221,26 +229,15 @@ function Verify-DuplicateRefused($Run,$Owner,[string]$BlockedRoute,[string]$Hist
     }
     $result.checks.Add([pscustomobject]@{name='duplicate-exact-refusal-alert-observed';status='pass';initially_foreground=([NimboQa.Native]::GetForegroundWindow() -eq $dialog)})
 
-    # Only now focus the exact identified alert of the duplicate process. No
-    # input is sent unless the foreground HWND is still that exact alert.
-    $clock.Restart()
-    $shell=New-Object -ComObject WScript.Shell
-    try {
-        do {
-            Assert-QaAlive $Run
-            if (-not (Test-OwnedLeaseAlert $dialog $Run)) { break }
-            if ([NimboQa.Native]::GetForegroundWindow() -eq $dialog) { break }
-            $null=[NimboQa.Native]::SetForegroundWindow($dialog)
-            if ([NimboQa.Native]::GetForegroundWindow() -ne $dialog) { $null=$shell.AppActivate($Run.Root.Id) }
-            Start-Sleep -Milliseconds 100
-        } while ($clock.Elapsed.TotalSeconds -lt [Math]::Min($TimeoutSeconds,10))
-    } finally { $null=[Runtime.InteropServices.Marshal]::ReleaseComObject($shell) }
+    # The runner proved the exact refusal modal and its native label, but
+    # Windows foreground activation was denied. A normal close of this
+    # verified error-only modal is sufficient; never send global input.
     Assert-QaAlive $Run
-    if ([NimboQa.Native]::GetForegroundWindow() -ne $dialog -or -not (Test-OwnedLeaseAlert $dialog $Run)) {
-        Save-LeaseAlertDiagnostic $Run $BlockedRoute 'exact-alert-not-foreground'
-        throw 'The exact duplicate-profile alert could not be focused; refusing to send input.'
+    if (-not (Test-OwnedLeaseAlert $dialog $Run) -or
+        -not [NimboProfileQa.Native]::CloseVerifiedLeaseAlert($dialog,$Run.Root.Id)) {
+        Save-LeaseAlertDiagnostic $Run $BlockedRoute 'verified-error-dialog-close-failed'
+        throw 'Cannot close the exact duplicate-owned refusal alert.'
     }
-    [Windows.Forms.SendKeys]::SendWait('{ENTER}')
     if (-not $Run.Root.WaitForExit(15000) -or $Run.Root.ExitCode -eq 0) {
         throw 'The duplicate-profile process did not exit with a nonzero status.'
     }
