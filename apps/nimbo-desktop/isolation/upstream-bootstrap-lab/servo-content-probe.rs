@@ -1,11 +1,13 @@
 //! Full-engine bootstrap probe, copied into the desktop test target by
 //! prepare-servo-probe.ps1 in a disposable checkout. No network, no page
 //! script, no old child-to-browser IPC. The actual Servo entry point runs.
-use nimbo::engine::{self, EngineOptions, Host, ShieldRules};
+use nimbo::engine::{self, EngineOptions, Event, Host, ShieldRules};
 use nimbo::shield::Shield;
 use nimbo_ipc_upstream_bootstrap_lab::{offer_content, receive_content, offer_namespace, request_namespace, offer_broken_icon, request_broken_icon, offer_loopback_document, request_loopback_document, LOOPBACK_DOCUMENT_BODY, ProbeScopedPage};
 use nimbo_isolation::{ControlledPage, IpcPageBridge, IpcChildClient, IpcResourceBroker, IpcOobLimits, TransferBroker};
-use servo::{EventLoopWaker, RenderingContext, SoftwareRenderingContext, UnprivilegedContent, WindowsProbeProcess, WindowsProbeNamespaceId};
+use servo::{EventLoopWaker, JSValue, LoadStatus, RenderingContext, Servo, SoftwareRenderingContext, UnprivilegedContent, WindowsProbeProcess, WindowsProbeNamespaceId};
+use euclid::{Box2D, Point2D};
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
@@ -21,6 +23,8 @@ const TOKEN: &str = "nimbo-brokered-bootstrap-probe-v1";
 const DEADLINE: Duration = Duration::from_secs(30);
 static STATUS: AtomicU8 = AtomicU8::new(0);
 static OWNER_RELEASED: AtomicBool = AtomicBool::new(false);
+static FETCHED_DOCUMENT: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+static RENDER_STAGE: AtomicU8 = AtomicU8::new(0);
 
 #[derive(Clone)]
 struct NoWaker;
@@ -187,7 +191,12 @@ fn spawn_inner(mut content: UnprivilegedContent, allocate: &mut dyn FnMut() -> i
         // response is returned from this callback unless its exact GET ran.
         let served = fixture.join().map_err(|_| io::Error::other("loopback fixture thread failed"))?;
         served?;
-        fetched
+        let fetched = fetched?;
+        if fetched.as_slice() != LOOPBACK_DOCUMENT_BODY { return Err(io::Error::other("unexpected fetched fixture")); }
+        let mut slot = FETCHED_DOCUMENT.lock().map_err(|_| io::Error::other("document slot poisoned"))?;
+        if slot.is_some() { return Err(io::Error::other("unexpected second fetched document")); }
+        *slot = Some(fetched.clone());
+        Ok(fetched)
     }, DEADLINE)?;
     let owner = ProbeOwner { _bridge: bridge, _cleanup: cleanup, _released: Released };
     Ok(WindowsProbeProcess::new(pid, owner, move || {
@@ -201,10 +210,122 @@ fn spawn_inner(mut content: UnprivilegedContent, allocate: &mut dyn FnMut() -> i
     }, completed))
 }
 
+// A second fresh AppContainer owns its complete standalone engine. It gets
+// ONLY the verified fixed document, never UnprivilegedContent or parent
+// resource/paint/storage/namespace capabilities. This is not public browsing.
+fn render_received_document() -> io::Result<()> {
+    RENDER_STAGE.store(1, Ordering::SeqCst);
+    let document: Vec<u8> = {
+        // SAFETY: inherited control pipes are bound by ControlledPage, and
+        // the trusted parent offers only the actual fixed fixture bytes.
+        let mut bridge = unsafe { IpcChildClient::from_inherited_control(std::io::stdin().lock(), std::io::stdout().lock()) };
+        receive_content(&mut bridge)?
+    };
+    if document.as_slice() != LOOPBACK_DOCUMENT_BODY || nimbo::gate::PUBLIC_WEB {
+        return Err(io::Error::other("unexpected standalone render fixture or configuration"));
+    }
+    rustls::crypto::aws_lc_rs::default_provider().install_default()
+        .map_err(|_| io::Error::other("crypto provider already installed"))?;
+    let encoded: String = document.iter().map(|b| format!("%{b:02X}")).collect();
+    let data_url = url::Url::parse(&format!("data:text/html;charset=utf-8,{encoded}"))
+        .map_err(io::Error::other)?;
+    RENDER_STAGE.store(2, Ordering::SeqCst);
+    let context = Rc::new(SoftwareRenderingContext::new(PhysicalSize::new(320, 240))
+        .map_err(|_| io::Error::other("isolated graphics context failed"))?);
+    context.make_current().map_err(|_| io::Error::other("isolated graphics context could not activate"))?;
+    let host = Host::new(context.clone(), Shield::new(Vec::<String>::new()),
+        ShieldRules { enabled: true, exceptions: BTreeSet::new() }, false);
+    let servo = engine::start(EngineOptions { data: None, multiprocess: false }, Box::new(NoWaker), &host);
+    let view = host.open(&servo, data_url);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let complete = Cell::new(false);
+    RENDER_STAGE.store(3, Ordering::SeqCst);
+    spin_render(&servo, &host, deadline, || {
+        Ok(complete.get() && view.page_title().as_deref() == Some("Nimbo isolated fetch"))
+    }, &mut |event| {
+        if matches!(event, Event::Load(_, LoadStatus::Complete)) { complete.set(true); }
+    })?;
+    let area = Box2D::from_origin_and_size(Point2D::zero(), context.size2d().to_i32());
+    let pix = |inside: [u8; 3]| -> io::Result<bool> {
+        view.paint();
+        let Some(image) = context.read_to_image(area) else { return Ok(false); };
+        Ok(image.get_pixel(20,20).0[..3] == inside && image.get_pixel(60,60).0[..3] == [12,24,36])
+    };
+    RENDER_STAGE.store(4, Ordering::SeqCst);
+    spin_render(&servo, &host, deadline, || pix([200,20,40]), &mut |_| {})?;
+    RENDER_STAGE.store(5, Ordering::SeqCst);
+    let result = Rc::new(RefCell::new(None));
+    let slot = result.clone();
+    view.evaluate_javascript(r#"(() => { const box=document.getElementById('box'), p=document.querySelector('p'); const r=box.getBoundingClientRect(); if (document.title!=='Nimbo isolated fetch' || p.textContent!=='Browser-owned loopback fixture.' || r.x!==10 || r.y!==10 || r.width!==40 || r.height!==30) return false; document.getElementById('act').click(); return getComputedStyle(box).backgroundColor==='rgb(20, 180, 60)'; })()"#,
+        move |value| *slot.borrow_mut() = Some(value));
+    spin_render(&servo, &host, deadline, || Ok(result.borrow().is_some()), &mut |_| {})?;
+    if !matches!(result.take(), Some(Ok(JSValue::Boolean(true)))) {
+        return Err(io::Error::other("isolated DOM/CSS/JavaScript interaction contract failed"));
+    }
+    RENDER_STAGE.store(6, Ordering::SeqCst);
+    spin_render(&servo, &host, deadline, || pix([20,180,60]), &mut |_| {})?;
+    RENDER_STAGE.store(7, Ordering::SeqCst);
+    drop(view);
+    drop(servo);
+    Ok(())
+}
+
+fn spin_render(servo: &Servo, host: &Rc<Host>, deadline: Instant,
+    mut done: impl FnMut() -> io::Result<bool>, handle: &mut impl FnMut(Event)) -> io::Result<()> {
+    while !done()? {
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "isolated standalone render deadline"));
+        }
+        servo.spin_event_loop();
+        for event in host.take_events() {
+            match event {
+                Event::Frame(view) => view.paint(),
+                Event::Crashed(_) | Event::Locked(_) => return Err(io::Error::other("isolated fixed page crashed or was blocked")),
+                other => handle(other),
+            }
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    Ok(())
+}
+
+fn probe_standalone_render(document: Vec<u8>) -> io::Result<()> {
+    let root = std::env::temp_dir().join(format!("nimbo-servo-render-probe-{}", std::process::id()));
+    std::fs::create_dir(&root)?;
+    let _cleanup = Cleanup(root.clone());
+    let program = root.join("child.exe");
+    std::fs::copy(std::env::current_exe()?, &program)?;
+    let angle = PathBuf::from(std::env::var_os("NIMBO_TEST_ANGLE_DIR").ok_or_else(|| io::Error::other("ANGLE build directory not provided"))?);
+    for name in ["libEGL.dll", "libGLESv2.dll"] { std::fs::copy(angle.join(name), root.join(name))?; }
+    if !Command::new("icacls").arg(&root).args(["/grant", "*S-1-15-2-1:(OI)(CI)(RX)", "/T", "/Q"]).status()?.success() {
+        return Err(io::Error::other("temporary AppContainer render executable ACL failed"));
+    }
+    let raw = Arc::new(Mutex::new(TransferBroker::<OwnedHandle>::new(4, 4, DEADLINE)?));
+    let typed = Arc::new(Mutex::new(IpcResourceBroker::<OwnedHandle>::new(4, 4, DEADLINE,
+        IpcOobLimits::new(4096, 4096, 0)?)?));
+    let page = ControlledPage::start(&format!("Nimbo.ServoRenderProbe.{}", std::process::id()),
+        &program, &["--isolated-document-render"], raw)?;
+    let mut bridge = IpcPageBridge::new(page, typed)?;
+    offer_content(&mut bridge, document, DEADLINE)?;
+    let exit = bridge.wait(45_000)?;
+    if exit != Some(0) {
+        return Err(io::Error::other(format!("standalone AppContainer page rendering failed: exit {exit:?} (11=receive, 12=context, 13=load, 14=pixels, 15=interaction, 16=updated pixels, 17=shutdown)")));
+    }
+    println!("ok: separate AppContainer engine rendered fetched HTML and verified CSS pixels plus JavaScript interaction");
+    Ok(())
+}
+
 fn main() {
     // Matches ordinary desktop content-process routing, but installs the
     // experimental receiver hook before invoking the real upstream entry.
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.len() == 1 && args[0] == "--isolated-document-render" {
+        if let Err(error) = render_received_document() {
+            eprintln!("isolated standalone page contract failed: {error}");
+            std::process::exit(10 + i32::from(RENDER_STAGE.load(Ordering::SeqCst)));
+        }
+        return;
+    }
     if let [flag, token] = args.as_slice() && flag == "--content-process" {
         assert_eq!(token, TOKEN);
         servo::install_windows_content_receive_probe(receive).unwrap();
@@ -232,6 +353,8 @@ fn main() {
         servo.spin_event_loop();
         std::thread::sleep(Duration::from_millis(2));
     }
+    let document = FETCHED_DOCUMENT.lock().expect("document slot").take().expect("verified fetched document");
+    probe_standalone_render(document).expect("isolated standalone render proof failed");
     // Probe hook rejects continuation of the page. Exit process rather than
     // entering the ordinary shutdown path of a deliberately aborted script.
     std::process::exit(0);

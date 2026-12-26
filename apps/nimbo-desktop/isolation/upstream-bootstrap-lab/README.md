@@ -148,7 +148,27 @@ loop do embedder continua respondendo ao interceptor. O servidor e a captura
 possuem prazos e limites; URL final, HTTP 200, tipo HTML e bytes esperados são
 verificados e cancela-se a requisição na falha. A resposta atravessa o receptor
 de escopo dedicado como bytes, sem execução de HTML/JS ou rede do filho.
-Validação Windows pendente; isso não é autorização de navegação geral.
+A [CI Windows de `fe380832`](https://github.com/eron233/Nimbo/actions/runs/51942216257) confirmou essa entrega real. Isso não é autorização de navegação geral.
+
+### Prova de página inteira em um AppContainer separado
+
+Após o primeiro processo terminar a prova de rede mediada, o navegador
+entrega os mesmos bytes efetivamente obtidos do servidor local a um segundo
+AppContainer novo. Esse processo não recebe o `UnprivilegedContent` nem os
+canais de rede/armazenamento/paint do primeiro motor; recebe exclusivamente
+o documento fixo pelo broker de inicialização. Ele valida os bytes e inicia
+uma instância Servo completa em modo interno `multiprocess:false`, com
+armazenamento temporário e gate público mantido fechado. A página é carregada
+por `data:` (sem acesso direto a arquivo ou servidor), verifica título, DOM e
+geometria CSS, e lê pixels do compositor real. Um clique DOM controlado por
+JavaScript deve alterar a cor; a segunda leitura real verifica a alteração.
+O pai exige término com código zero e o marcador de renderização. Não há
+bitmap fabricado ou renderização feita fora do AppContainer.
+
+Essa prova separada mede viabilidade de execução isolada da instância completa,
+não o modelo de produção de renderizadores por origem. Não comprova navegação
+pública, IPC normal isolado, compatibilidade geral, acesso seguro a recursos
+privilegiados ou interface final. Execução integrada no Windows ainda pendente.
 
 Ao desserializar o conteúdo, `servo-base::generic_channel::use_ipc()`
 ainda não pode consultar `Opts`: o Servo original inicializa opções

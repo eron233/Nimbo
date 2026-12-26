@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::io;
 
 pub const REQUEST: [u8; 4] = *b"DC1?";
-pub const BODY: &[u8] = b"<!doctype html><html><head><title>Nimbo isolated fetch</title></head><body><p>Browser-owned loopback fixture.</p></body></html>";
+pub const BODY: &[u8] = br#"<!doctype html><html><head><meta charset="utf-8"><title>Nimbo isolated fetch</title><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:rgb(12,24,36)}#box{position:absolute;left:10px;top:10px;width:40px;height:30px;background:rgb(200,20,40)}#act{position:absolute;left:80px;top:10px}p{position:absolute;left:10px;top:80px;color:white}</style></head><body><div id="box"></div><button id="act" onclick="document.getElementById('box').style.backgroundColor='rgb(20,180,60)'">Change</button><p>Browser-owned loopback fixture.</p></body></html>"#;
 
 fn invalid(message: &'static str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, message) }
 

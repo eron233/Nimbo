@@ -160,10 +160,13 @@ nimbo-isolation = { path = "isolation" }
     $stderr = Join-Path $desktop 'target/servo-probe-runtime-stderr.log'
     $child = Start-Process -FilePath $exe[0] -PassThru -NoNewWindow -RedirectStandardOutput $stdout -RedirectStandardError $stderr
     try {
-        if (-not $child.WaitForExit(120000)) { $child.Kill(); throw 'Servo probe process exceeded deadline' }
+        if (-not $child.WaitForExit(180000)) { $child.Kill(); throw 'Servo probe process exceeded deadline' }
         if ($child.ExitCode -ne 0) { throw "Servo probe failed: $($child.ExitCode)" }
         if (-not (Select-String -LiteralPath $stdout -SimpleMatch 'ok: actual Servo::run_content_process decoded and initialized UnprivilegedContent from the real constellation via AppContainer broker; restricted JavaScript engine init/shutdown completed; ProcessManager retained and reaped the isolated child through the actual constellation selector asynchronously; one namespace request mediated by the real allocator; bundled icon delivered separately from bootstrap; real browser resource thread fetched and delivered one loopback document' -Quiet)) {
             throw 'Servo content probe success marker missing'
+        }
+        if (-not (Select-String -LiteralPath $stdout -SimpleMatch 'ok: separate AppContainer engine rendered fetched HTML and verified CSS pixels plus JavaScript interaction' -Quiet)) {
+            throw 'Isolated standalone document render marker missing'
         }
     } finally {
         foreach ($log in @($stdout, $stderr)) {
