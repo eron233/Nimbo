@@ -95,6 +95,34 @@ namespace NimboProfileQa {
             }, IntPtr.Zero);
             return windows.ToArray();
         }
+        // Failure-only inventory: distinguish an invisible startup browser,
+        // a native error alert and the absence of any owned desktop window.
+        public static IntPtr[] OwnedWindowsForDiagnostic(uint expectedPid) {
+            var windows = new List<IntPtr>();
+            EnumWindows((hwnd,data) => {
+                if (Pid(hwnd) == expectedPid) windows.Add(hwnd);
+                return windows.Count < 32;
+            }, IntPtr.Zero);
+            return windows.ToArray();
+        }
+        public static bool Visible(IntPtr hwnd) { return IsWindowVisible(hwnd); }
+        public static string StartupAlertText(IntPtr dialog, uint pid) {
+            if (Pid(dialog)!=pid || ClassName(dialog)!="#32770" || Title(dialog)!="Nimbo" || !IsWindowVisible(dialog)) return "";
+            string message="";
+            int inspected=0;
+            EnumChildWindows(dialog,(child,data) => {
+                if (Pid(child)!=pid || !IsChild(dialog,child) || !IsWindowVisible(child) || ClassName(child)!="Static") return true;
+                if (++inspected>8) return false;
+                var buffer=new StringBuilder(4096);
+                UIntPtr count;
+                if (ReadText(child,0x000D,(UIntPtr)buffer.Capacity,buffer,2,200,out count)!=IntPtr.Zero &&
+                    count.ToUInt64()<(ulong)buffer.Capacity &&
+                    buffer.ToString().StartsWith("O Nimbo precisou fechar.",StringComparison.Ordinal))
+                    message=buffer.ToString();
+                return message.Length==0;
+            },IntPtr.Zero);
+            return message;
+        }
         public static string ClassName(IntPtr hwnd) { var value=new StringBuilder(256); GetClassName(hwnd,value,value.Capacity); return value.ToString(); }
         public static string Title(IntPtr hwnd) { var value=new StringBuilder(256); GetWindowText(hwnd,value,value.Capacity); return value.ToString(); }
     }
@@ -107,6 +135,8 @@ $scratch=New-QaScratch
 $profileA=Join-Path $scratch 'profile-a'
 $profileB=Join-Path $scratch 'profile-b'
 $privateProfile=Join-Path $scratch 'private-unused'
+$privateTemp=Join-Path $scratch 'private-engine-temp'
+New-Item -ItemType Directory -Path $privateTemp | Out-Null
 $fixture=$null
 $runA=$null; $runB=$null; $duplicate=$null; $privateRun=$null
 $key='nimbo_qa_'+[Guid]::NewGuid().ToString('N')
@@ -114,6 +144,14 @@ $result=[ordered]@{
     schema=1; status='running'; platform='Windows x64'; started_utc=[DateTime]::UtcNow.ToString('o')
     binary_sha256=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
     checks=[Collections.Generic.List[object]]::new()
+}
+
+function Assert-PrivateDiskCacheAbsent([string]$Name) {
+    # The root is freshly created for these two synthetic private launches.
+    # Inspect only filenames under that root, never cache contents.
+    $files=@(Get-ChildItem -LiteralPath $privateTemp -Recurse -File -Force -Filter 'cache.sqlite3*')
+    if ($files.Count -ne 0) { throw 'The private engine created an HTTP disk cache in its synthetic temporary root.' }
+    $result.checks.Add([pscustomobject]@{name=$Name;status='pass';disk_cache_files=0})
 }
 
 function New-IdentityPage([string]$Name, [string]$Expect, [string]$ExpectSession, [string]$WriteValue='') {
@@ -233,16 +271,60 @@ function Ensure-IdentityFocus($Run,$Peer=$null) {
     }
 }
 
-function Check-Identity($Run, $Page, [string]$Name, $Peer=$null) {
-    try { $ready=Wait-QaPage $Run @($Page) $TimeoutSeconds (Join-Path $Evidence "$Name.png") }
-    catch {
-        if ($_.Exception.Message -cne 'Cannot acquire the owned browser window; refusing to send keyboard input.') { throw }
-        Recover-IdentityFocus $Run $Peer
-        $ready=Wait-QaPage $Run @($Page) $TimeoutSeconds (Join-Path $Evidence "$Name.png")
+function Save-IdentityFailureDiagnostic($Run,$Page,[string]$Name) {
+    # Only inspect the exact synthetic process before cleanup. No screenshot,
+    # input, retry of a failed page, or reading another application's title.
+    $Run.Root.Refresh()
+    $alive=-not $Run.Root.HasExited
+    $identity=$alive -and $Run.Root.StartTime.ToUniversalTime().Ticks -eq $Run.RootStart
+    $record=[ordered]@{name="$Name-diagnostic";status='fail';fixture_requests=$fixture.Count($Page.route);
+        alive=$alive;identity_matches=$identity;main_handle_present=$false;
+        foreground_owned=$false;expected_title_seen=$false;owned_windows=@();process_count=$null}
+    if ($identity) {
+        $main=$Run.Root.MainWindowHandle
+        $record.main_handle_present=($main -ne [IntPtr]::Zero)
+        $foreground=[NimboQa.Native]::GetForegroundWindow()
+        $record.foreground_owned=($foreground -ne [IntPtr]::Zero -and [NimboProfileQa.Native]::Pid($foreground) -eq $Run.Root.Id)
+        $record.owned_windows=@(
+            foreach ($hwnd in [NimboProfileQa.Native]::OwnedWindowsForDiagnostic($Run.Root.Id)) {
+                if ([NimboProfileQa.Native]::Pid($hwnd) -ne $Run.Root.Id) { continue }
+                $title=[NimboProfileQa.Native]::Title($hwnd)
+                $expected=$title.StartsWith($Page.title,[StringComparison]::Ordinal)
+                if ($expected) { $record.expected_title_seen=$true }
+                # Title values are classified, not copied. Error text is read
+                # only from the known Nimbo startup alert in this QA process.
+                [pscustomobject]@{
+                    class=[NimboProfileQa.Native]::ClassName($hwnd)
+                    visible=[NimboProfileQa.Native]::Visible($hwnd)
+                    is_main=($hwnd -eq $main)
+                    is_expected_title=$expected
+                    title_empty=([string]::IsNullOrEmpty($title))
+                    startup_alert=[NimboProfileQa.Native]::StartupAlertText($hwnd,$Run.Root.Id)
+                }
+            }
+        )
+        $tree=Get-QaProcessTree $Run
+        $record.process_count=$tree.processes.Count
     }
-    if ($fixture.Count($Page.route) -lt 1) { throw "The real fixture was not requested: $Name" }
-    $result.checks.Add([pscustomobject]@{name=$Name;status='pass';colour_share=$ready.colour_share;elapsed_ms=$ready.elapsed_ms;requests=$fixture.Count($Page.route)})
-    "ok: $Name"
+    $result.checks.Add([pscustomobject]$record)
+}
+
+function Check-Identity($Run, $Page, [string]$Name, $Peer=$null) {
+    try {
+        try { $ready=Wait-QaPage $Run @($Page) $TimeoutSeconds (Join-Path $Evidence "$Name.png") }
+        catch {
+            if ($_.Exception.Message -cne 'Cannot acquire the owned browser window; refusing to send keyboard input.') { throw }
+            Recover-IdentityFocus $Run $Peer
+            $ready=Wait-QaPage $Run @($Page) $TimeoutSeconds (Join-Path $Evidence "$Name.png")
+        }
+        if ($fixture.Count($Page.route) -lt 1) { throw "The real fixture was not requested: $Name" }
+        $result.checks.Add([pscustomobject]@{name=$Name;status='pass';colour_share=$ready.colour_share;elapsed_ms=$ready.elapsed_ms;requests=$fixture.Count($Page.route)})
+        "ok: $Name"
+    } catch {
+        try { Save-IdentityFailureDiagnostic $Run $Page $Name }
+        catch { Write-Warning "Could not collect owned identity startup diagnostic: $($_.Exception.Message)" }
+        throw
+    }
 }
 
 function Navigate-Identity($Run,$Page,$Peer=$null) {
@@ -422,12 +504,15 @@ try {
 
     # Private receives neither persistent identity and does not reuse its own
     # state on another private launch. Do not inspect temporary engine files.
-    $privateRun=Start-QaProcess $exe @('--profile',$privateProfile,'--private',$privateSet.url) $privateProfile
+    $privateRun=Start-QaProcess $exe @('--profile',$privateProfile,'--private',$privateSet.url) $privateProfile -TempDirectory $privateTemp
     Check-Identity $privateRun $privateSet 'private-independent-positive-state'
+    Assert-PrivateDiskCacheAbsent 'private-first-live-has-no-disk-cache'
     try { Close-QaProcess $privateRun -RequireCleanExit } finally { $privateRun=$null }
-    $privateRun=Start-QaProcess $exe @('--profile',$privateProfile,'--private',$privateFresh.url) $privateProfile
+    $privateRun=Start-QaProcess $exe @('--profile',$privateProfile,'--private',$privateFresh.url) $privateProfile -TempDirectory $privateTemp
     Check-Identity $privateRun $privateFresh 'new-private-session-starts-empty'
+    Assert-PrivateDiskCacheAbsent 'private-second-live-has-no-disk-cache'
     try { Close-QaProcess $privateRun -RequireCleanExit } finally { $privateRun=$null }
+    Assert-PrivateDiskCacheAbsent 'private-closed-has-no-disk-cache'
     if (Test-Path -LiteralPath $privateProfile) { throw 'Private mode materialized the declared profile.' }
     $result.checks.Add([pscustomobject]@{name='private-profile-not-written';status='pass'})
     $result.status='pass'

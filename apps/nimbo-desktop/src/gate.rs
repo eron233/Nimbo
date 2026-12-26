@@ -71,6 +71,10 @@ mod request_boundary_tests;
 mod origin_registry_lab;
 
 #[cfg(test)]
+#[path = "../vendor/servo-net/nimbo_disk_cache_policy.rs"]
+mod disk_cache_policy_tests;
+
+#[cfg(test)]
 #[path = "../vendor/servo-net/nimbo_handle_proof.rs"]
 mod handle_proof;
 

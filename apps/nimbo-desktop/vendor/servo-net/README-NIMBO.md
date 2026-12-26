@@ -106,3 +106,7 @@ content bootstrap, register only trusted pipeline commits with the broker,
 route fetch/cookie/worker messages through that scoped channel, revoke on
 pipeline/process exit, and deny unknown/stale receivers. Public web remains
 locked until this is tested with an actual restricted renderer.
+
+### Cache HTTP de engine temporário
+
+A seleção de caminho em `disk_cache.rs` aplica `nimbo_disk_cache_policy.rs`: não abrir cache HTTP em disco se `temporary_storage` estiver ativo. Isso protege o modo privado do Nimbo sem desativar o armazenamento temporário necessário aos demais componentes do engine. O cache em memória fica disponível; configurações de cache persistente não mudam. Testes da política são incluídos na biblioteca desktop. A prova nativa usa diretórios sintéticos descartáveis. Não é uma alegação de que toda atividade privada não gere arquivos temporários.

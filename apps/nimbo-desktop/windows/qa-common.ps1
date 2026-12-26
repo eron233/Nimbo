@@ -67,13 +67,21 @@ function New-QaEvidence([string]$Base) {
     return $path
 }
 
-function Start-QaProcess([string]$Exe, [string[]]$Arguments, [string]$Profile, [string]$LaunchDirectory = '') {
+function Start-QaProcess([string]$Exe, [string[]]$Arguments, [string]$Profile, [string]$LaunchDirectory = '', [string]$TempDirectory = '') {
     $info = [Diagnostics.ProcessStartInfo]::new()
     $info.FileName = $Exe
     $info.WorkingDirectory = if ($LaunchDirectory) { (Resolve-Path -LiteralPath $LaunchDirectory).Path } else { Split-Path -Parent $Exe }
     $info.UseShellExecute = $false
     # Guard against an inherited NIMBO_PROFILE referring to the actual user's data.
     $info.Environment['NIMBO_PROFILE'] = $Profile
+    if ($TempDirectory) {
+        # Optional private-mode QA root, created by the exclusive test.
+        # Do not inherit or change the user's actual TEMP/TMP setting.
+        $temp=(Resolve-Path -LiteralPath $TempDirectory).Path
+        if (-not (Test-Path -LiteralPath $temp -PathType Container)) { throw 'QA temporary root unavailable.' }
+        $info.Environment['TEMP']=$temp
+        $info.Environment['TMP']=$temp
+    }
     foreach ($arg in $Arguments) { $info.ArgumentList.Add($arg) }
     $process = [Diagnostics.Process]::Start($info)
     if (-not $process) { throw 'Could not launch the QA browser.' }

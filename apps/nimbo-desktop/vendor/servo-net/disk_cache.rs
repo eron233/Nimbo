@@ -80,28 +80,17 @@ impl Iden for DiskCacheTable {
     }
 }
 
-/// Get the storage path out of `network_http_disk_cache` preference and `temporary_storage` option.
+#[path = "nimbo_disk_cache_policy.rs"]
+mod nimbo_disk_cache_policy;
+
+/// Get the storage path out of the disk-cache preference and temporary mode.
 fn storage_dir() -> Option<PathBuf> {
-    let disk_storage_path = pref!(network_http_disk_cache);
-    match (
-        servo_config::opts::get().temporary_storage,
-        disk_storage_path.is_empty(),
-    ) {
-        (false, false) => Some(disk_storage_path.into()),
-        (true, true) => {
-            let tmp_dir = tempfile::tempdir().unwrap();
-            let mut path = tmp_dir.path().to_path_buf();
-            path.set_file_name("cache.sqlite3");
-            Some(path)
-        },
-        (true, false) => {
-            error!(
-                "Temporary storage cannot be set with explicit disk storage path. Disabling http_disk_cache"
-            );
-            None
-        },
-        (false, true) => None,
+    let configured = pref!(network_http_disk_cache);
+    let temporary = servo_config::opts::get().temporary_storage;
+    if temporary && !configured.is_empty() {
+        error!("Temporary storage cannot be set with explicit disk storage path. Disabling http_disk_cache");
     }
+    nimbo_disk_cache_policy::disk_cache_path(temporary, configured)
 }
 
 impl DiskCache {

@@ -166,8 +166,7 @@ A prova Windows utiliza a tabela com dois receptores reais do transporte
 restrito, com escopos sintéticos distintos, verifica múltiplas mensagens e
 confirma que o endpoint revogado não pode mais ser lido. Os quatro testes
 da tabela cobrem escopo, revogação, falha de leitura, limites, descarte e
-identidade entre tabelas. O teste nativo deve passar antes de considerar
-a integração de laboratório validada. Os escopos do laboratório não são
+identidade entre tabelas. A [CI Windows da revisão `d3ec3fb`](https://github.com/eron233/Nimbo/actions/runs/51916129094) aprovou 19 testes (5+9+5) e confirmou múltiplos frames, escopos independentes e revogação no laboratório IPC real. Os escopos do laboratório não são
 origens autenticadas do Servo: integração com a constellation,
 atribuição de origem real, validação de mensagens, mediação de recursos
 e ciclo de vida completo continuam pendentes. Não altera o motor
