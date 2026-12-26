@@ -171,3 +171,25 @@ origens autenticadas do Servo: integração com a constellation,
 atribuição de origem real, validação de mensagens, mediação de recursos
 e ciclo de vida completo continuam pendentes. Não altera o motor
 distribuído nem habilita a navegação pública.
+
+### Encerramento do contexto de runtime junto com a conexão
+
+`ScopedRuntimePage` reúne a ponte de controle e a tabela de receptores
+num único dono. O fechamento é terminal e libera os receptores; a tabela
+não pode receber novas inscrições após fechar. Antes de registrar, oferecer
+recursos ou receber frames, o wrapper verifica se o processo ainda está
+vivo. Falha na preparação/controle ou saída observada pelo método
+`wait` revoga o contexto inteiro. Uma falha restrita à recepção ainda
+revoga aquele receptor. Não há thread de polling: o chamador precisa
+observar o término, usar prazos de I/O e construir corretamente os pares
+de endpoints e seus escopos. Não há entrega de autoridade baseada em
+dados do filho.
+
+O teste de ciclo de vida da tabela falhou antes do fechamento terminal e
+passou após a correção. O laboratório Windows registra os dois receptores
+positivos antes de oferecer seus endpoints; mantém um registro até a
+saída natural do filho e verifica recusa de leitura/registro posterior.
+O teste existente da ponte também confirma que uma falha de controle
+libera a posse de um receptor registrado. A execução nativa dessa revisão
+ainda está pendente. Isso não integra as mensagens normais do Servo,
+não cria isolamento por origem e não libera navegação pública.

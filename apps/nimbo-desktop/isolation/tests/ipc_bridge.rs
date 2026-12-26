@@ -16,7 +16,7 @@ fn main() {
 mod windows {
 use nimbo_isolation::{
     ControlledPage, IpcChannel, IpcChannelRole, IpcChildClient, IpcOobBatch,
-    IpcOobLimits, IpcPageBridge, IpcResourceBroker, TransferBroker,
+    IpcOobLimits, IpcPageBridge, IpcResourceBroker, ScopedRuntimePage, TransferBroker,
 };
 use std::fs::File;
 use std::io::{Read, Write};
@@ -61,11 +61,22 @@ pub fn appcontainer_bootstrap_receives_actual_duplex_channel_endpoints() {
         &["--ipc-child"],
         raw,
     ).unwrap();
-    let mut impostor = IpcPageBridge::new(impostor_page, typed).unwrap();
+    let bridge_for_impostor = IpcPageBridge::new(impostor_page, typed).unwrap();
+    let mut impostor = ScopedRuntimePage::new(bridge_for_impostor, 1).unwrap();
+    struct Tracked(Arc<std::sync::atomic::AtomicUsize>);
+    impl Drop for Tracked {
+        fn drop(&mut self) { self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
+    }
+    let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let receiver = impostor.register(Tracked(drops.clone()), "synthetic-scope").unwrap();
     impostor.announce(&wire, LIMIT).unwrap();
     let error = impostor.serve_one(LIMIT).unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
     assert!(impostor.is_closed(), "invalid peer's process and capabilities were not revoked");
+    assert_eq!(drops.load(std::sync::atomic::Ordering::Relaxed), 1, "runtime registry retained endpoint after control closure");
+    let closed = impostor.read(receiver, |_| -> std::io::Result<()> { panic!("closed runtime invoked") }).unwrap_err();
+    assert_eq!(closed.kind(), std::io::ErrorKind::BrokenPipe);
+    println!("ok: runtime receiver ownership released on control bridge failure");
 
     // The wrong peer did not consume any capability from the correct bundle.
     bridge.announce(&wire, LIMIT).unwrap();

@@ -17,6 +17,7 @@ pub struct RuntimeReceiverId(u64);
 pub struct RuntimeReceivers<R, A> {
     entries: HashMap<RuntimeReceiverId, (R, A)>,
     limit: usize,
+    closed: bool,
 }
 
 impl<R, A> RuntimeReceivers<R, A> {
@@ -24,12 +25,15 @@ impl<R, A> RuntimeReceivers<R, A> {
         if !(1..=4096).contains(&limit) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid runtime receiver limit"));
         }
-        Ok(Self { entries: HashMap::new(), limit })
+        Ok(Self { entries: HashMap::new(), limit, closed: false })
     }
 
     /// Only browser-owned endpoint creation may call this method. The scope is
     /// supplied by the browser, never deserialized from a renderer request.
     pub fn register(&mut self, receiver: R, authority: A) -> io::Result<RuntimeReceiverId> {
+        if self.closed {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "runtime connection closed"));
+        }
         if self.entries.len() >= self.limit {
             return Err(io::Error::other("runtime receiver limit"));
         }
@@ -44,6 +48,9 @@ impl<R, A> RuntimeReceivers<R, A> {
     /// The returned context belongs to the exact receiving endpoint, regardless
     /// of message contents. Any receive failure revokes that endpoint.
     pub fn read<T>(&mut self, id: RuntimeReceiverId, receive: impl FnOnce(&mut R) -> io::Result<T>) -> io::Result<(T, &A)> {
+        if self.closed {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "runtime connection closed"));
+        }
         let (receiver, _) = self.entries.get_mut(&id)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "runtime receiver closed or unknown"))?;
         match receive(receiver) {
@@ -59,6 +66,13 @@ impl<R, A> RuntimeReceivers<R, A> {
     /// A new endpoint always receives a different identity.
     pub fn revoke(&mut self, id: RuntimeReceiverId) {
         self.entries.remove(&id);
+    }
+
+    /// Permanently close this connection's receiver table, releasing all
+    /// remaining owned endpoints and preventing new registrations.
+    pub fn close(&mut self) {
+        self.closed = true;
+        self.entries.clear();
     }
 }
 
@@ -119,6 +133,20 @@ mod tests {
         fn drop(&mut self) {
             self.0.set(self.0.get() + 1);
         }
+    }
+
+    #[test]
+    fn closing_a_connection_releases_receivers_and_is_irreversible() {
+        let drops = Rc::new(Cell::new(0));
+        let mut registry = RuntimeReceivers::<Tracked, Authority>::new(2).unwrap();
+        let first = registry.register(Tracked(drops.clone()), ("alpha", 1)).unwrap();
+        registry.register(Tracked(drops.clone()), ("beta", 1)).unwrap();
+        registry.close();
+        registry.close();
+        assert_eq!(drops.get(), 2);
+        assert_eq!(registry.read(first, |_| -> io::Result<()> { panic!("closed endpoint invoked") }).unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+        assert_eq!(registry.register(Tracked(drops.clone()), ("alpha", 2)).unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+        assert_eq!(drops.get(), 3);
     }
 
     #[test]

@@ -87,7 +87,8 @@ fn main() {
     let raw = Arc::new(Mutex::new(TransferBroker::<OwnedHandle>::new(16, 16, LIMIT).unwrap()));
     let typed = Arc::new(Mutex::new(IpcResourceBroker::<OwnedHandle>::new(16, 16, LIMIT, IpcOobLimits::new(0, 0, 0).unwrap()).unwrap()));
     let page = ControlledPage::start(&format!("Nimbo.RuntimeSafety.{}", std::process::id()), &program, &["--restricted-runtime-child"], raw).unwrap();
-    let mut bridge = IpcPageBridge::new(page, typed).unwrap();
+    let bridge = IpcPageBridge::new(page, typed).unwrap();
+    let mut scoped = ScopedRuntimePage::new(bridge, 2).unwrap();
     let mut receivers = Vec::new();
     let mut channels = Vec::new();
     for _ in 0..CHANNELS {
@@ -95,15 +96,14 @@ fn main() {
         channels.push(IpcChannel { role: IpcChannelRole::Sender, handle: tx.into_owned_handle().unwrap() });
         receivers.push(rx);
     }
-    let wire = bridge.issue_oob(IpcOobBatch { channels, ..IpcOobBatch::default() }).unwrap();
-    bridge.announce(&wire, LIMIT).unwrap();
-    bridge.serve_one(LIMIT).unwrap();
-
-    // The positive endpoints are owned by the browser-side table. These
-    // synthetic scopes are assigned only at creation and are never on the wire.
-    let mut scoped = RuntimeReceivers::new(2).unwrap();
+    // Register the positive receivers before granting the corresponding child
+    // endpoints. The wrapper owns the bridge and the receiver table together.
+    // These scopes are synthetic and are never serialized to the page.
     let alpha = scoped.register(receivers.remove(0), ("laboratory-alpha", 1u64)).unwrap();
     let beta = scoped.register(receivers.remove(0), ("laboratory-beta", 1u64)).unwrap();
+    let wire = scoped.issue_oob(IpcOobBatch { channels, ..IpcOobBatch::default() }).unwrap();
+    scoped.announce(&wire, LIMIT).unwrap();
+    scoped.serve_one(LIMIT).unwrap();
     assert_ne!(alpha, beta);
     for expected in [b"first valid frame".to_vec(), Vec::new(), vec![0xa5; WINDOWS_RESTRICTED_RUNTIME_MAX], b"last valid frame".to_vec()] {
         let (data, scope) = scoped.read(alpha, |rx| rx.recv(LIMIT)).unwrap();
@@ -115,7 +115,8 @@ fn main() {
     assert_eq!(*scope, ("laboratory-beta", 1));
     scoped.revoke(alpha);
     assert_eq!(scoped.read(alpha, |rx| rx.recv(LIMIT)).unwrap_err().kind(), io::ErrorKind::NotFound);
-    scoped.revoke(beta);
+    // Keep beta registered until natural process exit so the test exercises
+    // the connection-level teardown rather than a manual revocation.
     println!("ok: restricted runtime accepts repeated bounded data-only frames on real AppContainer IPC");
     println!("ok: broker-owned runtime receivers retain independent scopes and revoke on closure");
     reject(&mut receivers[0], io::ErrorKind::InvalidData, LIMIT);
@@ -125,5 +126,10 @@ fn main() {
     reject(&mut receivers[3], io::ErrorKind::TimedOut, SHORT);
     reject(&mut receivers[4], io::ErrorKind::TimedOut, SHORT);
     println!("ok: partial header/payload deadlines revoke receiver, no fallback or retry");
-    assert_eq!(bridge.wait(10_000).unwrap(), Some(0));
+    assert_eq!(scoped.wait(10_000).unwrap(), Some(0));
+    assert!(scoped.is_closed());
+    assert_eq!(scoped.read(beta, |_| -> io::Result<()> { panic!("closed runtime invoked") }).unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+    let (_tx, replacement) = windows_restricted_runtime_channel().unwrap();
+    assert_eq!(scoped.register(replacement, ("laboratory-new", 2)).unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+    println!("ok: natural page exit irreversibly closes all remaining scoped runtime receivers");
 }

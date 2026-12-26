@@ -24,3 +24,8 @@ pub use launcher::{ControlledPage, Page, start};
 mod ipc_bridge;
 #[cfg(windows)]
 pub use ipc_bridge::{IpcChildClient, IpcPageBridge};
+
+#[cfg(windows)]
+mod scoped_runtime_page;
+#[cfg(windows)]
+pub use scoped_runtime_page::ScopedRuntimePage;
