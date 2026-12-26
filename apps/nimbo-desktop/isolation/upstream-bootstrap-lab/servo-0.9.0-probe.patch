@@ -1,19 +1,19 @@
 diff --git a/lib.rs b/lib.rs
-index 71e2d2f..8024c5f 100644
+index 71e2d2f..d05b8c0 100644
 --- a/lib.rs
 +++ b/lib.rs
 @@ -119,0 +120,6 @@ pub use crate::servo::run_content_process;
 +#[cfg(all(feature = "multiprocess", target_os = "windows"))]
-+pub use crate::servo::{install_windows_content_receive_probe, windows_content_js_probe_completed};
++pub use crate::servo::{install_windows_content_receive_probe, windows_content_js_probe_completed, windows_probe_fetch_loopback_document};
 +#[cfg(all(feature = "multiprocess", target_os = "windows"))]
 +pub use servo_base::id::PipelineNamespaceId as WindowsProbeNamespaceId;
 +#[cfg(all(feature = "multiprocess", target_os = "windows"))]
 +pub use servo_constellation::{UnprivilegedContent, WindowsProbeProcess, install_windows_content_spawn_probe};
 diff --git a/servo.rs b/servo.rs
-index 702b156..d31c36d 100644
+index 702b156..b1bc723 100644
 --- a/servo.rs
 +++ b/servo.rs
-@@ -1434,0 +1435,22 @@ fn set_logger(script_to_constellation_sender: ScriptToConstellationSender) {
+@@ -1434,0 +1435,103 @@ fn set_logger(script_to_constellation_sender: ScriptToConstellationSender) {
 +/// Laboratory-only receiver hook at the real content-process entry point.
 +/// It receives the exact UnprivilegedContent through the external broker,
 +/// initializes options/preferences and tests local JS engine startup/shutdown.
@@ -36,7 +36,88 @@ index 702b156..d31c36d 100644
 +    WINDOWS_CONTENT_RECEIVE_PROBE.set(probe).map_err(|_| std::io::Error::other("content receive probe already installed"))
 +}
 +
-@@ -1437,0 +1460,30 @@ pub fn run_content_process(token: String) {
++/// Test-only browser-owned network request. The child supplies neither the
++/// address nor any request parameters. Only a locally bound fixture is allowed.
++/// The caller is the trusted constellation; the embedder must remain responsive.
++#[cfg(all(feature = "multiprocess", target_os = "windows"))]
++pub fn windows_probe_fetch_loopback_document(resources: &ResourceThreads,
++    address: std::net::SocketAddrV4) -> std::io::Result<Vec<u8>> {
++    use net_traits::{FetchMetadata, FilteredMetadata, FetchResponseMsg};
++    use net_traits::request::{RequestBuilder, CacheMode, CredentialsMode, RedirectMode,
++        Referrer, RequestMode, ServiceWorkersMode};
++    use std::io;
++    use std::time::Duration;
++    const MAX_BODY: usize = 4096;
++    fn bad(message: &'static str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, message) }
++
++    if *address.ip() != std::net::Ipv4Addr::LOCALHOST || address.port() == 0 {
++        return Err(bad("probe address is not the owned loopback fixture"));
++    }
++    let url = servo_url::ServoUrl::parse(&format!("http://{address}/nimbo-fixture"))
++        .map_err(|_| bad("fixed loopback URL"))?;
++    let request = RequestBuilder::new(None, net_traits::blob_url_store::UrlWithBlobClaim::new(url.clone(), None), Referrer::NoReferrer)
++        .origin(url.origin())
++        .mode(RequestMode::SameOrigin)
++        .credentials_mode(CredentialsMode::Omit)
++        .redirect_mode(RedirectMode::Error)
++        .cache_mode(CacheMode::NoStore)
++        .service_workers_mode(ServiceWorkersMode::None);
++    let id = request.id;
++    let (result_tx, result_rx) = std::sync::mpsc::sync_channel(1);
++    let mut headers_ok = false;
++    let mut body = Vec::new();
++    let mut terminal = false;
++    // Browser-local callback: accumulate only bounded bytes; never pass an
++    // unrestricted response stream or nested callback to the isolated child.
++    net_traits::fetch_async(&resources.core_thread, request, None, Box::new(move |message| {
++        if terminal { return; }
++        let fail = |message| Some(Err(bad(message)));
++        let outcome = if message.request_id() != id {
++            fail("unexpected probe request identity")
++        } else { match message {
++            FetchResponseMsg::ProcessResponse(_, Ok(metadata)) => {
++                let valid = match metadata {
++                    FetchMetadata::Unfiltered(m) => m.final_url == url && !m.redirected
++                        && m.status.raw_code() == 200 && m.headers.as_ref().and_then(|h| h.0.get("content-type"))
++                            .and_then(|h| h.to_str().ok()).is_some_and(|h| h.eq_ignore_ascii_case("text/html; charset=utf-8")),
++                    FetchMetadata::Filtered { filtered: FilteredMetadata::Basic(m), .. } =>
++                        m.final_url == url && !m.redirected && m.status.raw_code() == 200
++                        && m.headers.0.get("content-type").and_then(|h| h.to_str().ok())
++                            .is_some_and(|h| h.eq_ignore_ascii_case("text/html; charset=utf-8")),
++                    _ => false,
++                };
++                if headers_ok || !valid { fail("invalid probe response metadata") }
++                else { headers_ok = true; None }
++            },
++            FetchResponseMsg::ProcessResponseChunk(_, chunk) => {
++                if !headers_ok || chunk.len() > MAX_BODY.saturating_sub(body.len()) {
++                    fail("probe response exceeds limit or precedes headers")
++                } else { body.extend_from_slice(&chunk); None }
++            },
++            FetchResponseMsg::ProcessResponseEOF(_, Ok(()), _) if headers_ok && !body.is_empty() => {
++                Some(Ok(std::mem::take(&mut body)))
++            },
++            FetchResponseMsg::ProcessContentLength(_, length) if length <= MAX_BODY => None,
++            FetchResponseMsg::ProcessRequestBody(_) => None,
++            FetchResponseMsg::ProcessCspViolations(_, violations) if violations.is_empty() => None,
++            _ => fail("loopback probe fetch failed"),
++        }};
++        if let Some(outcome) = outcome {
++            terminal = true;
++            // Exactly one terminal result, never block the fetch callback.
++            let _ = result_tx.try_send(outcome);
++        }
++    }));
++    let outcome = result_rx.recv_timeout(Duration::from_secs(10))
++        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "loopback probe fetch deadline"))
++        .and_then(|result| result);
++    if outcome.is_err() {
++        net_traits::cancel_and_forget_async_fetch(vec![id], &resources.core_thread);
++    }
++    outcome
++}
++
+@@ -1437,0 +1541,30 @@ pub fn run_content_process(token: String) {
 +    #[cfg(target_os = "windows")]
 +    if let Some(probe) = WINDOWS_CONTENT_RECEIVE_PROBE.get() {
 +        assert_eq!(token, "nimbo-brokered-bootstrap-probe-v1");

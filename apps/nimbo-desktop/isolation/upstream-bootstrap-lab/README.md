@@ -134,7 +134,21 @@ usando o provedor já ligado ao binário. O filho reconstrói o campo
 `ResourceBytes` original sem leitura de arquivo, fallback ou consulta ao
 leitor de recursos. A prova termina antes de criar `ImageCacheFactoryImpl`,
 `ScriptThread` ou iniciar rede. O protocolo não é um serviço geral de arquivos.
-Validação integrada Windows pendente.
+A [CI Windows de `ab34ed9`](https://github.com/eron233/Nimbo/actions/runs/51938674273) confirmou essa transferência.
+
+### Primeiro documento obtido pela rede mediada
+
+Uma terceira operação fixa e de uso único, distinta de namespace e ícone,
+solicita o documento sintético de teste. Só o navegador inicia o servidor
+IPv4 `127.0.0.1` em porta efêmera; o filho não informa URL, método, origem,
+header ou credencial. A callback usa o `ResourceThreads` real do estado da
+constellation e `net_traits::fetch_async`, com GET, origem do fixture, sem
+credenciais, sem cache, sem service worker e sem seguir redirects. O event
+loop do embedder continua respondendo ao interceptor. O servidor e a captura
+possuem prazos e limites; URL final, HTTP 200, tipo HTML e bytes esperados são
+verificados e cancela-se a requisição na falha. A resposta atravessa o receptor
+de escopo dedicado como bytes, sem execução de HTML/JS ou rede do filho.
+Validação Windows pendente; isso não é autorização de navegação geral.
 
 Ao desserializar o conteúdo, `servo-base::generic_channel::use_ipc()`
 ainda não pode consultar `Opts`: o Servo original inicializa opções

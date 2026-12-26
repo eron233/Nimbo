@@ -71,6 +71,8 @@ pub fn receive_content<T: for<'de> Deserialize<'de> + Serialize, R: Read, W: Wri
 
 mod namespace_wire;
 mod icon_wire;
+mod document_wire;
+pub use document_wire::BODY as LOOPBACK_DOCUMENT_BODY;
 use ipc_channel::platform::{windows_bootstrap_channel, windows_restricted_runtime_channel,
     WindowsBootstrapReceiver, WindowsRestrictedRuntimeReceiver, WindowsRestrictedRuntimeSender};
 use nimbo_isolation::ScopedRuntimePage;
@@ -80,6 +82,7 @@ use nimbo_isolation::ScopedRuntimePage;
 pub enum ProbeScope {
     Namespace(namespace_wire::NamespacePermit),
     BrokenIcon(icon_wire::IconPermit),
+    LoopbackDocument(document_wire::DocumentPermit),
 }
 
 /// Owns the real bridge and the single active receiver until the probe ends.
@@ -135,6 +138,15 @@ pub fn offer_broken_icon(mut page: ProbeScopedPage, icon: Vec<u8>, deadline: Dur
     Ok(page)
 }
 
+/// Fixture-specific browser-owned fetch, invoked once after exact request.
+pub fn offer_loopback_document(mut page: ProbeScopedPage, fetch: impl FnOnce() -> io::Result<Vec<u8>>, deadline: Duration) -> io::Result<ProbeScopedPage> {
+    serve_fixed(&mut page, ProbeScope::LoopbackDocument(document_wire::DocumentPermit::default()), deadline, |scope, request| {
+        let ProbeScope::LoopbackDocument(permit) = scope else { return Err(invalid("wrong document scope")); };
+        permit.accept(request, fetch)
+    })?;
+    Ok(page)
+}
+
 /// Trusted child bootstrap only. The browser grants both endpoints in advance.
 fn request_fixed<R: Read, W: Write>(client: &mut IpcChildClient<R, W>, operation: &[u8; 4], timeout: Duration) -> io::Result<Vec<u8>> {
     let wire = client.read_announced()?;
@@ -164,4 +176,10 @@ pub fn request_broken_icon<R: Read, W: Write>(client: &mut IpcChildClient<R, W>,
     let icon = request_fixed(client, &icon_wire::REQUEST, timeout)?;
     icon_wire::validate_icon(&icon)?;
     Ok(icon)
+}
+
+pub fn request_loopback_document<R: Read, W: Write>(client: &mut IpcChildClient<R, W>, timeout: Duration) -> io::Result<Vec<u8>> {
+    let body = request_fixed(client, &document_wire::REQUEST, timeout)?;
+    document_wire::verify_body(&body)?;
+    Ok(body)
 }

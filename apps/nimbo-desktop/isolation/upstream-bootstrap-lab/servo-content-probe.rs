@@ -3,11 +3,12 @@
 //! script, no old child-to-browser IPC. The actual Servo entry point runs.
 use nimbo::engine::{self, EngineOptions, Host, ShieldRules};
 use nimbo::shield::Shield;
-use nimbo_ipc_upstream_bootstrap_lab::{offer_content, receive_content, offer_namespace, request_namespace, offer_broken_icon, request_broken_icon, ProbeScopedPage};
+use nimbo_ipc_upstream_bootstrap_lab::{offer_content, receive_content, offer_namespace, request_namespace, offer_broken_icon, request_broken_icon, offer_loopback_document, request_loopback_document, LOOPBACK_DOCUMENT_BODY, ProbeScopedPage};
 use nimbo_isolation::{ControlledPage, IpcPageBridge, IpcChildClient, IpcResourceBroker, IpcOobLimits, TransferBroker};
 use servo::{EventLoopWaker, RenderingContext, SoftwareRenderingContext, UnprivilegedContent, WindowsProbeProcess, WindowsProbeNamespaceId};
 use std::collections::BTreeSet;
-use std::io;
+use std::io::{self, Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
 use std::os::windows::io::OwnedHandle;
 use std::path::PathBuf;
 use std::process::Command;
@@ -65,6 +66,8 @@ fn receive() -> io::Result<(UnprivilegedContent, WindowsProbeNamespaceId)> {
     // normal operation. No local file or resource reader is used in the child.
     info.broken_image_icon_data = servo::resources::ResourceBytes::from_vec(icon);
     verify_icon(info.broken_image_icon_data.as_ref())?;
+    let document = request_loopback_document(&mut bridge, DEADLINE)?;
+    assert_eq!(document, LOOPBACK_DOCUMENT_BODY);
     Ok((content, namespace))
 }
 
@@ -93,11 +96,58 @@ fn completed(result: io::Result<()>) {
     match result {
         Ok(()) => {
             assert!(OWNER_RELEASED.load(Ordering::SeqCst), "manager reported success before dropping the owner");
-            println!("ok: actual Servo::run_content_process decoded and initialized UnprivilegedContent from the real constellation via AppContainer broker; restricted JavaScript engine init/shutdown completed; ProcessManager retained and reaped the isolated child through the actual constellation selector asynchronously; one namespace request mediated by the real allocator; bundled icon delivered separately from bootstrap");
+            println!("ok: actual Servo::run_content_process decoded and initialized UnprivilegedContent from the real constellation via AppContainer broker; restricted JavaScript engine init/shutdown completed; ProcessManager retained and reaped the isolated child through the actual constellation selector asynchronously; one namespace request mediated by the real allocator; bundled icon delivered separately from bootstrap; real browser resource thread fetched and delivered one loopback document");
             STATUS.store(1, Ordering::SeqCst);
         },
         Err(error) => { eprintln!("real Servo process manager probe failed: {error}"); STATUS.store(2, Ordering::SeqCst); },
     }
+}
+
+// Only the trusted browser starts this single ephemeral IPv4 loopback server.
+// It serves one fixed HTML body, never a redirect or file, and terminates.
+fn start_fixture() -> io::Result<(SocketAddrV4, std::thread::JoinHandle<io::Result<()>>)> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let SocketAddr::V4(address) = listener.local_addr()? else { return Err(io::Error::other("expected IPv4 fixture")); };
+    listener.set_nonblocking(true)?;
+    let worker = std::thread::Builder::new().name("nimbo-fixed-fixture".into()).spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let remaining = || deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "fixture deadline"));
+        let mut stream = loop {
+            remaining()?;
+            match listener.accept() {
+                Ok((stream, peer)) if peer.ip().is_loopback() => break stream,
+                Ok(_) => return Err(io::Error::other("non-loopback fixture peer")),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(5)),
+                Err(e) => return Err(e),
+            }
+        };
+        stream.set_nonblocking(false)?;
+        let mut header = Vec::new();
+        let mut buffer = [0u8; 512];
+        while !header.windows(4).any(|w| w == b"\r\n\r\n") {
+            stream.set_read_timeout(Some(remaining()?))?;
+            let count = stream.read(&mut buffer)?;
+            if count == 0 || count > 4096usize.saturating_sub(header.len()) {
+                return Err(io::Error::other("invalid fixture HTTP header"));
+            }
+            header.extend_from_slice(&buffer[..count]);
+        }
+        let text = std::str::from_utf8(&header).map_err(|_| io::Error::other("invalid fixture header text"))?;
+        let mut lines = text.split("\r\n");
+        if lines.next() != Some("GET /nimbo-fixture HTTP/1.1") || lines.any(|line| {
+            line.split_once(':').is_some_and(|(name, _)| {
+                name.eq_ignore_ascii_case("cookie") || name.eq_ignore_ascii_case("authorization")
+                || name.eq_ignore_ascii_case("referer") || name.eq_ignore_ascii_case("proxy-authorization")
+            })
+        }) { return Err(io::Error::other("unexpected fixture request")); }
+        stream.set_write_timeout(Some(remaining()?))?;
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", LOOPBACK_DOCUMENT_BODY.len())?;
+        stream.set_write_timeout(Some(remaining()?))?;
+        stream.write_all(LOOPBACK_DOCUMENT_BODY)?;
+        Ok(())
+    })?;
+    Ok((address, worker))
 }
 
 fn spawn_inner(mut content: UnprivilegedContent, allocate: &mut dyn FnMut() -> io::Result<WindowsProbeNamespaceId>) -> io::Result<WindowsProbeProcess> {
@@ -106,6 +156,7 @@ fn spawn_inner(mut content: UnprivilegedContent, allocate: &mut dyn FnMut() -> i
     };
     // Withdraw the exact bytes from the real constellation's packet, so the
     // child can only obtain them via the typed, one-use broker operation.
+    let resources = info.initial_script_state.resource_threads.clone();
     let icon = std::mem::replace(&mut info.broken_image_icon_data,
         servo::resources::ResourceBytes::from_vec(Vec::new())).into_vec();
     verify_icon(&icon)?;
@@ -129,6 +180,15 @@ fn spawn_inner(mut content: UnprivilegedContent, allocate: &mut dyn FnMut() -> i
     offer_content(&mut bridge, content, DEADLINE)?;
     let bridge = offer_namespace(bridge, || allocate().map(|id| id.0), DEADLINE)?;
     let bridge = offer_broken_icon(bridge, icon, DEADLINE)?;
+    let bridge = offer_loopback_document(bridge, || {
+        let (address, fixture) = start_fixture()?;
+        let fetched = servo::windows_probe_fetch_loopback_document(&resources, address);
+        // The one local server has finite I/O/accept deadlines. No network
+        // response is returned from this callback unless its exact GET ran.
+        let served = fixture.join().map_err(|_| io::Error::other("loopback fixture thread failed"))?;
+        served?;
+        fetched
+    }, DEADLINE)?;
     let owner = ProbeOwner { _bridge: bridge, _cleanup: cleanup, _released: Released };
     Ok(WindowsProbeProcess::new(pid, owner, move || {
         let exit = observer.wait(30_000);
