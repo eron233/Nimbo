@@ -79,9 +79,13 @@ quando `EventLoop::spawn_in_process` acaba de criar o
 broker e inicia o próprio executável de teste com o `--content-process`
 original, dentro de AppContainer. O filho chama o verdadeiro
 `servo::run_content_process` com hook de recepção instalado; o valor real é
-decodificado, seus `Opts`/`Preferences` inicializados e a execução termina
-antes de `script::init`, de IPC runtime ou de qualquer script. A callback
-só considera sucesso o código de saída zero do filho. O pai recusa
+decodificado e seus `Opts`/`Preferences` inicializados. A etapa adicional
+inicializa e encerra o motor JavaScript real por `script::init()` após
+descartar o pacote e seus endpoints. A execução termina antes de
+`ScriptThread`, IPC runtime, mídia, profiler cross-process ou script de página.
+O filho verifica o marcador de conclusão definido somente após a destruição
+do `JSEngineSetup`; a callback exige o código de saída zero e o CI exige o
+marcador do pai. A execução Windows dessa etapa adicional ainda está pendente. O pai recusa
 continuar a criação do WebView e não há fallback ao spawn legado. Não existe
 uma simulação do tipo `UnprivilegedContent` nessa prova.
 
@@ -190,6 +194,5 @@ passou após a correção. O laboratório Windows registra os dois receptores
 positivos antes de oferecer seus endpoints; mantém um registro até a
 saída natural do filho e verifica recusa de leitura/registro posterior.
 O teste existente da ponte também confirma que uma falha de controle
-libera a posse de um receptor registrado. A execução nativa dessa revisão
-ainda está pendente. Isso não integra as mensagens normais do Servo,
+libera a posse de um receptor registrado. A [CI Windows da revisão `ed791f9`](https://github.com/eron233/Nimbo/actions/runs/51922481050) passou 20 testes (6+9+5) e confirmou as duas revogações na ponte real de laboratório. Isso não integra as mensagens normais do Servo,
 não cria isolamento por origem e não libera navegação pública.

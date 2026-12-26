@@ -74,7 +74,7 @@ fn spawn_inner(content: UnprivilegedContent) -> io::Result<()> {
     let mut bridge = IpcPageBridge::new(page, typed)?;
     offer_content(&mut bridge, content, DEADLINE)?;
     if bridge.wait(30_000)? != Some(0) { return Err(io::Error::other("Servo isolated content entry point did not exit successfully")); }
-    println!("ok: actual Servo::run_content_process decoded and initialized UnprivilegedContent from the real constellation via AppContainer broker");
+    println!("ok: actual Servo::run_content_process decoded and initialized UnprivilegedContent from the real constellation via AppContainer broker; restricted JavaScript engine init/shutdown completed");
     Ok(())
 }
 
@@ -85,7 +85,9 @@ fn main() {
     if let [flag, token] = args.as_slice() && flag == "--content-process" {
         assert_eq!(token, TOKEN);
         servo::install_windows_content_receive_probe(receive).unwrap();
+        assert!(!servo::windows_content_js_probe_completed());
         servo::run_content_process(token.clone());
+        assert!(servo::windows_content_js_probe_completed(), "restricted JavaScript engine init/shutdown was not completed");
         return;
     }
     assert!(args.is_empty());
