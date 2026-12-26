@@ -9,7 +9,8 @@ $patches = @(
     (Join-Path $PSScriptRoot "ipc-channel-0.23.2-bootstrap.patch"),
     (Join-Path $PSScriptRoot "ipc-channel-0.23.2-content.patch"),
     (Join-Path $PSScriptRoot "ipc-channel-0.23.2-runtime.patch"),
-    (Join-Path $PSScriptRoot "ipc-channel-0.23.2-shutdown.patch")
+    (Join-Path $PSScriptRoot "ipc-channel-0.23.2-shutdown.patch"),
+    (Join-Path $PSScriptRoot "ipc-channel-0.23.2-router-lifecycle.patch")
 )
 $vendor = Join-Path $PSScriptRoot "vendor"
 $destination = Join-Path $vendor "ipc-channel-0.23.2"
@@ -44,6 +45,8 @@ if (-not (Test-Path $destination)) {
         # moving it beneath the separate lab Cargo workspace.
         cargo +1.95.0 test --locked --manifest-path (Join-Path $source "Cargo.toml") --target x86_64-pc-windows-msvc --lib receiver_set_drop_drains_completed_and_pending_reads
         if ($LASTEXITCODE -ne 0) { throw "IPC receiver shutdown regression failed" }
+        cargo +1.95.0 test --locked --manifest-path (Join-Path $source "Cargo.toml") --target x86_64-pc-windows-msvc --lib global_router_shutdown_does_not_start_unused_router_and_joins_active_router
+        if ($LASTEXITCODE -ne 0) { throw "IPC lazy router shutdown regression failed" }
         if (-not (Test-Path $vendor)) { New-Item -ItemType Directory -Path $vendor | Out-Null }
         Move-Item -Path $source -Destination $destination
     } finally { Remove-Item -LiteralPath $stage -Recurse -Force }

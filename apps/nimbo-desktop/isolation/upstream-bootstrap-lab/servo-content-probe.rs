@@ -285,6 +285,9 @@ fn render_received_document() -> io::Result<()> {
     RENDER_STAGE.store(11, Ordering::SeqCst);
     drop(servo);
     RENDER_STAGE.store(12, Ordering::SeqCst);
+    if !matches!(servo::windows_shutdown_router_outcome(), 1 | 2) {
+        return Err(io::Error::other("standalone router shutdown outcome not confirmed"));
+    }
     drop(context);
     RENDER_STAGE.store(13, Ordering::SeqCst);
     Ok(())

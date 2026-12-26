@@ -7,7 +7,7 @@ diff --git a/lib.rs b/lib.rs
 +#[cfg(all(feature = "multiprocess", target_os = "windows"))]
 +pub use servo_base::id::PipelineNamespaceId as WindowsProbeNamespaceId;
 +#[cfg(all(feature = "multiprocess", target_os = "windows"))]
-+pub use servo_constellation::{UnprivilegedContent, WindowsProbeProcess, install_windows_content_spawn_probe, windows_shutdown_probe_stage};
++pub use servo_constellation::{UnprivilegedContent, WindowsProbeProcess, install_windows_content_spawn_probe, windows_shutdown_probe_stage, windows_shutdown_router_outcome};
 diff --git a/servo.rs b/servo.rs
 --- a/servo.rs
 +++ b/servo.rs
