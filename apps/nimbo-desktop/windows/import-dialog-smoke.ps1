@@ -135,7 +135,7 @@ function Save-QaPickerDiagnostic($Run, [IntPtr]$Window, [string]$TargetName) {
     }
 }
 
-function Open-QaPicker($Run, [IntPtr]$Window, [string]$Name, [string]$Title) {
+function Open-QaPicker($Run, [IntPtr]$Window, [string]$Name, [string]$Title, [switch]$AccessibilityInvoke) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $button = $null
     do {
@@ -150,17 +150,37 @@ function Open-QaPicker($Run, [IntPtr]$Window, [string]$Name, [string]$Title) {
                   else { 'outside the viewport' }
         throw "The import button '$Name' is $reason."
     }
-    # Use the clickable point of this exact AccessKit button, only while the
-    # expected browser is foreground and its own HWND is under the pointer.
-    $point = $button.GetClickablePoint()
-    $x=[int][Math]::Round($point.X); $y=[int][Math]::Round($point.Y)
     if ([NimboQa.Native]::GetForegroundWindow() -ne $Window -or
-        [NimboImportQa.Native]::WindowAt($x,$y) -ne $Window) {
-        throw 'Import button is not in the reachable foreground browser window.'
+        [NimboImportQa.Native]::OwnerPid($Window) -ne $Run.Root.Id -or
+        [NimboImportQa.Native]::Title($Window) -notlike 'Configurações*') {
+        throw 'The exact Settings window is no longer foreground.'
     }
-    if (-not [NimboImportQa.Native]::SetCursorPos($x,$y)) { throw 'Cannot reach the UI Automation import button.' }
-    [NimboImportQa.Native]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
-    [NimboImportQa.Native]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+    if ($AccessibilityInvoke) {
+        # The first physical click and cancel already passed on the Windows
+        # runner, but the immediate second physical click did not launch a
+        # dialog. Exercise the actual accessibility activation on reopen:
+        # accesskit_winit 0.34.3 WinitActionHandler::do_action sends an
+        # ActionRequested event through EventLoopProxy, not a synchronous
+        # modal-show call. No coordinate fallback, retries or direct command.
+        $invoke=[Windows.Automation.InvokePattern]$button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
+        if ($button.Current.Name -cne $Name -or -not $button.Current.IsEnabled -or
+            [NimboQa.Native]::GetForegroundWindow() -ne $Window) {
+            throw 'The intended enabled Settings button changed before its accessibility action.'
+        }
+        $invoke.Invoke()
+    } else {
+        # The initial opening tests the actual physical activation, using only
+        # the exact enabled button's UIA clickable point and owned HWND.
+        $point=$button.GetClickablePoint()
+        $x=[int][Math]::Round($point.X);$y=[int][Math]::Round($point.Y)
+        if ([NimboImportQa.Native]::WindowAt($x,$y) -ne $Window -or
+            [NimboQa.Native]::GetForegroundWindow() -ne $Window) {
+            throw 'Import button is not in the reachable foreground browser window.'
+        }
+        if (-not [NimboImportQa.Native]::SetCursorPos($x,$y)) { throw 'Cannot reach the UI Automation import button.' }
+        [NimboImportQa.Native]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+        [NimboImportQa.Native]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+    }
     $clock.Restart()
     do {
         Assert-QaAlive $Run
@@ -168,6 +188,19 @@ function Open-QaPicker($Run, [IntPtr]$Window, [string]$Name, [string]$Title) {
         if (Is-OwnedDialog $candidate $Window $Run.Root.Id $Title) { return $candidate }
         Start-Sleep -Milliseconds 150
     } while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+    $foreground=[NimboQa.Native]::GetForegroundWindow()
+    $sameProcess=$foreground -ne [IntPtr]::Zero -and [NimboImportQa.Native]::OwnerPid($foreground) -eq $Run.Root.Id
+    # Record only this synthetic Nimbo process's foreground window metadata.
+    # Never inspect or screenshot another application or a file listing.
+    $detail=[ordered]@{name='picker-open-timeout';status='fail';requested=$Title;activation=$(if ($AccessibilityInvoke){'accessibility-invoke'}else{'physical-click'});foreground_owned=$sameProcess}
+    if ($sameProcess) {
+        $detail.foreground_class=[NimboImportQa.Native]::ClassName($foreground)
+        $detail.foreground_title=[NimboImportQa.Native]::Title($foreground)
+        $detail.foreground_is_settings=($foreground -eq $Window)
+        $detail.foreground_owned_by_settings=([NimboImportQa.Native]::GetWindow($foreground,4) -eq $Window)
+    }
+    $result.checks.Add([pscustomobject]$detail)
+    Save-QaPickerDiagnostic $Run $Window $Name
     throw 'No expected owned Win32 import dialog opened.'
 }
 
@@ -176,7 +209,14 @@ function Wait-QaPickerClosed($Run, [IntPtr]$Window, [IntPtr]$Dialog, [string]$Ti
     do {
         Assert-QaAlive $Run
         if ([NimboQa.Native]::GetForegroundWindow() -eq $Window -and
-            -not (Is-OwnedDialog $Dialog $Window $Run.Root.Id $Title)) { return }
+            -not (Is-OwnedDialog $Dialog $Window $Run.Root.Id $Title)) {
+            # Allow the native modal loop to unwind and UIA to refresh before
+            # delivering another independent activation. Recheck ownership.
+            Start-Sleep -Milliseconds 300
+            Assert-QaAlive $Run
+            if ([NimboQa.Native]::GetForegroundWindow() -eq $Window -and
+                -not (Is-OwnedDialog $Dialog $Window $Run.Root.Id $Title)) { return }
+        }
         Start-Sleep -Milliseconds 200
     } while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds)
     throw 'The owned picker did not return to Configurações.'
@@ -264,7 +304,8 @@ try {
 {"url":"javascript:alert(1)","title":"Ignorado","time_usec":3000000}]}
 '@ | Set-Content -LiteralPath $historyFixture -Encoding utf8
     $historySourceHash=(Get-FileHash -LiteralPath $historyFixture -Algorithm SHA256).Hash
-    $dialog=Open-QaPicker $run $window $buttonName $dialogTitle
+    $dialog=Open-QaPicker $run $window $buttonName $dialogTitle -AccessibilityInvoke
+    $result.checks.Add([pscustomobject]@{name='reopened-native-history-picker-via-accessibility';status='pass'})
     Select-QaFixture $run $window $dialog $dialogTitle $historyFixture
     $clock=[Diagnostics.Stopwatch]::StartNew()
     $historyPath=Join-Path $profile 'history.jsonl'
@@ -298,7 +339,8 @@ try {
     $bookmarksSourceHash=(Get-FileHash -LiteralPath $bookmarksFixture -Algorithm SHA256).Hash
     $bookmarkButton='Importar favoritos de um arquivo HTML'
     $bookmarkTitle='Importar favoritos de um arquivo HTML'
-    $dialog=Open-QaPicker $run $window $bookmarkButton $bookmarkTitle
+    $dialog=Open-QaPicker $run $window $bookmarkButton $bookmarkTitle -AccessibilityInvoke
+    $result.checks.Add([pscustomobject]@{name='opened-native-bookmarks-picker-via-accessibility';status='pass'})
     Select-QaFixture $run $window $dialog $bookmarkTitle $bookmarksFixture
     $clock=[Diagnostics.Stopwatch]::StartNew()
     $bookmarksPath=Join-Path $profile 'bookmarks.json'

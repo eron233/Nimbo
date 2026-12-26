@@ -123,9 +123,7 @@ por número de abas nem se compara PSS do Linux.
   primeiro recorte comparável; não extrapolar economia de RAM/CPU para Chrome
   de uso cotidiano nem declarar desempenho no i3-2120 sem executar ali.
 
-**Estado de evidência:** scripts elaborados e sintaxe/contabilidade verificadas
-independentemente; **não** há ainda resultado novo de execução Windows dessa
-prova de sessão ou do benchmark até a CI/rodada física emitir artifacts.
+**Estado de evidência (25/12/2026):** a [CI Windows no commit c90bbe1](https://github.com/eron233/Nimbo/actions/runs/51868996189) aprovou build, 88 testes Rust, sessão, modo privado, pacote portátil e motor real com fixtures locais. O artifact registra primeira pintura em 1,8 s e 92 MiB de memória privada, **no runner**, não no hardware de referência. A mesma execução reprovou a segunda abertura do seletor de importação e três casos de download pela interface; o primeiro seletor/cancelamento e o cancelamento de download passaram. Não há ainda comparação Windows Nimbo x Chrome executada sob este protocolo, nem homologação pública.
 
 A verificação SHA-256 confirma integridade em relação ao manifesto fornecido;
 não autentica autoria, não comprova assinatura de código nem substitui

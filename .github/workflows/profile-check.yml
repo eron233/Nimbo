@@ -13,6 +13,7 @@ on:
       - 'apps/nimbo-desktop/vendor/servo-net/nimbo_download_filename.rs'
       - 'apps/nimbo-desktop/profile-check/**'
       - 'apps/nimbo-desktop/vault/**'
+      - 'apps/nimbo-desktop/vendor/ipc-channel/**'
       - '.github/workflows/profile-check.yml'
   workflow_dispatch:
 permissions:
@@ -58,3 +59,5 @@ jobs:
           exit $LASTEXITCODE
       - name: Test Windows DPAPI vault with synthetic credentials
         run: cargo +1.95.0 test --locked --manifest-path apps/nimbo-desktop/vault/Cargo.toml
+      - name: Test Windows IPC orderly shutdown on synthetic pipes
+        run: cargo +1.95.0 test --locked --manifest-path apps/nimbo-desktop/vendor/ipc-channel/Cargo.toml --lib receiver_set_drop_drains_completed_and_pending_reads

@@ -59,6 +59,7 @@ namespace NimboDownloadQa {
         private readonly TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
         private readonly ConcurrentDictionary<string,int> seen = new ConcurrentDictionary<string,int>();
         private readonly ConcurrentDictionary<string,long> started = new ConcurrentDictionary<string,long>();
+        public readonly string Suggested = "nimbo-qa-" + Guid.NewGuid().ToString("N").Substring(0,12) + ".txt";
         private readonly Task worker;
         private volatile bool stopping;
         public readonly byte[] Payload = Encoding.UTF8.GetBytes("Nimbo synthetic download fixture\n");
@@ -101,7 +102,7 @@ namespace NimboDownloadQa {
                                 seen.AddOrUpdate(path, 1, (_, n) => n + 1);
                                 byte[] header = Encoding.ASCII.GetBytes(
                                     "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n" +
-                                    "Content-Disposition: attachment; filename=\"nimbo-fixture.txt\"\r\n" +
+                                    "Content-Disposition: attachment; filename=\"" + Suggested + "\"\r\n" +
                                     "Cache-Control: no-store\r\nContent-Length: " + Payload.Length +
                                     "\r\nConnection: close\r\n\r\n");
                                 stream.Write(header, 0, header.Length);
@@ -171,6 +172,37 @@ function Click-OwnedElement($Element, [IntPtr]$Window, [int]$OwnerPid) {
     }
     [NimboDownloadQa.Native]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
     [NimboDownloadQa.Native]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+}
+
+# AccessKit tree initialization happens before the attachment's consent timer.
+function Invoke-QaChromeControl($Run,[IntPtr]$Browser,$Element) {
+    if (-not $Element -or -not $Element.Current.IsEnabled -or $Element.Current.IsOffscreen -or
+        $Element.Current.ProcessId -ne $Run.Root.Id -or
+        [NimboDownloadQa.Native]::OwnerPid($Browser) -ne $Run.Root.Id -or
+        [NimboQa.Native]::GetForegroundWindow() -ne $Browser) {
+        throw 'Exact chrome control is not safely reachable.'
+    }
+    $pattern=$null
+    if ($Element.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)) {
+        ([Windows.Automation.InvokePattern]$pattern).Invoke()
+    } else { Click-OwnedElement $Element $Browser $Run.Root.Id }
+}
+function Start-QaAttachmentNavigation($Run,[IntPtr]$Browser,[string]$BookmarkTitle) {
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    do {
+        Assert-QaAlive $Run
+        try {
+            $button=Find-Element $Browser $BookmarkTitle ([Windows.Automation.ControlType]::Button)
+            if ($button -and $button.Current.ProcessId -eq $Run.Root.Id -and
+                $button.Current.IsEnabled -and -not $button.Current.IsOffscreen) {
+                Invoke-QaChromeControl $Run $Browser $button
+                return
+            }
+        } catch [Windows.Automation.ElementNotAvailableException] { }
+        Start-Sleep -Milliseconds 120
+    } while ($clock.Elapsed.TotalSeconds -lt $StartupSeconds)
+    $script:caseDiagnostic=Get-QaOfferDiagnostics $Run $Browser ''
+    throw 'Exact synthetic bookmark unavailable; no attachment request was started.'
 }
 
 function Is-OwnedSaveDialog([IntPtr]$Dialog,[IntPtr]$Browser,[int]$OwnerPid) {
@@ -257,6 +289,49 @@ function Wait-BrowserReturn($Run,[IntPtr]$Browser,[IntPtr]$Dialog) {
     throw 'Save dialog did not close back to the owned browser; no further input sent.'
 }
 
+# The unique nonce-bearing suggestion was prefilled by IFileDialog. Require
+# exactly one writable visible Edit with that value, never a generic field ID.
+function Find-QaPrefilledFilename($Run,[IntPtr]$Dialog,[string]$Suggestion) {
+    $root=[Windows.Automation.AutomationElement]::FromHandle($Dialog)
+    $condition=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Edit)
+    $elements=$root.FindAll([Windows.Automation.TreeScope]::Descendants,$condition)
+    $matches=@(
+        for ($i=0;$i -lt $elements.Count;$i++) {
+            try {
+                $element=$elements[$i];$c=$element.Current;$pattern=$null
+                if ($c.ProcessId -eq $Run.Root.Id -and $c.IsEnabled -and -not $c.IsOffscreen -and
+                    $element.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$pattern)) {
+                    $value=[Windows.Automation.ValuePattern]$pattern
+                    if (-not $value.Current.IsReadOnly -and $value.Current.Value -ceq $Suggestion) { $element }
+                }
+            } catch [Windows.Automation.ElementNotAvailableException] { }
+        }
+    )
+    if ($matches.Count -eq 1) { return $matches[0] }
+    return $null
+}
+function Get-QaPickerMetadata($Run,[IntPtr]$Browser,[IntPtr]$Dialog,[string]$Suggestion) {
+    if (-not (Is-OwnedSaveDialog $Dialog $Browser $Run.Root.Id)) { return @{owned=$false} }
+    $root=[Windows.Automation.AutomationElement]::FromHandle($Dialog)
+    $controls=@(
+        foreach ($type in @([Windows.Automation.ControlType]::Edit,[Windows.Automation.ControlType]::ComboBox,[Windows.Automation.ControlType]::Button)) {
+            $condition=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,$type)
+            $elements=$root.FindAll([Windows.Automation.TreeScope]::Descendants,$condition)
+            for ($i=0;$i -lt [Math]::Min($elements.Count,30);$i++) {
+                try {
+                    $element=$elements[$i];$c=$element.Current;$matches=$false;$pattern=$null
+                    if ($type -eq [Windows.Automation.ControlType]::Edit -and $element.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$pattern)) {
+                        $matches=(([Windows.Automation.ValuePattern]$pattern).Current.Value -ceq $Suggestion)
+                    }
+                    [pscustomobject]@{type=$c.ControlType.ProgrammaticName;id=$c.AutomationId;class=$c.ClassName;enabled=$c.IsEnabled;offscreen=$c.IsOffscreen;owned=($c.ProcessId -eq $Run.Root.Id);matches_prefill=$matches}
+                } catch [Windows.Automation.ElementNotAvailableException] { }
+            }
+        }
+    )
+    # Names, paths, and values of file list controls are never logged.
+    [pscustomobject]@{owned=$true;controls=$controls}
+}
+
 function Set-SyntheticDestination($Run,[IntPtr]$Browser,[IntPtr]$Dialog,[string]$Path,[string]$Folder,$Fixture,[string]$Route) {
     $folderPath = (Resolve-Path -LiteralPath $Folder).Path
     if (($folderPath -cne [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($Path))) -or
@@ -264,37 +339,33 @@ function Set-SyntheticDestination($Run,[IntPtr]$Browser,[IntPtr]$Dialog,[string]
         [IO.Path]::GetDirectoryName($folderPath) -cne (Resolve-Path -LiteralPath $scratch).Path) {
         throw 'Refusing to enter a destination outside the exact synthetic case folder.'
     }
-    $clock = [Diagnostics.Stopwatch]::StartNew()
-    $edit = $null; $save = $null
-    $editType = [Windows.Automation.ControlType]::Edit
-    $editCondition = [Windows.Automation.PropertyCondition]::new(
-        [Windows.Automation.AutomationElement]::ControlTypeProperty,$editType)
-    # ID 1148 is the Common Item Dialog file-name control (possibly itself an
-    # Edit, or a host containing that Edit); accept only known control IDs.
-    # FileNameControlHost covers variants. Do not accept a bare generic edit
-    # ID: choosing the wrong field could leave the default destination active.
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $suggestion=$Fixture.Suggested
+    $edit=$null;$save=$null
     do {
         Assert-QaOfferLive $Fixture $Route
-        if ([NimboQa.Native]::GetForegroundWindow() -ne $Dialog -or
-            -not (Is-OwnedSaveDialog $Dialog $Browser $Run.Root.Id)) {
-            throw 'Save dialog lost ownership/foreground before selecting destination.'
+        if ([NimboQa.Native]::GetForegroundWindow() -ne $Dialog -or -not (Is-OwnedSaveDialog $Dialog $Browser $Run.Root.Id)) {
+            throw 'Save dialog lost ownership before path entry.'
         }
-        $edit=$null; $save=$null
-        foreach ($id in @('1148','FileNameControlHost')) {
-            $hostElement = Find-Element $Dialog $id -Id
-            if (-not $hostElement) { continue }
-            if ($hostElement.Current.ControlType -eq $editType) { $edit = $hostElement; break }
-            $edits = $hostElement.FindAll([Windows.Automation.TreeScope]::Descendants,$editCondition)
-            if ($edits.Count -eq 1) { $edit = $edits[0]; break }
+        $edit=Find-QaPrefilledFilename $Run $Dialog $suggestion
+        $save=Find-Element $Dialog '1' ([Windows.Automation.ControlType]::Button) -Id
+        if (-not $save) {
+            $candidates=@(
+                foreach ($name in @('Save','Salvar')) {
+                    $button=Find-Element $Dialog $name ([Windows.Automation.ControlType]::Button)
+                    if ($button -and $button.Current.ProcessId -eq $Run.Root.Id -and $button.Current.IsEnabled -and -not $button.Current.IsOffscreen) { $button }
+                }
+            )
+            if ($candidates.Count -eq 1) { $save=$candidates[0] }
         }
-        $save = Find-Element $Dialog '1' ([Windows.Automation.ControlType]::Button) -Id
-        if ($edit -and $save -and $edit.Current.IsEnabled -and $save.Current.IsEnabled) { break }
+        if ($edit -and $save -and $save.Current.ProcessId -eq $Run.Root.Id -and $save.Current.IsEnabled -and -not $save.Current.IsOffscreen) { break }
         Start-Sleep -Milliseconds 100
-    } while ($clock.Elapsed.TotalSeconds -lt 4)
+    } while ($clock.Elapsed.TotalSeconds -lt 5)
     if (-not $edit -or -not $save -or $edit.Current.ProcessId -ne $Run.Root.Id -or
         -not $edit.Current.IsEnabled -or $edit.Current.IsOffscreen -or
         $save.Current.ProcessId -ne $Run.Root.Id -or -not $save.Current.IsEnabled -or $save.Current.IsOffscreen) {
-        throw 'Cannot identify the expected native filename editor / Save button (1148 / FileNameControlHost and ID 1); no path entered.'
+        $script:caseDiagnostic=Get-QaPickerMetadata $Run $Browser $Dialog $suggestion
+        throw 'Unique prefilled filename editor and exact native Save button not identified; no path entered.'
     }
     Assert-QaOfferLive $Fixture $Route
     if ([NimboQa.Native]::GetForegroundWindow() -ne $Dialog -or
@@ -302,7 +373,7 @@ function Set-SyntheticDestination($Run,[IntPtr]$Browser,[IntPtr]$Dialog,[string]
         throw 'Save dialog lost ownership before entering path.'
     }
     $value = [Windows.Automation.ValuePattern]$edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
-    if ($value.Current.IsReadOnly) { throw 'Native filename editor is read-only.' }
+    if ($value.Current.IsReadOnly -or $value.Current.Value -cne $suggestion) { throw 'Verified prefilled filename changed before path entry.' }
     $value.SetValue($Path)
     if ($value.Current.Value -cne $Path) { throw 'Native dialog did not retain the exact synthetic destination.' }
     Assert-QaOfferLive $Fixture $Route
@@ -329,6 +400,7 @@ try {
         $script:caseDiagnostic=$null
         $run=$null
         $folder=$null
+        $browser=[IntPtr]::Zero
         try {
             if (Get-Process nimbo -ErrorAction SilentlyContinue) {
                 throw 'An earlier case left a browser process; refusing any additional GUI input.'
@@ -342,8 +414,15 @@ try {
                 $beforeHash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
             }
             $url = "http://127.0.0.1:$($fixture.Port)/$case"
-            $run = Start-QaProcess $exe @('--profile',$profile,$url) $profile
+            $bookmarkTitle="QA attach $case"
+            New-Item -ItemType Directory -Path $profile | Out-Null
+            [IO.File]::WriteAllText((Join-Path $profile 'settings.json'),'{"show_bookmarks_bar":false,"restore_session":false}',[Text.UTF8Encoding]::new($false))
+            $bookmarks=ConvertTo-Json -InputObject @(@{title=$bookmarkTitle;address=$url}) -Depth 3
+            [IO.File]::WriteAllText((Join-Path $profile 'bookmarks.json'),$bookmarks,[Text.UTF8Encoding]::new($false))
+            $run = Start-QaProcess $exe @('--profile',$profile,'nimbo://newtab') $profile
             $browser = Focus-QaWindow $run -Seconds $StartupSeconds
+            $caseResult.stage='warm-accessibility'
+            Start-QaAttachmentNavigation $run $browser $bookmarkTitle
             $caseResult.stage='wait-offer'
             $choose = Wait-DownloadOffer $run $browser $url
             Assert-QaOfferLive $fixture "/$case"
@@ -356,10 +435,10 @@ try {
             if ($case -eq 'reject') {
                 Assert-QaOfferLive $fixture "/$case"
                 $reject = Find-Element $browser 'Recusar' ([Windows.Automation.ControlType]::Button)
-                Click-OwnedElement $reject $browser $run.Root.Id
+                Invoke-QaChromeControl $run $browser $reject
             } else {
                 Assert-QaOfferLive $fixture "/$case"
-                Click-OwnedElement $choose $browser $run.Root.Id
+                Invoke-QaChromeControl $run $browser $choose
                 $dialog = Wait-SaveDialog $run $browser
                 if ($case -eq 'cancel') {
                     Assert-QaOfferLive $fixture "/$case"
@@ -422,7 +501,15 @@ try {
             Write-Warning "Download GUI case $case failed at $($caseResult.stage): $($caseResult.error)"
         } finally {
             try {
-                if ($run) { Close-QaProcess $run -RequireCleanExit }
+                if ($run) {
+                    $run.Root.Refresh()
+                    $owner=$browser
+                    $modal=[NimboQa.Native]::GetForegroundWindow()
+                    if ($owner -ne [IntPtr]::Zero -and (Is-OwnedSaveDialog $modal $owner $run.Root.Id)) {
+                        [Windows.Forms.SendKeys]::SendWait('{ESC}')
+                    }
+                    Close-QaProcess $run -RequireCleanExit
+                }
             } catch {
                 $caseResult.status='fail'
                 $caseResult.cleanup_error=$_.Exception.Message
