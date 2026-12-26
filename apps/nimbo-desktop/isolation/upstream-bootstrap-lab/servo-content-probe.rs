@@ -233,13 +233,16 @@ fn render_received_document() -> io::Result<()> {
     let context = Rc::new(SoftwareRenderingContext::new(PhysicalSize::new(320, 240))
         .map_err(|_| io::Error::other("isolated graphics context failed"))?);
     context.make_current().map_err(|_| io::Error::other("isolated graphics context could not activate"))?;
+    RENDER_STAGE.store(3, Ordering::SeqCst);
     let host = Host::new(context.clone(), Shield::new(Vec::<String>::new()),
         ShieldRules { enabled: true, exceptions: BTreeSet::new() }, false);
+    RENDER_STAGE.store(4, Ordering::SeqCst);
     let servo = engine::start(EngineOptions { data: None, multiprocess: false }, Box::new(NoWaker), &host);
+    RENDER_STAGE.store(5, Ordering::SeqCst);
     let view = host.open(&servo, data_url);
     let deadline = Instant::now() + Duration::from_secs(30);
     let complete = Cell::new(false);
-    RENDER_STAGE.store(3, Ordering::SeqCst);
+    RENDER_STAGE.store(6, Ordering::SeqCst);
     spin_render(&servo, &host, deadline, || {
         Ok(complete.get() && view.page_title().as_deref() == Some("Nimbo isolated fetch"))
     }, &mut |event| {
@@ -251,9 +254,9 @@ fn render_received_document() -> io::Result<()> {
         let Some(image) = context.read_to_image(area) else { return Ok(false); };
         Ok(image.get_pixel(20,20).0[..3] == inside && image.get_pixel(60,60).0[..3] == [12,24,36])
     };
-    RENDER_STAGE.store(4, Ordering::SeqCst);
+    RENDER_STAGE.store(7, Ordering::SeqCst);
     spin_render(&servo, &host, deadline, || pix([200,20,40]), &mut |_| {})?;
-    RENDER_STAGE.store(5, Ordering::SeqCst);
+    RENDER_STAGE.store(8, Ordering::SeqCst);
     let result = Rc::new(RefCell::new(None));
     let slot = result.clone();
     view.evaluate_javascript(r#"(() => { const box=document.getElementById('box'), p=document.querySelector('p'); const r=box.getBoundingClientRect(); if (document.title!=='Nimbo isolated fetch' || p.textContent!=='Browser-owned loopback fixture.' || r.x!==10 || r.y!==10 || r.width!==40 || r.height!==30) return false; document.getElementById('act').click(); return getComputedStyle(box).backgroundColor==='rgb(20, 180, 60)'; })()"#,
@@ -262,11 +265,16 @@ fn render_received_document() -> io::Result<()> {
     if !matches!(result.take(), Some(Ok(JSValue::Boolean(true)))) {
         return Err(io::Error::other("isolated DOM/CSS/JavaScript interaction contract failed"));
     }
-    RENDER_STAGE.store(6, Ordering::SeqCst);
+    RENDER_STAGE.store(9, Ordering::SeqCst);
     spin_render(&servo, &host, deadline, || pix([20,180,60]), &mut |_| {})?;
-    RENDER_STAGE.store(7, Ordering::SeqCst);
+    RENDER_STAGE.store(10, Ordering::SeqCst);
     drop(view);
+    RENDER_STAGE.store(11, Ordering::SeqCst);
     drop(servo);
+    RENDER_STAGE.store(12, Ordering::SeqCst);
+    drop(host);
+    drop(context);
+    RENDER_STAGE.store(13, Ordering::SeqCst);
     Ok(())
 }
 
@@ -309,7 +317,7 @@ fn probe_standalone_render(document: Vec<u8>) -> io::Result<()> {
     offer_content(&mut bridge, document, DEADLINE)?;
     let exit = bridge.wait(45_000)?;
     if exit != Some(0) {
-        return Err(io::Error::other(format!("standalone AppContainer page rendering failed: exit {exit:?} (11=receive, 12=context, 13=load, 14=pixels, 15=interaction, 16=updated pixels, 17=shutdown)")));
+        return Err(io::Error::other(format!("standalone AppContainer page rendering failed: exit {exit:?}; stage = exit-10 on regular failure, exit-40 on watchdog; 1=receive, 2=context, 3=host, 4=engine start, 5=open view, 6=load, 7=pixels, 8=interaction, 9=updated pixels, 10=drop view, 11=drop engine, 12=drop graphics, 13=return")));
     }
     println!("ok: separate AppContainer engine rendered fetched HTML and verified CSS pixels plus JavaScript interaction");
     Ok(())
@@ -320,6 +328,12 @@ fn main() {
     // experimental receiver hook before invoking the real upstream entry.
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.len() == 1 && args[0] == "--isolated-document-render" {
+        // Diagnostic only: a blocked engine or destructor must not hide the last
+        // reached stage. This is a failure exit, never a successful proof.
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(36));
+            std::process::exit(40 + i32::from(RENDER_STAGE.load(Ordering::SeqCst)));
+        });
         if let Err(error) = render_received_document() {
             eprintln!("isolated standalone page contract failed: {error}");
             std::process::exit(10 + i32::from(RENDER_STAGE.load(Ordering::SeqCst)));
