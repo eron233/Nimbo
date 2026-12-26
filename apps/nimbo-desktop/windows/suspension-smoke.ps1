@@ -177,6 +177,31 @@ function Click-QaOwnedControl($Run,[IntPtr]$Browser,$Element) {
     [NimboSuspensionQa.Native]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
 }
 
+# Keep the physical menu opening, but use the real accessibility action for
+# the unique menu item. AccessKit sends it through Nimbo's event loop.
+function Invoke-QaSuspensionAction($Run,[IntPtr]$Browser,[string]$Name) {
+    Assert-QaAlive $Run
+    $element=Get-QaNamedControl $Browser $Name $Run.Root.Id -Clickable
+    if (-not $element -or $element.Current.Name -cne $Name -or
+        $element.Current.ProcessId -ne $Run.Root.Id -or $element.Current.IsOffscreen -or
+        -not $element.Current.IsEnabled -or
+        $Run.Root.StartTime.ToUniversalTime().Ticks -ne $Run.RootStart -or
+        $Run.Root.MainWindowHandle -ne $Browser -or
+        [NimboSuspensionQa.Native]::OwnerPid($Browser) -ne $Run.Root.Id -or
+        [NimboQa.Native]::GetForegroundWindow() -ne $Browser) {
+        throw 'The exact suspension menu item changed before activation; no action sent.'
+    }
+    $pattern=$null
+    if (-not $element.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)) {
+        throw 'The exact suspension menu item has no accessibility Invoke pattern.'
+    }
+    if ($element.Current.Name -cne $Name -or -not $element.Current.IsEnabled -or
+        [NimboQa.Native]::GetForegroundWindow() -ne $Browser) {
+        throw 'The suspension menu item changed before Invoke; no action sent.'
+    }
+    ([Windows.Automation.InvokePattern]$pattern).Invoke()
+}
+
 function Get-QaSuspensionCounts($Fixture,[object[]]$Pages) {
     $counts=[ordered]@{}
     foreach ($page in $Pages) { $counts[$page.id]=$Fixture.Count($page.route) }
@@ -323,8 +348,9 @@ try {
     $browser=Focus-QaWindow $run
     $menu=Wait-QaNamedControl $run $browser '☰' -Clickable
     Click-QaOwnedControl $run $browser $menu
-    $suspend=Wait-QaNamedControl $run $browser 'Suspender abas em segundo plano' -Clickable
-    Click-QaOwnedControl $run $browser $suspend
+    $null=Wait-QaNamedControl $run $browser 'Suspender abas em segundo plano' -Clickable
+    Invoke-QaSuspensionAction $run $browser 'Suspender abas em segundo plano'
+    $result.manual_activation='accessibility-invoke'
     $notice='1 aba(s) em segundo plano suspensa(s). Reabrem ao selecionar; não há garantia de preservar o estado da página.'
     $noticeFailure=$null
     try {

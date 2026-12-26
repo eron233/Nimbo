@@ -190,22 +190,93 @@ function Invoke-QaChromeControl($Run,[IntPtr]$Browser,$Element) {
         ([Windows.Automation.InvokePattern]$pattern).Invoke()
     } else { Click-OwnedElement $Element $Browser $Run.Root.Id }
 }
+# Before the first request, prove the original synthetic new-tab window and
+# its focused toolbar editor. Do not re-acquire an arbitrary main HWND via
+# Send-QaShortcut while a startup window may still be changing.
+function Test-QaAttachmentWindow($Run,[IntPtr]$Browser) {
+    Assert-QaAlive $Run
+    $Browser -ne [IntPtr]::Zero -and
+        $Run.Root.StartTime.ToUniversalTime().Ticks -eq $Run.RootStart -and
+        $Run.Root.MainWindowHandle -eq $Browser -and
+        [NimboDownloadQa.Native]::OwnerPid($Browser) -eq $Run.Root.Id -and
+        $Run.Root.MainWindowTitle -ceq 'Nova aba – Nimbo'
+}
+
+function Test-QaAttachmentAddressFocus($Run,[IntPtr]$Browser) {
+    if (-not (Test-QaAttachmentWindow $Run $Browser) -or
+        [NimboQa.Native]::GetForegroundWindow() -ne $Browser) { return $false }
+    try {
+        $focused=[Windows.Automation.AutomationElement]::FocusedElement
+        if (-not $focused -or $focused.Current.ProcessId -ne $Run.Root.Id -or
+            $focused.Current.ControlType -ne [Windows.Automation.ControlType]::Edit -or
+            -not $focused.Current.HasKeyboardFocus -or -not $focused.Current.IsEnabled -or
+            $focused.Current.IsOffscreen) { return $false }
+        # Distinguish the toolbar from the central new-tab search field.
+        $root=[Windows.Automation.AutomationElement]::FromHandle($Browser)
+        $name=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'☰')
+        $kind=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Button)
+        $condition=[Windows.Automation.AndCondition]::new($name,$kind)
+        $items=$root.FindAll([Windows.Automation.TreeScope]::Descendants,$condition)
+        if ($items.Count -ne 1) { return $false }
+        $menu=$items[0].Current
+        if ($menu.ProcessId -ne $Run.Root.Id -or $menu.IsOffscreen -or -not $menu.IsEnabled) { return $false }
+        $edit=$focused.Current.BoundingRectangle
+        $button=$menu.BoundingRectangle
+        return ($edit.Width -gt 0 -and $edit.Height -gt 0 -and $button.Width -gt 0 -and $button.Height -gt 0 -and
+            $edit.Left -lt $button.Left -and
+            [Math]::Abs(($edit.Top+$edit.Height/2)-($button.Top+$button.Height/2)) -le [Math]::Max($edit.Height,$button.Height)/2)
+    } catch [Windows.Automation.ElementNotAvailableException] { return $false }
+}
+
 function Start-QaAttachmentNavigation($Run,[IntPtr]$Browser,[string]$Url,$Fixture,[string]$Case) {
-    # The attachment QA is not a bookmark test. Exercise the real address
-    # bar instead; the previous synthetic bookmark did not appear in UIA.
     if ($Case -cnotin @('save','cancel','existing','reject') -or
         $Url -cne "http://127.0.0.1:$($Fixture.Port)/$Case" -or
         $Url -cnotmatch '^http://127\.0\.0\.1:[0-9]+/(save|cancel|existing|reject)$' -or
-        $Fixture.Count("/$Case") -ne 0 -or
-        [NimboDownloadQa.Native]::OwnerPid($Browser) -ne $Run.Root.Id -or
-        [NimboQa.Native]::GetForegroundWindow() -ne $Browser) {
+        $Fixture.Count("/$Case") -ne 0) {
         throw 'Refusing non-synthetic or already-requested attachment navigation.'
     }
-    Send-QaShortcut $Run '^l'
-    if ([NimboQa.Native]::GetForegroundWindow() -ne $Browser -or
-        [NimboDownloadQa.Native]::OwnerPid($Browser) -ne $Run.Root.Id) {
-        throw 'Navigation window changed before entering the local fixture.'
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $ready=$false
+    do {
+        Assert-QaAlive $Run
+        if ($Run.Root.MainWindowHandle -ne $Browser -or
+            [NimboDownloadQa.Native]::OwnerPid($Browser) -ne $Run.Root.Id -or
+            $Run.Root.StartTime.ToUniversalTime().Ticks -ne $Run.RootStart) {
+            throw 'Original synthetic new-tab HWND changed before any navigation input.'
+        }
+        if (Test-QaAttachmentWindow $Run $Browser) {
+            if ([NimboQa.Native]::GetForegroundWindow() -ne $Browser) {
+                $null=[NimboQa.Native]::SetForegroundWindow($Browser)
+            }
+            if ([NimboQa.Native]::GetForegroundWindow() -eq $Browser) { $ready=$true; break }
+        }
+        Start-Sleep -Milliseconds 120
+    } while ($clock.Elapsed.TotalSeconds -lt $StartupSeconds)
+    if (-not $ready -or -not (Test-QaAttachmentWindow $Run $Browser) -or
+        [NimboQa.Native]::GetForegroundWindow() -ne $Browser) {
+        throw 'Exact synthetic new-tab window did not become ready.'
     }
+    [Windows.Forms.SendKeys]::SendWait('^l')
+    $clock.Restart()
+    $addressReady=$false
+    do {
+        if (-not (Test-QaAttachmentWindow $Run $Browser)) {
+            throw 'Navigation window changed before entering the local fixture.'
+        }
+        if ([NimboQa.Native]::GetForegroundWindow() -ne $Browser) {
+            $null=[NimboQa.Native]::SetForegroundWindow($Browser)
+        }
+        if (Test-QaAttachmentAddressFocus $Run $Browser) { $addressReady=$true; break }
+        Start-Sleep -Milliseconds 120
+    } while ($clock.Elapsed.TotalSeconds -lt 8)
+    if (-not $addressReady -or -not (Test-QaAttachmentAddressFocus $Run $Browser) -or
+        $Fixture.Count("/$Case") -ne 0 -or [NimboQa.Native]::GetForegroundWindow() -ne $Browser) {
+        $script:caseDiagnostic=[pscustomobject]@{window_verified=(Test-QaAttachmentWindow $Run $Browser);
+            foreground_matches=([NimboQa.Native]::GetForegroundWindow() -eq $Browser);
+            address_ready=$addressReady;requests=$Fixture.Count("/$Case")}
+        throw 'Could not prove focused owned address editor before URL entry.'
+    }
+    # Exactly one delivery. Never retry after this request may have started.
     [Windows.Forms.SendKeys]::SendWait($Url+'{ENTER}')
 }
 
