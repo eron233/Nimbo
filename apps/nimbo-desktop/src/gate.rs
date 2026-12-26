@@ -63,6 +63,14 @@ mod blob_capability_tests;
 mod resource_scope_tests;
 
 #[cfg(test)]
+#[path = "../vendor/servo-net/nimbo_request_boundary.rs"]
+mod request_boundary_tests;
+
+#[cfg(test)]
+#[path = "../vendor/servo-net/nimbo_origin_registry_lab.rs"]
+mod origin_registry_lab;
+
+#[cfg(test)]
 #[path = "../vendor/servo-net/nimbo_handle_proof.rs"]
 mod handle_proof;
 

@@ -23,7 +23,7 @@ use headers::{
 use http::HeaderMap;
 use http::header::{self, HeaderName, HeaderValue};
 use log::{debug, trace, warn};
-use net_traits::request::{RequestBuilder, RequestMode};
+use net_traits::request::{Origin, RequestBuilder, RequestMode};
 use net_traits::{CookieSource, MessageData, WebSocketDomAction, WebSocketNetworkEvent};
 use profile_traits::generic_callback::GenericCallback as ProfileGenericCallback;
 use servo_base::generic_channel::CallbackSetter;
@@ -56,10 +56,20 @@ pub fn create_handshake_request(
     let origin = request.url.origin();
 
     let mut headers = HeaderMap::new();
-    headers.insert(
-        "Origin",
-        HeaderValue::from_str(request.url.origin().ascii_serialization().as_ref())?,
-    );
+    // Use the originating document claim, not the target WebSocket address.
+    // The broker validates that it is structurally resolvable; authenticating
+    // that claim to a live renderer pipeline is still future work.
+    let source_origin = match &request.origin {
+        Origin::Origin(origin) => Some(origin),
+        Origin::Client => request.client.as_ref().and_then(|client| match &client.origin {
+            Origin::Origin(origin) => Some(origin),
+            Origin::Client => None,
+        }),
+    };
+    let source_origin = source_origin
+        .map(|source| source.ascii_serialization())
+        .unwrap_or_else(|| "null".into());
+    headers.insert("Origin", HeaderValue::from_str(source_origin.as_ref())?);
 
     let host = format!(
         "{}",
@@ -95,7 +105,9 @@ pub fn create_handshake_request(
             ref protocols,
             original_url: _,
         } => protocols,
-        _ => unreachable!("How did we get here?"),
+        _ => return Err(Error::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput, "invalid WebSocket request mode",
+        ))),
     };
     if !protocols.is_empty() {
         let protocols = protocols.join(",");

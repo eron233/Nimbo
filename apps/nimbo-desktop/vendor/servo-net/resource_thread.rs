@@ -20,7 +20,7 @@ use malloc_size_of_derive::MallocSizeOf;
 use net_traits::blob_url_store::{BlobTokenCommunicator, parse_blob_url};
 use net_traits::filemanager_thread::FileTokenCheck;
 use net_traits::pub_domains::public_suffix_list_size_of;
-use net_traits::request::{Destination, PreloadEntry, PreloadId, RequestBuilder, RequestId};
+use net_traits::request::{Destination, Origin, PreloadEntry, PreloadId, RequestBuilder, RequestId, RequestMode};
 use net_traits::response::{Response, ResponseInit};
 use net_traits::{
     AsyncRuntime, CookieData, CookieSource, CoreResourceMsg, CoreResourceThread,
@@ -72,6 +72,78 @@ use crate::websocket_loader::create_handshake_request;
 #[path = "nimbo_resource_scope.rs"]
 mod nimbo_resource_scope;
 use nimbo_resource_scope::{Partition, Route};
+
+#[path = "nimbo_request_boundary.rs"]
+mod nimbo_request_boundary;
+use nimbo_request_boundary::{IngressKind, reserved_header, valid_ingress};
+
+fn validate_renderer_ingress(request: &RequestBuilder, kind: IngressKind) -> bool {
+    // This checks structural agreement only; neither claimed origin is an
+    // authenticated renderer identity. Full origin authority needs a trusted
+    // per-pipeline receiver registered by the constellation.
+    let client_origin = request.client.as_ref().map(|client| &client.origin);
+    let origins_resolvable = match &request.origin {
+        Origin::Client => matches!(client_origin, Some(Origin::Origin(_))),
+        Origin::Origin(_) => true,
+    };
+    // Only enforce equality where upstream fetch asserts it for preloads.
+    // Navigate requests may legitimately carry a different initiator origin.
+    let preload_candidate = request.method == http::Method::GET
+        && matches!(request.mode, RequestMode::SameOrigin | RequestMode::CorsMode | RequestMode::NoCors)
+        && matches!(request.url_list.last().unwrap_or(&request.url).scheme(), "http" | "https")
+        && (!request.unsafe_request || request.headers.keys().all(|name| reserved_header(name.as_str())));
+    let asserted_origins_match = if preload_candidate {
+        match (&request.origin, client_origin) {
+            (_, None) => true,
+            (Origin::Client, Some(Origin::Origin(_))) => true,
+            (Origin::Origin(a), Some(Origin::Origin(b))) => a == b,
+            _ => false,
+        }
+    } else { true };
+    if request.keep_alive && request.pipeline_id.is_none() {
+        return false;
+    }
+    // Fetch's maximum redirect count is twenty, so no raw request may
+    // assert an arbitrarily long URL chain.
+    if request.url_list.len() > 21 {
+        return false;
+    }
+    let websocket_mode = matches!(request.mode, RequestMode::WebSocket { .. });
+    let valid_ws_url = match &request.mode {
+        RequestMode::WebSocket { original_url, .. } => {
+            matches!(request.url.scheme(), "ws" | "wss")
+                && original_url == &request.url.url()
+                && request.url_list.len() <= 1
+                && request.url_list.first().is_none_or(|url| url.url() == request.url.url())
+        },
+        _ => false,
+    };
+    let has_credentials = |url: &ServoUrl| !url.username().is_empty() || url.password().is_some();
+    let has_url_credentials = has_credentials(&request.url)
+        || request.url_list.iter().any(|url| has_credentials(url));
+    valid_ingress(kind, websocket_mode, valid_ws_url, origins_resolvable,
+        asserted_origins_match, has_url_credentials)
+}
+
+fn resolve_renderer_origin(request: &mut RequestBuilder) {
+    // Equivalent to populate_request_from_client's origin step, performed
+    // before the manual redirect path which calls http_redirect_fetch
+    // directly. Validation has already rejected an unresolved Client.
+    if request.origin == Origin::Client
+        && let Some(client) = request.client.as_ref()
+    {
+        request.origin = client.origin.clone();
+    }
+}
+
+fn sanitize_renderer_headers(request: &mut RequestBuilder) {
+    let reserved: Vec<_> = request.headers.keys()
+        .filter(|name| reserved_header(name.as_str()))
+        .cloned().collect();
+    for name in reserved {
+        request.headers.remove(name);
+    }
+}
 
 /// Load a file with CA certificate and produce a RootCertStore with the results.
 fn load_root_cert_store_from_file(file_path: String) -> io::Result<Vec<CertificateDer<'static>>> {
@@ -848,13 +920,23 @@ impl CoreResourceManager {
 
     fn fetch<Target: 'static + FetchTaskTarget + Send>(
         &self,
-        request_builder: RequestBuilder,
+        mut request_builder: RequestBuilder,
         res_init_: Option<ResponseInit>,
         mut sender: Target,
         http_state: &Arc<HttpState>,
         cancellation_listener: Arc<CancellationListener>,
         protocols: Arc<ProtocolRegistry>,
     ) {
+        if !validate_renderer_ingress(&request_builder, IngressKind::Fetch) {
+            let request = request_builder.build();
+            let _closer = AutoRequestBodyStreamCloser::new(request.body.as_ref());
+            let response = Response::network_error(NetworkError::LoadCancelled);
+            sender.process_response(&request, &response);
+            sender.process_response_eof(&request, &response);
+            return;
+        }
+        resolve_renderer_origin(&mut request_builder);
+        sanitize_renderer_headers(&mut request_builder);
         let http_state = http_state.clone();
         #[cfg(feature = "devtools")]
         let devtools_chan = self.devtools_sender.clone();
@@ -975,6 +1057,18 @@ impl CoreResourceManager {
         cancellation_listener: Arc<CancellationListener>,
         protocols: Arc<ProtocolRegistry>,
     ) {
+        if !validate_renderer_ingress(&request, IngressKind::WebSocket) {
+            if let Some(body) = &request.body {
+                body.close_stream();
+            }
+            let _ = event_sender.send(WebSocketNetworkEvent::Fail);
+            return;
+        }
+        resolve_renderer_origin(&mut request);
+        sanitize_renderer_headers(&mut request);
+        // The guarded conversion below must determine the actual HTTP URL;
+        // do not let the raw builder's history override it.
+        request.url_list.clear();
         let http_state = http_state.clone();
         #[cfg(feature = "devtools")]
         let devtools_chan = self.devtools_sender.clone();

@@ -83,3 +83,26 @@ This is receiver-bound administration only. The ordinary renderer still
 claims its own URLs/pipeline IDs, and other shared request classes (including
 history, shutdown, service-worker mediators and HTTP fetch) require a broader
 authenticated broker. No public browsing is authorized.
+
+## Renderer request ingress and origin registry experiment
+
+The shared ResourceManager fetch/redirect/WebSocket paths now remove
+renderer-supplied transport-owned Cookie, Host, Proxy-*, Origin, Referer,
+framing and Fetch/WebSocket metadata headers before downstream loaders
+derive their own. Explicit application Authorization remains supported.
+Malformed request mode/channel pairs, missing origin/client invariants,
+preload origin assertion mismatches, absent keepalive pipeline, excessive
+redirect chains, and URL-embedded usernames/passwords are denied before
+running the loader. The WebSocket handshake uses the originating document's
+claim rather than the destination URL as Origin.
+
+This is structural defense and does **not** authenticate the supplied
+origin/client/pipeline/WebView fields. Browser-managed cookies and HTTP auth
+still operate in the loopback laboratory. The test-only
+`nimbo_origin_registry_lab.rs` demonstrates receiver-bound origin, pipeline
+generation and revocation checks, but is not active runtime authority.
+To make it real, trusted Constellation must allocate the channel before
+content bootstrap, register only trusted pipeline commits with the broker,
+route fetch/cookie/worker messages through that scoped channel, revoke on
+pipeline/process exit, and deny unknown/stale receivers. Public web remains
+locked until this is tested with an actual restricted renderer.

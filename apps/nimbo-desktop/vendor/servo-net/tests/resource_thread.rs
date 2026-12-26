@@ -326,3 +326,48 @@ fn test_serialized_resource_handle_loses_admin_and_http_cookie_privilege() {
     receiver.recv().unwrap();
     runtime.shutdown();
 }
+
+#[test]
+fn test_resource_broker_rejects_unresolvable_origin_before_network() {
+    use std::time::Duration;
+    use net_traits::blob_url_store::UrlWithBlobClaim;
+    use net_traits::request::{Referrer, RequestBuilder};
+    use net_traits::{FetchChannels, FetchResponseMsg};
+    use servo_url::ServoUrl;
+    use servo_base::generic_channel::GenericCallback;
+
+    let (tx, _rx) = generic_channel::channel().unwrap();
+    let (mtx, _mrx) = generic_channel::channel().unwrap();
+    let (resource, _private) = new_core_resource_thread(
+        None,
+        ProfilerChan(Some(tx)),
+        MemProfilerChan(mtx),
+        create_generic_embedder_proxy(),
+        None,
+        CACertificates::Default,
+        false,
+        std::sync::Arc::new(ProtocolRegistry::default()),
+    );
+    // RequestBuilder defaults to Origin::Client with no client. Sending this
+    // raw builder used to reach an upstream unreachable! before networking.
+    let url = ServoUrl::parse("http://127.0.0.1:1/").unwrap();
+    let request = RequestBuilder::new(None, UrlWithBlobClaim::new(url, None), Referrer::NoReferrer);
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let callback = GenericCallback::new(move |message| {
+        if let Ok(message) = message {
+            let _ = tx.send(message);
+        }
+    }).unwrap();
+    resource.send(CoreResourceMsg::Fetch(request, FetchChannels::ResponseMsg(callback))).unwrap();
+    assert!(matches!(
+        rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+        FetchResponseMsg::ProcessResponse(_, Err(_))
+    ));
+    assert!(matches!(
+        rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+        FetchResponseMsg::ProcessResponseEOF(_, Err(_), _)
+    ));
+    let (sender, receiver) = generic_channel::oneshot().unwrap();
+    resource.send(CoreResourceMsg::Exit(sender)).unwrap();
+    receiver.recv().unwrap();
+}
