@@ -202,6 +202,20 @@ flowchart TD
 
 Modos previstos: ultra econômico, econômico, equilibrado, desempenho, estação de trabalho e jogos. O padrão será equilibrado, com eficiência permanente em todos os modos; nenhum modo autoriza trabalho desnecessário. O descarte deve ser conservador: conteúdo não salvo, chamadas, áudio e downloads devem ser protegidos, e o usuário poderá fixar exceções. Não se presume que qualquer estado arbitrário de JavaScript seja restaurável após descarte.
 
+### Diretriz transversal de engenharia de desempenho (26/12/2026)
+
+**Estado:** diretriz de engenharia aprovada em 26/12/2026; implementação e ganhos ainda sujeitos a validação. Não alterar a stack ou os contratos existentes apenas para atender esta diretriz.
+
+- Medir antes de otimizar: baseline versionado, hardware/ambiente, dataset, carga, build e configuração reproduzíveis; registrar CPU, memória, throughput e latência p50/p95/p99, além de métricas específicas do componente. Comparar cenários frio/quente e sob carga; distinguir metas de resultados.
+- Concorrência não equivale a paralelismo: tarefas de I/O preferencialmente assíncronas e orientadas a eventos; trabalho de CPU em pools reutilizáveis e limitados, dimensionados por núcleos disponíveis, quotas, memória e perfil de carga. Usar filas limitadas, backpressure, cancelamento, deadlines e orçamento por tarefa; evitar polling, thread por requisição e oversubscription. Work stealing e afinidade somente quando medidos; preservar justiça e responsividade.
+- Reduzir alocações, cópias e acessos à memória em hot paths: avaliar buffers reutilizáveis, arenas/pools limitados, zero-copy com ownership claro, layout favorável ao cache, processamento incremental e batching com limites. SIMD com detecção de recursos e fallback compatível; aceleração por hardware quando disponível e vantajosa.
+- Avaliar LTO/PGO e configurações release quando suportados pelo toolchain; medir tamanho, tempo de build, desempenho e compatibilidade. Otimizações devem preservar correção, isolamento, segurança, privacidade e acessibilidade. Não introduzir dependências, unsafe ou complexidade sem evidência e revisão.
+- Gate de aceitação: testes funcionais e concorrentes, carga/soak, pressão de recursos e falhas; comparar baseline e candidato com amostras suficientes e variabilidade explícita; documentar regressões e justificativas. Definir budgets por hot path a partir de dados e bloquear regressões relevantes segundo os limites do projeto. Não declarar melhoria sem evidência.
+
+- Nimbo: manter rede/downloads e eventos de interface assíncronos; limitar pools de CPU para decodificação, parsing e rasterização conforme hardware; priorizar abas visíveis, reduzir atividade de abas ocultas e aplicar suspensão somente com preservação de estado e exceções para mídia, acessibilidade e operações autorizadas.
+- Avaliar cache particionado por perfil/contexto, reutilização de buffers dentro de cada fronteira de isolamento, renderização incremental, GPU quando vantajosa e fallback CPU. Não compartilhar dados privados entre perfis nem reduzir sandbox/TLS para ganhar desempenho.
+- Comparar árvore completa de processos, RAM privada/residente, CPU ociosa, latência de interação, primeira pintura, carregamento, restauração e downloads, em 1/3/10 abas e sob pressão de memória. Preservar metodologia e resultados já documentados; Rust-first e Servo permanecem como definidos.
+
 ## Privacidade e publicidade
 
 | Política | Comportamento pretendido |
