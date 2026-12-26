@@ -21,11 +21,80 @@ $profile = Join-Path $scratch 'profile'
 $privateProfile = Join-Path $scratch 'private-profile'
 $run = $null
 $fixture = $null
+$pages = @()
 $result = [ordered]@{
     schema = 1; status = 'running'; platform = 'Windows x64'; started_utc = [DateTime]::UtcNow.ToString('o')
     binary_sha256 = (Get-FileHash $exe -Algorithm SHA256).Hash
     checks = [Collections.Generic.List[object]]::new()
 }
+# Failure-only metadata from the synthetic root process; there is no
+# foreground activation, input, screenshot or inspection of unrelated HWNDs.
+function Initialize-SessionDiagnostic {
+if (-not ('NimboSessionQa.Native' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+namespace NimboSessionQa {
+    public static class Native {
+        delegate bool WindowProc(IntPtr hwnd, IntPtr state);
+        [DllImport("user32.dll")] static extern bool EnumWindows(WindowProc proc, IntPtr state);
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+        [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+        [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr hwnd);
+        [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd,StringBuilder text,int n);
+        [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowTextLength(IntPtr hwnd);
+        public static string[] Inspect(uint expectedPid) {
+            var windows=new List<string>();
+            EnumWindows((h,_)=>{
+                uint actual;GetWindowThreadProcessId(h,out actual);
+                if (actual!=expectedPid) return true;
+                if (windows.Count>=16) { windows.Add("owned_window_limit");return false; }
+                var cls=new StringBuilder(128);GetClassName(h,cls,cls.Capacity);
+                // Metadata only; do not read the window title's contents.
+                windows.Add("class="+cls+" visible="+IsWindowVisible(h)+" enabled="+IsWindowEnabled(h)+" title_present="+(GetWindowTextLength(h)>0));
+                return true;
+            },IntPtr.Zero);
+            return windows.ToArray();
+        }
+    }
+}
+'@
+}
+}
+function Get-SessionFailureMetadata($Run,$Fixture,$Pages,[string]$Exe,[string]$Profile) {
+    $record=[ordered]@{stage='failure-before-cleanup';fixture_requests=@();root_start_matches=$false}
+    if ($Fixture) {
+        try { $record.fixture_requests=@(foreach ($page in $Pages) { [pscustomobject]@{index=$page.index;requests=$Fixture.Count($page.route)} }) }
+        catch { $record.fixture_diagnostic_error=$_.Exception.GetType().Name }
+    }
+    $record.profile_directory_exists=(Test-Path -LiteralPath $Profile -PathType Container)
+    $record.session_file_exists=(Test-Path -LiteralPath (Join-Path $Profile 'session.json') -PathType Leaf)
+    if (-not $Run) { return [pscustomobject]$record }
+    try {
+        $Run.Root.Refresh()
+        $record.root_exited=$Run.Root.HasExited
+        if ($record.root_exited) { $record.exit_code=$Run.Root.ExitCode;return [pscustomobject]$record }
+        $record.root_start_matches=($Run.Root.StartTime.ToUniversalTime().Ticks -eq $Run.RootStart)
+        if (-not $record.root_start_matches) { return [pscustomobject]$record }
+        $record.main_window_present=($Run.Root.MainWindowHandle -ne [IntPtr]::Zero)
+        $record.main_title_present=(-not [string]::IsNullOrEmpty($Run.Root.MainWindowTitle))
+        Initialize-SessionDiagnostic
+        $record.owned_windows=@([NimboSessionQa.Native]::Inspect($Run.Root.Id))
+        $record.tree=Get-QaProcessTree $Run
+    } catch { $record.process_diagnostic_error=$_.Exception.GetType().Name }
+    if ($record.root_start_matches -eq $true) {
+        try {
+            $packageRoot=Split-Path -Parent $Exe
+            $record.angle=@($Run.Root.Modules | Where-Object { $_.ModuleName -in 'libEGL.dll','libGLESv2.dll' } | ForEach-Object {
+                [pscustomobject]@{name=$_.ModuleName;from_package=[string]::Equals($_.FileName,(Join-Path $packageRoot $_.ModuleName),[StringComparison]::OrdinalIgnoreCase)}
+            })
+        } catch { $record.angle_diagnostic_error=$_.Exception.GetType().Name }
+    }
+    return [pscustomobject]$record
+}
+
 function Check-Page([string]$Name, $Page) {
     $ready = Wait-QaPage $run @($Page) $TimeoutSeconds (Join-Path $Evidence "$Name.png")
     $requests = $fixture.Count($Page.route)
@@ -132,6 +201,8 @@ try {
 } catch {
     $result.status = 'fail'
     $result.error = $_.Exception.Message
+    try { $result.failure_metadata=Get-SessionFailureMetadata $run $fixture $pages $exe $profile }
+    catch { $result.diagnostic_error=$_.Exception.GetType().Name }
     throw
 } finally {
     try { if ($run) { Close-QaProcess $run } } finally { try {
