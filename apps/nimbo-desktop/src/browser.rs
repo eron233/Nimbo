@@ -1073,7 +1073,7 @@ impl Browser {
                     view.set_hidpi_scale_factor(euclid::Scale::new(scale));
                 }
             },
-            WindowEvent::ThemeChanged(theme) => self.apply_page_theme(Some(theme)),
+            WindowEvent::ThemeChanged(theme) => self.apply_page_theme(Some(*theme)),
             _ => {},
         }
         if self.pointer_event(&event) {
