@@ -84,6 +84,8 @@ pub struct State {
     pub file_path: String,
     pub find: Option<Find>,
     pub icons: HashMap<TabId, egui::TextureHandle>,
+    /// The new tab mark and the pixel side it was drawn at.
+    pub logo: Option<(usize, egui::TextureHandle)>,
     #[cfg(windows)]
     pub credentials: Option<Vec<nimbo_vault::management::CredentialKey>>,
     #[cfg(windows)]
@@ -770,8 +772,10 @@ fn unavailable(ui: &mut Ui, tab: &Tab<WebView>, host: &str, verdict: Option<Verd
 
 fn new_tab(ui: &mut Ui, state: &mut State, model: &Model<'_>, actions: &mut Vec<Action>) {
     ui.vertical_centered(|ui| {
-        ui.add_space(ui.available_height() * 0.18);
-        ui.label(RichText::new("Nimbo").size(52.0).strong().color(ui.visuals().hyperlink_color));
+        ui.add_space(ui.available_height() * 0.14);
+        logo(ui, state, 72.0);
+        ui.add_space(10.0);
+        ui.label(RichText::new("Nimbo").size(40.0).strong());
         ui.weak(if model.profile.is_private() { "Janela privada: nada fica salvo ao fechar." } else { "Seu navegador. Seus recursos. Seus dados." });
         ui.add_space(22.0);
         let width = 560.0_f32.min(ui.available_width());
@@ -796,6 +800,20 @@ fn new_tab(ui: &mut Ui, state: &mut State, model: &Model<'_>, actions: &mut Vec<
             }
         });
     });
+}
+
+/// The Nimbo mark, redrawn only when the display scale changes.
+fn logo(ui: &mut Ui, state: &mut State, side: f32) {
+    let pixels = nimbo::logo::clamp_side((side * ui.pixels_per_point()).round() as usize);
+    if state.logo.as_ref().is_none_or(|(drawn, _)| *drawn != pixels) {
+        let (drawn, rgba) = nimbo::logo::rgba(pixels);
+        let colors = rgba.chunks_exact(4).map(|c| Color32::from_rgba_premultiplied(c[0], c[1], c[2], c[3])).collect();
+        let texture = ui.ctx().load_texture("nimbo-logo", egui::ColorImage::new([drawn, drawn], colors), egui::TextureOptions::LINEAR);
+        state.logo = Some((drawn, texture));
+    }
+    if let Some((_, texture)) = &state.logo {
+        ui.add(egui::Image::new((texture.id(), Vec2::splat(side))));
+    }
 }
 
 fn history(ui: &mut Ui, state: &mut State, model: &Model<'_>, actions: &mut Vec<Action>) {

@@ -28,9 +28,10 @@ static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Theme {
-    #[default]
     System,
     Light,
+    /// Nimbo is dark unless the user picks otherwise.
+    #[default]
     Dark,
 }
 
@@ -53,7 +54,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            theme: Theme::System,
+            theme: Theme::Dark,
             accent: [37, 99, 235],
             search: SearchEngine::default(),
             show_bookmarks_bar: true,
@@ -1134,10 +1135,19 @@ mod tests {
     }
 
     #[test]
+    fn new_profiles_are_dark_and_saved_choices_are_kept() {
+        assert_eq!(Settings::default().theme, Theme::Dark);
+        let missing: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing.theme, Theme::Dark);
+        let chosen: Settings = serde_json::from_str(r#"{"theme":"System"}"#).unwrap();
+        assert_eq!(chosen.theme, Theme::System);
+    }
+
+    #[test]
     fn data_survives_reopening() {
         let dir = Temp::new("roundtrip");
         let mut p = Profile::open(&dir.0).unwrap();
-        p.settings.theme = Theme::Dark;
+        p.settings.theme = Theme::Light;
         p.settings.shield_exceptions.insert("loja.example".into());
         p.save_settings().unwrap();
         p.toggle_bookmark("Exemplo", "https://example.com/").unwrap();

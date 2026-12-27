@@ -117,6 +117,7 @@ impl Browser {
         let window = event_loop.create_window(
             crate::system::with_icon(Window::default_attributes())
                 .with_title(title)
+                .with_theme(window_theme(profile.settings.theme))
                 .with_visible(false)
                 .with_inner_size(winit::dpi::LogicalSize::new(WINDOW_SIZE.0, WINDOW_SIZE.1))
                 .with_min_inner_size(winit::dpi::LogicalSize::new(420.0, 320.0)),
@@ -137,6 +138,7 @@ impl Browser {
         let rules = ShieldRules { enabled: profile.settings.block_ads, exceptions: profile.settings.shield_exceptions.clone() };
         let host = Host::new(page_context.clone(), Shield::new(profile.filter_lists()), rules, PUBLIC_WEB);
         host.set_scale(window.scale_factor() as f32);
+        host.set_theme(engine::page_theme(profile.settings.theme, window.theme() == Some(winit::window::Theme::Dark)));
         // Only the Windows loopback lab subscribes. There is no page-side
         // IPC and no public-web download path in this experimental build.
         let download_inbox = if cfg!(windows) && !PUBLIC_WEB {
@@ -891,9 +893,20 @@ impl Browser {
     fn settings_changed(&mut self) {
         let settings = &self.profile.settings;
         ui::apply_theme(self.egui.egui_ctx(), settings.theme, settings.accent);
+        self.window.set_theme(window_theme(settings.theme));
+        self.apply_page_theme(self.window.theme());
         *self.host.rules.borrow_mut() = ShieldRules { enabled: settings.block_ads, exceptions: settings.shield_exceptions.clone() };
         let saved = self.profile.save_settings();
         self.report(saved, "salvar as configurações");
+    }
+
+    /// Tell every page, and pages opened later, which color scheme to prefer.
+    fn apply_page_theme(&self, window: Option<winit::window::Theme>) {
+        let theme = engine::page_theme(self.profile.settings.theme, window == Some(winit::window::Theme::Dark));
+        self.host.set_theme(theme);
+        for view in self.tabs.iter().filter_map(|t| t.view.as_ref()) {
+            view.notify_theme_change(theme);
+        }
     }
 
     fn page_size(&self) -> PhysicalSize<u32> {
@@ -1060,15 +1073,7 @@ impl Browser {
                     view.set_hidpi_scale_factor(euclid::Scale::new(scale));
                 }
             },
-            WindowEvent::ThemeChanged(theme) => {
-                let theme = match theme {
-                    winit::window::Theme::Light => servo::Theme::Light,
-                    winit::window::Theme::Dark => servo::Theme::Dark,
-                };
-                for view in self.tabs.iter().filter_map(|t| t.view.as_ref()) {
-                    view.notify_theme_change(theme);
-                }
-            },
+            WindowEvent::ThemeChanged(theme) => self.apply_page_theme(Some(theme)),
             _ => {},
         }
         if self.pointer_event(&event) {
@@ -1326,5 +1331,15 @@ mod tests {
             assert!(!has_room(LogicalSize::new(width, height)), "{width}x{height}");
         }
         assert!(has_room(LogicalSize::new(1920.0, 1080.0)));
+    }
+}
+
+
+/// Title bar and system controls: forced by the browser theme, or left to Windows on Sistema.
+fn window_theme(theme: profile::Theme) -> Option<winit::window::Theme> {
+    match theme {
+        profile::Theme::Dark => Some(winit::window::Theme::Dark),
+        profile::Theme::Light => Some(winit::window::Theme::Light),
+        profile::Theme::System => None,
     }
 }

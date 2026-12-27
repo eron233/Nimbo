@@ -64,6 +64,8 @@ pub struct Host {
     events: RefCell<Vec<Event>>,
     last_input: Cell<Option<Instant>>,
     scale: Cell<f32>,
+    /// Color scheme pages are told to prefer; Servo assumes light until told.
+    theme: Cell<servo::Theme>,
     /// Lets the delegate hand itself to views created by pages.
     this: Weak<Host>,
 }
@@ -78,6 +80,7 @@ impl Host {
             events: RefCell::default(),
             last_input: Cell::new(None),
             scale: Cell::new(1.0),
+            theme: Cell::new(servo::Theme::Light),
             this: this.clone(),
         })
     }
@@ -87,11 +90,18 @@ impl Host {
     }
 
     fn finish(self: &Rc<Self>, builder: WebViewBuilder) -> WebView {
-        builder.hidpi_scale_factor(euclid::Scale::new(self.scale.get())).delegate(self.clone()).build()
+        let view = builder.hidpi_scale_factor(euclid::Scale::new(self.scale.get())).delegate(self.clone()).build();
+        view.notify_theme_change(self.theme.get());
+        view
     }
 
     pub fn set_scale(&self, scale: f32) {
         self.scale.set(scale);
+    }
+
+    /// Color scheme for views created from now on. Existing views must be notified by the caller.
+    pub fn set_theme(&self, theme: servo::Theme) {
+        self.theme.set(theme);
     }
 
     /// Record a click or key press sent to a page.
@@ -370,4 +380,31 @@ pub fn start(options: EngineOptions, waker: Box<dyn EventLoopWaker>, host: &Rc<H
         .build();
     servo.set_delegate(Rc::new(Background(Rc::downgrade(host))));
     servo
+}
+
+
+/// Color scheme pages should prefer (`prefers-color-scheme`): the browser's own choice,
+/// or the system's when the user left it on Sistema.
+pub fn page_theme(choice: crate::profile::Theme, system_dark: bool) -> servo::Theme {
+    use crate::profile::Theme;
+    match choice {
+        Theme::Dark => servo::Theme::Dark,
+        Theme::Light => servo::Theme::Light,
+        Theme::System if system_dark => servo::Theme::Dark,
+        Theme::System => servo::Theme::Light,
+    }
+}
+
+#[cfg(test)]
+mod page_theme_tests {
+    use super::page_theme;
+    use crate::profile::Theme;
+
+    #[test]
+    fn pages_follow_the_browser_theme_and_the_system_only_when_asked() {
+        assert_eq!(page_theme(Theme::Dark, false), servo::Theme::Dark);
+        assert_eq!(page_theme(Theme::Light, true), servo::Theme::Light);
+        assert_eq!(page_theme(Theme::System, true), servo::Theme::Dark);
+        assert_eq!(page_theme(Theme::System, false), servo::Theme::Light);
+    }
 }
