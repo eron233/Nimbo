@@ -459,6 +459,55 @@ mod tests {
         assert_eq!(answer(Request::StartupImport, Vec::new(), &mut context).0, Response::Cancelled);
     }
 
+    fn chosen_download(dir: &Path, name: &str, limit: u64) -> Context {
+        std::fs::create_dir_all(dir).unwrap();
+        let approved = nimbo::downloads::DownloadOffer::new(name).confirm(&dir.join(name), limit).unwrap();
+        Context { profile: None, child_process: 0, startup_import: None, download: Some(Download::Chosen(approved)) }
+    }
+
+    fn test_dir(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("nimbo-broker-{name}-{}", std::process::id()))
+    }
+
+    #[test]
+    fn a_brokered_download_is_written_chunk_by_chunk() {
+        let dir = test_dir("download");
+        let mut context = chosen_download(&dir, "arquivo.txt", 1024);
+        assert_eq!(answer(Request::DownloadBegin { expected: Some(10) }, Vec::new(), &mut context).0, Response::Saved);
+        assert_eq!(answer(Request::DownloadChunk, b"01234".to_vec(), &mut context).0, Response::Saved);
+        assert_eq!(answer(Request::DownloadChunk, b"56789".to_vec(), &mut context).0, Response::Saved);
+        assert_eq!(
+            answer(Request::DownloadFinish, Vec::new(), &mut context).0,
+            Response::Downloaded { bytes: 10, cleanup_warning: false },
+        );
+        assert_eq!(std::fs::read(dir.join("arquivo.txt")).unwrap(), b"0123456789");
+        assert!(context.download.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_brokered_download_keeps_its_limits_and_order() {
+        let dir = test_dir("limits");
+        // Bytes before the response started, or a declared size over the limit, are refused.
+        let mut context = chosen_download(&dir, "grande.bin", 4);
+        assert!(matches!(answer(Request::DownloadChunk, b"x".to_vec(), &mut context).0, Response::Failed(_)));
+        assert!(matches!(answer(Request::DownloadBegin { expected: Some(5) }, Vec::new(), &mut context).0, Response::Failed(_)));
+        // A short body is not published, and cancelling leaves nothing behind.
+        let mut context = chosen_download(&dir, "curto.bin", 4);
+        answer(Request::DownloadBegin { expected: Some(4) }, Vec::new(), &mut context);
+        answer(Request::DownloadChunk, b"ab".to_vec(), &mut context);
+        assert!(matches!(answer(Request::DownloadFinish, Vec::new(), &mut context).0, Response::Failed(_)));
+        assert!(!dir.join("curto.bin").exists());
+        let mut context = chosen_download(&dir, "cancelado.bin", 4);
+        answer(Request::DownloadBegin { expected: None }, Vec::new(), &mut context);
+        answer(Request::DownloadChunk, b"ab".to_vec(), &mut context);
+        assert_eq!(answer(Request::DownloadCancel, Vec::new(), &mut context).0, Response::Saved);
+        assert!(!dir.join("cancelado.bin").exists());
+        // A finish with no download is refused.
+        assert!(matches!(answer(Request::DownloadFinish, Vec::new(), &mut context).0, Response::Failed(_)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn existing_files_are_never_replaced() {
         let dir = std::env::temp_dir().join(format!("nimbo-broker-test-{}", std::process::id()));
