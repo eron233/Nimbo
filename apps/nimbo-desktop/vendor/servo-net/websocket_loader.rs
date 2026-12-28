@@ -336,7 +336,7 @@ pub(crate) async fn start_websocket(
 
     let url = client.url();
     let mut net_url = client.url().into_url();
-    if !nimbo_loopback::LOCKED {
+    if !nimbo_loopback::locked() {
         let host = replace_host(url.host_str().ok_or_else(|| Error::Url(UrlError::NoHostName))?);
         net_url
             .set_host(Some(&host))
@@ -354,7 +354,7 @@ pub(crate) async fn start_websocket(
     // cancellation, so a stalled handshake cannot retain the DOM callback.
     let connection = async {
         let hostname = domain.to_string();
-        let try_socket = if nimbo_loopback::LOCKED {
+        let try_socket = if nimbo_loopback::locked() {
             connect_nimbo_loopback(&hostname, port).await
         } else {
             TcpStream::connect((&*hostname, port)).await

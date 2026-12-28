@@ -219,7 +219,7 @@ fn answer(mut stream: TcpStream, html: &str, gets: &AtomicUsize) {
 /// Run each graphics category in a fresh instance of this test executable.
 /// A failed Canvas backend must not hide CSS/SVG results or core network tests.
 pub(super) fn all() {
-    assert!(!nimbo::gate::PUBLIC_WEB, "graphics QA must remain loopback-only");
+    assert!(!nimbo::gate::public_web(), "graphics QA must remain loopback-only");
     let executable = std::env::current_exe().expect("locate this test executable");
     let mut failures = Vec::new();
     for case in [Case::Css, Case::Canvas, Case::Svg, Case::SvgNoXmlns] {
@@ -239,7 +239,7 @@ pub(super) fn all() {
 
 pub(super) fn exercise(name: &str) {
     let case = Case::parse(name).expect("unknown graphics contract");
-    assert!(!nimbo::gate::PUBLIC_WEB, "graphics QA must remain loopback-only");
+    assert!(!nimbo::gate::public_web(), "graphics QA must remain loopback-only");
     let fixture = Fixture::start(case.html());
     let context = Rc::new(SoftwareRenderingContext::new(PhysicalSize::new(320, 240)).unwrap());
     context.make_current().unwrap();

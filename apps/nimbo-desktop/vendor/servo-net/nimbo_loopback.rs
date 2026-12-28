@@ -2,9 +2,23 @@
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
-/// The laboratory connector is deliberately closed to external networks until
-/// the process sandbox and network broker are integrated and approved.
-pub(crate) const LOCKED: bool = true;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The laboratory connector is closed to external networks unless the embedder
+/// has proven that this process runs inside the Windows AppContainer sandbox.
+static PUBLIC_NETWORK: AtomicBool = AtomicBool::new(false);
+
+/// True while only numeric loopback connections are allowed (the default).
+pub(crate) fn locked() -> bool {
+    !PUBLIC_NETWORK.load(Ordering::Acquire)
+}
+
+/// Opens ordinary DNS and public connections for the rest of this process.
+/// One way: there is no call to close it again. The embedder calls this only
+/// after verifying that the operating system confines the whole process.
+pub fn allow_public_network() {
+    PUBLIC_NETWORK.store(true, Ordering::Release);
+}
 
 pub(crate) fn targets(host: &str, port: u16) -> io::Result<([SocketAddr; 2], usize)> {
     let denied = || io::Error::new(io::ErrorKind::PermissionDenied, "Nimbo laboratory only permits loopback connections");
@@ -44,8 +58,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn laboratory_transport_remains_locked() {
-        assert!(LOCKED);
+    fn laboratory_transport_is_locked_by_default() {
+        assert!(locked());
     }
 
     #[test]

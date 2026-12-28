@@ -1,10 +1,29 @@
 //! Decides which addresses the engine may contact.
 //!
 //! Servo 0.9 offers no usable content process sandbox (see `engine::start`), so public sites
-//! stay locked unless the build opts in with the `public-web` feature.
+//! stay locked unless the whole browser runs inside the Windows AppContainer sandbox
+//! (`src/sandbox.rs`), or the build opts in with the experimental `public-web` feature.
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use url::{Host, Url};
 
-pub const PUBLIC_WEB: bool = cfg!(feature = "public-web");
+static ISOLATED: AtomicBool = AtomicBool::new(false);
+
+/// Records that the operating system confines this whole process. Call only after checking
+/// the process token itself, never on the word of an argument or variable.
+pub fn mark_isolated() {
+    ISOLATED.store(true, Ordering::Release);
+}
+
+/// Whether this process was confirmed to run inside the sandbox.
+pub fn isolated() -> bool {
+    ISOLATED.load(Ordering::Acquire)
+}
+
+/// Whether public sites may be opened by this process.
+pub fn public_web() -> bool {
+    cfg!(feature = "public-web") || isolated()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {

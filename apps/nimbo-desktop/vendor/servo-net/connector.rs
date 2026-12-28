@@ -79,7 +79,7 @@ impl Service<Destination> for ServoHttpConnector {
         std::pin::Pin<Box<dyn Future<Output = Result<TokioIo<TcpStream>, ConnectionError>> + Send>>;
 
     fn call(&mut self, dest: Destination) -> Self::Future {
-        if nimbo_loopback::LOCKED {
+        if nimbo_loopback::locked() {
             return Box::pin(async move {
                 let connect = async {
                     let host = dest.host().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing host"))?;
@@ -671,7 +671,7 @@ impl Service<Destination> for ProxyConnector {
     }
 
     fn call(&mut self, req: Destination) -> Self::Future {
-        if nimbo_loopback::LOCKED {
+        if nimbo_loopback::locked() {
             // In the laboratory, bypass both proxy tunnel negotiation and proxy
             // exceptions. The actual connector rejects every non-loopback target.
             return Box::pin(self.client.call(req).map_err(|error| ConnectionError::ProxyError(BoxError::from(error))));

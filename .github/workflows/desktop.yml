@@ -22,6 +22,10 @@ jobs:
     env:
       # Assembled by the aws-lc project; avoids requiring NASM on the runner.
       AWS_LC_SYS_PREBUILT_NASM: 1
+      # The QA below uses loopback fixtures, which the sandbox denies by design, so it runs
+      # the unsandboxed laboratory mode. windows/sandbox-smoke.ps1 removes this to test the
+      # sandboxed browser itself.
+      NIMBO_SEM_ISOLAMENTO: 1
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -112,6 +116,14 @@ jobs:
         id: render_contract
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         run: cargo +1.95.0 test --release --locked --test engine -- --render-contract
+      - name: Prove the sandbox denies files, this computer, the local network and programs
+        id: sandbox_attacks
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: ./windows/sandbox-smoke.ps1 -Attacks
+      - name: Open a public site in the sandboxed browser
+        id: sandbox_public
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: ./windows/sandbox-smoke.ps1 -PublicSite
       - name: Record independent Windows QA outcomes
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         shell: pwsh
@@ -126,6 +138,8 @@ jobs:
           QA_ENGINE: ${{ steps.engine.outcome }}
           QA_TLS_ENGINE: ${{ steps.tls_engine.outcome }}
           QA_RENDER_CONTRACT: ${{ steps.render_contract.outcome }}
+          QA_SANDBOX_ATTACKS: ${{ steps.sandbox_attacks.outcome }}
+          QA_SANDBOX_PUBLIC: ${{ steps.sandbox_public.outcome }}
         run: |
           $outcomes = [ordered]@{
             smoke = $env:QA_SMOKE
@@ -138,6 +152,8 @@ jobs:
             engine = $env:QA_ENGINE
             tls_engine = $env:QA_TLS_ENGINE
             render_contract = $env:QA_RENDER_CONTRACT
+            sandbox_attacks = $env:QA_SANDBOX_ATTACKS
+            sandbox_public_site = $env:QA_SANDBOX_PUBLIC
           }
           New-Item -ItemType Directory -Force target/smoke | Out-Null
           [ordered]@{schema=1; sha=$env:GITHUB_SHA; outcomes=$outcomes} |

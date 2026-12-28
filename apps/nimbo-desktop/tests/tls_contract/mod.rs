@@ -344,7 +344,7 @@ fn script(servo: &Servo, host: &Rc<Host>, view: &WebView, code: &str) -> JSValue
 
 pub(super) fn exercise() {
     assert!(
-        !nimbo::gate::PUBLIC_WEB,
+        !nimbo::gate::public_web(),
         "TLS fixture must never run with public browsing enabled"
     );
     let fixture = Fixture::start();

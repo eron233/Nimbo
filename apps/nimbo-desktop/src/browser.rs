@@ -7,7 +7,7 @@ use euclid::{Point2D, Rect, Size2D};
 use nimbo::address::{Destination, Page};
 use nimbo::download_response::{DownloadCompletion, DownloadInbox, PendingDownload, MAX_BYTES};
 use nimbo::engine::{self, EngineOptions, Event, Host, ShieldRules};
-use nimbo::gate::{PUBLIC_WEB, Verdict};
+use nimbo::gate::{self, Verdict};
 use nimbo::profile::{self, Profile};
 use nimbo::shield::Shield;
 use nimbo::tabs::{TabId, Tabs};
@@ -136,18 +136,19 @@ impl Browser {
         egui.set_max_texture_side(painter.max_texture_side());
 
         let rules = ShieldRules { enabled: profile.settings.block_ads, exceptions: profile.settings.shield_exceptions.clone() };
-        let host = Host::new(page_context.clone(), Shield::new(profile.filter_lists()), rules, PUBLIC_WEB);
+        let host = Host::new(page_context.clone(), Shield::new(profile.filter_lists()), rules, gate::public_web());
         host.set_scale(window.scale_factor() as f32);
         host.set_theme(engine::page_theme(profile.settings.theme, window.theme() == Some(winit::window::Theme::Dark)));
         // Only the Windows loopback lab subscribes. There is no page-side
         // IPC and no public-web download path in this experimental build.
-        let download_inbox = if cfg!(windows) && !PUBLIC_WEB {
+        let download_inbox = if cfg!(windows) && !gate::public_web() {
             let proxy = proxy.clone();
             DownloadInbox::subscribe_with_waker(move || {
                 let _ = proxy.send_event(Wake::Download);
             }).ok()
         } else { None };
-        let options = EngineOptions { data: profile.dir().map(|d| d.join("engine")), multiprocess: true };
+        // Inside the sandbox the job allows one process, so pages run in this one.
+        let options = EngineOptions { data: profile.dir().map(|d| d.join("engine")), multiprocess: !gate::isolated() };
         let servo = engine::start(options, Box::new(Waker(proxy.clone())), &host);
 
         let mut tabs = Tabs::default();
@@ -720,7 +721,7 @@ impl Browser {
             view.id() == offer.source_webview()
         })).map(|tab| tab.id);
         let Some(tab) = tab else { return };
-        if offer.expired() || PUBLIC_WEB || !url::Url::parse(offer.source_url()).is_ok_and(|url| {
+        if offer.expired() || gate::public_web() || !url::Url::parse(offer.source_url()).is_ok_and(|url| {
             self.host.verdict(&url) == Verdict::Allow
         }) {
             offer.reject();
@@ -742,7 +743,7 @@ impl Browser {
     // authorize a response from the old tab.
     #[cfg(windows)]
     fn download_consent_valid(&self, tab: TabId, offer: &PendingDownload) -> bool {
-        !PUBLIC_WEB && !offer.expired()
+        !gate::public_web() && !offer.expired()
             && self.download_source_exists(tab, offer.source_webview())
             && self.tabs.active().map(|entry| entry.id) == Some(tab)
             && url::Url::parse(offer.source_url()).is_ok_and(|url| self.host.verdict(&url) == Verdict::Allow)

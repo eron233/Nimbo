@@ -6,6 +6,8 @@ mod arguments;
 mod browser;
 mod input;
 mod native_file_dialog;
+#[cfg(windows)]
+mod sandbox;
 mod system;
 mod ui;
 #[cfg(windows)]
@@ -80,15 +82,15 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
         servo::run_content_process(token.clone());
         return Ok(());
     }
+    #[cfg(windows)]
+    let (args, sandbox_warning) = isolate(args)?;
+    #[cfg(not(windows))]
+    let sandbox_warning: Option<String> = None;
     let args = arguments(args.into_iter())?;
-    if !system::end_pages_with_browser() {
+    if !nimbo::gate::isolated() && !system::end_pages_with_browser() {
         eprintln!("Nimbo: as páginas podem continuar abertas se o navegador for encerrado à força");
     }
-    let dir = if args.private {
-        None
-    } else {
-        Some(args.profile.or_else(profile::default_dir).ok_or("não foi possível localizar a pasta de perfil; use --profile")?)
-    };
+    let dir = profile_dir(&args)?;
     // Acquire before Profile::open (which may repair persisted files) and
     // drop after App/Browser/Servo. A private or content process never locks.
     #[cfg(windows)]
@@ -98,6 +100,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
         None => Profile::private(),
         Some(dir) => Profile::open(dir).map_err(|e| format!("não foi possível abrir o perfil em {}: {e}", dir.display()))?,
     };
+    profile.warnings.extend(sandbox_warning);
     if let Some(source) = &args.import_history {
         let result = profile.import_chrome_history(source)
             .map_err(|error| format!("Não foi possível importar o histórico: {error}"))?;
@@ -111,6 +114,72 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
     let mut app = App { proxy: event_loop.create_proxy(), start: Some((profile, open)), browser: None, error: None };
     event_loop.run_app(&mut app)?;
     app.error.map_or(Ok(()), Err)
+}
+
+fn profile_dir(args: &arguments::Arguments) -> Result<Option<std::path::PathBuf>, Box<dyn Error>> {
+    if args.private {
+        return Ok(None);
+    }
+    Ok(Some(args.profile.clone().or_else(profile::default_dir).ok_or("não foi possível localizar a pasta de perfil; use --profile")?))
+}
+
+/// Decides this process's role on Windows. The first `nimbo.exe` is a broker: it starts the
+/// browser in its sandbox, waits for it and exits with its code, never returning here. The
+/// browser it starts proves from its own token that it is contained before opening the
+/// internet. Returns the arguments left for the browser and, when the sandbox could not be
+/// prepared, a warning for it to show.
+#[cfg(windows)]
+fn isolate(mut args: Vec<String>) -> Result<(Vec<String>, Option<String>), Box<dyn Error>> {
+    if args.first().is_some_and(|a| a == sandbox::CHILD_FLAG) {
+        args.remove(0);
+        if !sandbox::contained() {
+            return Err("o processo isolado não está no contêiner do Windows; nada foi aberto".into());
+        }
+        if sandbox::is_attack(&args) {
+            std::process::exit(sandbox::attack(&args[1..]) as i32);
+        }
+        nimbo::gate::mark_isolated();
+        net::allow_public_network();
+        return Ok((args, None));
+    }
+    if args.first().is_some_and(|a| a == sandbox::SELFTEST_FLAG) {
+        let report = args.get(1).ok_or("--testar-isolamento precisa do caminho do relatório")?;
+        let passed = sandbox::selftest(std::path::Path::new(report))?;
+        std::process::exit(if passed { 0 } else { 2 });
+    }
+    if sandbox::unsandboxed_requested() {
+        return Ok((args, None));
+    }
+    let parsed = arguments(args.clone().into_iter())?;
+    let dir = profile_dir(&parsed)?;
+    // The sandboxed browser cannot read the user's files, so a history file named on the
+    // command line is copied into its profile first and removed once it closes.
+    let mut copied = None;
+    let mut child_args = Vec::with_capacity(args.len());
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        child_args.push(arg.clone());
+        if arg == "--import-history"
+            && let (Some(source), Some(dir)) = (rest.next(), &dir)
+        {
+            let target = dir.join("Temp").join("import-history.json");
+            std::fs::create_dir_all(target.parent().unwrap_or(dir))?;
+            std::fs::copy(source, &target).map_err(|e| format!("Não foi possível ler {source}: {e}"))?;
+            child_args.push(target.to_string_lossy().into_owned());
+            copied = Some(target);
+        }
+    }
+    let result = sandbox::run(sandbox::Launch { profile: dir.as_deref(), arguments: child_args });
+    if let Some(copied) = copied {
+        let _ = std::fs::remove_file(copied);
+    }
+    match result {
+        Ok(code) => std::process::exit(code as i32),
+        Err(error) => {
+            eprintln!("Nimbo: isolamento indisponível: {error}");
+            Ok((args, Some(format!("O isolamento do Windows não pôde ser preparado ({error}). Os sites da internet continuam bloqueados nesta janela."))))
+        },
+    }
 }
 
 fn main() -> ExitCode {
