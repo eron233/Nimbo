@@ -5,7 +5,11 @@ param(
     [string]$Package = "$PSScriptRoot/../target/nimbo-windows",
     [string]$Evidence = "$PSScriptRoot/../target/smoke/download-dialog",
     [ValidateRange(15,90)][int]$StartupSeconds = 45,
-    [switch]$ExclusiveDesktop
+    [switch]$ExclusiveDesktop,
+    # Run the browser inside its AppContainer: the page and its window are in the contained
+    # child, the Save dialog and the file write are in the broker. Loopback is exempted only
+    # for each case's own container, and the exemption is removed afterwards.
+    [switch]$Sandboxed
 )
 $ErrorActionPreference = 'Stop'
 if (-not $ExclusiveDesktop) { throw 'Run only on an exclusive test desktop; pass -ExclusiveDesktop.' }
@@ -15,6 +19,75 @@ if (Get-Process nimbo -ErrorAction SilentlyContinue) {
 }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
 . "$PSScriptRoot/qa-native-picker.ps1"
+
+if ($Sandboxed) { Remove-Item Env:NIMBO_SEM_ISOLAMENTO -ErrorAction SilentlyContinue }
+if (-not ('NimboDownloadQa.Container' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+namespace NimboDownloadQa {
+    public static class Container {
+        [DllImport("userenv.dll", CharSet=CharSet.Unicode)] static extern int DeriveAppContainerSidFromAppContainerName(string name, out IntPtr sid);
+        [DllImport("advapi32.dll", CharSet=CharSet.Unicode)] static extern bool ConvertSidToStringSid(IntPtr sid, out IntPtr text);
+        [DllImport("advapi32.dll")] static extern IntPtr FreeSid(IntPtr sid);
+        [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr memory);
+        // The same name the browser derives for a profile folder (sandbox.rs, profile_hash).
+        public static string Name(string profile) {
+            var key = new StringBuilder();
+            foreach (char c in System.IO.Path.GetFullPath(profile)) {
+                key.Append(c >= 'A' && c <= 'Z' ? (char)(c + 32) : c == '/' ? '\\' : c);
+            }
+            string text = key.ToString().TrimEnd('\\');
+            ulong hash = 0xcbf29ce484222325UL;
+            foreach (char c in text) {
+                foreach (byte b in BitConverter.GetBytes((ushort)c)) { hash ^= b; hash *= 0x100000001b3UL; }
+            }
+            return "Nimbo.Perfil." + hash.ToString("x16");
+        }
+        public static string Sid(string name) {
+            IntPtr sid;
+            int result = DeriveAppContainerSidFromAppContainerName(name, out sid);
+            if (result != 0) throw new InvalidOperationException("Cannot derive the container SID: " + result);
+            try {
+                IntPtr text;
+                if (!ConvertSidToStringSid(sid, out text)) throw new InvalidOperationException("Cannot format the container SID.");
+                try { return Marshal.PtrToStringUni(text); } finally { LocalFree(text); }
+            } finally { FreeSid(sid); }
+        }
+    }
+}
+'@
+}
+
+function Set-QaLoopbackExemption([string]$Sid, [switch]$Remove) {
+    $flag = if ($Remove) { '-d' } else { '-a' }
+    $output = & CheckNetIsolation.exe LoopbackExempt $flag "-p=$Sid" 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "CheckNetIsolation failed: $output" }
+}
+
+# The window and its controls belong to the contained child the broker started.
+function Set-QaBrowserProcess($Run) {
+    if (-not $Sandboxed) { $Run.Ui = $Run.Root; $Run.UiStart = $Run.RootStart; return }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Assert-QaAlive $Run
+        $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($Run.Root.Id) AND Name='nimbo.exe'")
+        if ($children.Count -eq 1) {
+            $child = [Diagnostics.Process]::GetProcessById([int]$children[0].ProcessId)
+            $start = $child.StartTime.ToUniversalTime().Ticks
+            if ($start -lt $Run.RootStart) { throw 'The browser process predates its broker.' }
+            $Run.Ui = $child
+            $Run.UiStart = $start
+            $Run.Known[$child.Id] = $start
+            [NimboPickerQa.Native]::BrowserPid = [uint32]$child.Id
+            return
+        }
+        if ($children.Count -gt 1) { throw 'The broker started more than one browser.' }
+        Start-Sleep -Milliseconds 200
+    } while ($clock.Elapsed.TotalSeconds -lt $StartupSeconds)
+    throw 'The broker never started the sandboxed browser.'
+}
 
 if (-not ('NimboDownloadQa.Native' -as [type])) {
     Add-Type -TypeDefinition @'
@@ -180,15 +253,15 @@ function Click-OwnedElement($Element, [IntPtr]$Window, [int]$OwnerPid) {
 # AccessKit tree initialization happens before the attachment's consent timer.
 function Invoke-QaChromeControl($Run,[IntPtr]$Browser,$Element) {
     if (-not $Element -or -not $Element.Current.IsEnabled -or $Element.Current.IsOffscreen -or
-        $Element.Current.ProcessId -ne $Run.Root.Id -or
-        [NimboDownloadQa.Native]::OwnerPid($Browser) -ne $Run.Root.Id -or
+        $Element.Current.ProcessId -ne $Run.Ui.Id -or
+        [NimboDownloadQa.Native]::OwnerPid($Browser) -ne $Run.Ui.Id -or
         [NimboQa.Native]::GetForegroundWindow() -ne $Browser) {
         throw 'Exact chrome control is not safely reachable.'
     }
     $pattern=$null
     if ($Element.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)) {
         ([Windows.Automation.InvokePattern]$pattern).Invoke()
-    } else { Click-OwnedElement $Element $Browser $Run.Root.Id }
+    } else { Click-OwnedElement $Element $Browser $Run.Ui.Id }
 }
 # Before the first request, prove the original synthetic new-tab window and
 # its focused toolbar editor. Do not re-acquire an arbitrary main HWND via
@@ -196,10 +269,10 @@ function Invoke-QaChromeControl($Run,[IntPtr]$Browser,$Element) {
 function Test-QaAttachmentWindow($Run,[IntPtr]$Browser) {
     Assert-QaAlive $Run
     $Browser -ne [IntPtr]::Zero -and
-        $Run.Root.StartTime.ToUniversalTime().Ticks -eq $Run.RootStart -and
-        $Run.Root.MainWindowHandle -eq $Browser -and
-        [NimboDownloadQa.Native]::OwnerPid($Browser) -eq $Run.Root.Id -and
-        $Run.Root.MainWindowTitle -ceq 'Nova aba – Nimbo' -and
+        $Run.Ui.StartTime.ToUniversalTime().Ticks -eq $Run.UiStart -and
+        $Run.Ui.MainWindowHandle -eq $Browser -and
+        [NimboDownloadQa.Native]::OwnerPid($Browser) -eq $Run.Ui.Id -and
+        $Run.Ui.MainWindowTitle -ceq 'Nova aba – Nimbo' -and
         [NimboDownloadQa.Native]::Title($Browser) -ceq 'Nova aba – Nimbo'
 }
 
@@ -214,11 +287,11 @@ function Wait-QaAttachmentWindow($Run,$CaseResult) {
     $changes=0
     do {
         Assert-QaAlive $Run
-        if ($Run.Root.StartTime.ToUniversalTime().Ticks -ne $Run.RootStart) {
+        if ($Run.Ui.StartTime.ToUniversalTime().Ticks -ne $Run.UiStart) {
             throw 'Synthetic browser process identity changed during startup.'
         }
         $observations++
-        $current=$Run.Root.MainWindowHandle
+        $current=$Run.Ui.MainWindowHandle
         if (Test-QaAttachmentWindow $Run $current) {
             if ($current -eq $candidate) {
                 $stable++
@@ -247,7 +320,7 @@ function Test-QaAttachmentAddressFocus($Run,[IntPtr]$Browser) {
         [NimboQa.Native]::GetForegroundWindow() -ne $Browser) { return $false }
     try {
         $focused=[Windows.Automation.AutomationElement]::FocusedElement
-        if (-not $focused -or $focused.Current.ProcessId -ne $Run.Root.Id -or
+        if (-not $focused -or $focused.Current.ProcessId -ne $Run.Ui.Id -or
             $focused.Current.ControlType -ne [Windows.Automation.ControlType]::Edit -or
             -not $focused.Current.HasKeyboardFocus -or -not $focused.Current.IsEnabled -or
             $focused.Current.IsOffscreen) { return $false }
@@ -259,7 +332,7 @@ function Test-QaAttachmentAddressFocus($Run,[IntPtr]$Browser) {
         $items=$root.FindAll([Windows.Automation.TreeScope]::Descendants,$condition)
         if ($items.Count -ne 1) { return $false }
         $menu=$items[0].Current
-        if ($menu.ProcessId -ne $Run.Root.Id -or $menu.IsOffscreen -or -not $menu.IsEnabled) { return $false }
+        if ($menu.ProcessId -ne $Run.Ui.Id -or $menu.IsOffscreen -or -not $menu.IsEnabled) { return $false }
         $edit=$focused.Current.BoundingRectangle
         $button=$menu.BoundingRectangle
         return ($edit.Width -gt 0 -and $edit.Height -gt 0 -and $button.Width -gt 0 -and $button.Height -gt 0 -and
@@ -279,9 +352,9 @@ function Start-QaAttachmentNavigation($Run,[IntPtr]$Browser,[string]$Url,$Fixtur
     $ready=$false
     do {
         Assert-QaAlive $Run
-        if ($Run.Root.MainWindowHandle -ne $Browser -or
-            [NimboDownloadQa.Native]::OwnerPid($Browser) -ne $Run.Root.Id -or
-            $Run.Root.StartTime.ToUniversalTime().Ticks -ne $Run.RootStart) {
+        if ($Run.Ui.MainWindowHandle -ne $Browser -or
+            [NimboDownloadQa.Native]::OwnerPid($Browser) -ne $Run.Ui.Id -or
+            $Run.Ui.StartTime.ToUniversalTime().Ticks -ne $Run.UiStart) {
             throw 'Original synthetic new-tab HWND changed before any navigation input.'
         }
         if (Test-QaAttachmentWindow $Run $Browser) {
@@ -332,7 +405,7 @@ function Is-OwnedSaveDialog([IntPtr]$Dialog,[IntPtr]$Browser,[int]$OwnerPid) {
 # native file dialog's file listings. This makes AccessKit failures actionable.
 function Get-QaOfferDiagnostics($Run,[IntPtr]$Browser,[string]$Url) {
     try {
-        if ([NimboDownloadQa.Native]::OwnerPid($Browser) -ne $Run.Root.Id) {
+        if ([NimboDownloadQa.Native]::OwnerPid($Browser) -ne $Run.Ui.Id) {
             return [pscustomobject]@{error='Browser HWND no longer owned'}
         }
         $root = [Windows.Automation.AutomationElement]::FromHandle($Browser)
@@ -347,7 +420,7 @@ function Get-QaOfferDiagnostics($Run,[IntPtr]$Browser,[string]$Url) {
             }
         )
         $source = Find-Element $Browser "Origem: $Url"
-        [pscustomobject]@{title=$Run.Root.MainWindowTitle;button_count=$buttons.Count;source_found=[bool]$source;buttons=$details}
+        [pscustomobject]@{title=$Run.Ui.MainWindowTitle;button_count=$buttons.Count;source_found=[bool]$source;buttons=$details}
     } catch {
         [pscustomobject]@{error=$_.Exception.Message}
     }
@@ -364,7 +437,7 @@ function Assert-QaOfferLive($Fixture,[string]$Route) {
 
 function Test-DownloadSuggestion($Run,[IntPtr]$Browser,[string]$Suggestion) {
     if ($Suggestion -cnotmatch '^nimbo-qa-[0-9a-f]{12}$' -or
-        [NimboDownloadQa.Native]::OwnerPid($Browser) -ne $Run.Root.Id -or
+        [NimboDownloadQa.Native]::OwnerPid($Browser) -ne $Run.Ui.Id -or
         [NimboQa.Native]::GetForegroundWindow() -ne $Browser) { return $false }
     $root=[Windows.Automation.AutomationElement]::FromHandle($Browser)
     $condition=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Text)
@@ -372,7 +445,7 @@ function Test-DownloadSuggestion($Run,[IntPtr]$Browser,[string]$Suggestion) {
     $matches=0
     for ($i=0;$i -lt [Math]::Min($items.Count,256);$i++) {
         $c=$items[$i].Current
-        if ($c.ProcessId -eq $Run.Root.Id -and -not $c.IsOffscreen -and
+        if ($c.ProcessId -eq $Run.Ui.Id -and -not $c.IsOffscreen -and
             $c.Name -and $c.Name.StartsWith('Aba: ',[StringComparison]::Ordinal) -and
             $c.Name.EndsWith(" · arquivo sugerido: $Suggestion",[StringComparison]::Ordinal)) { $matches++ }
     }
@@ -544,6 +617,7 @@ try {
         $script:caseDiagnostic=$null
         $run=$null
         $folder=$null
+        $exemptSid=$null
         $browser=[IntPtr]::Zero
         try {
             if (Get-Process nimbo -ErrorAction SilentlyContinue) {
@@ -560,7 +634,13 @@ try {
             $url = "http://127.0.0.1:$($fixture.Port)/$case"
             New-Item -ItemType Directory -Path $profile | Out-Null
             [IO.File]::WriteAllText((Join-Path $profile 'settings.json'),'{"show_bookmarks_bar":false,"restore_session":false}',[Text.UTF8Encoding]::new($false))
+            if ($Sandboxed) {
+                $exemptSid = [NimboDownloadQa.Container]::Sid([NimboDownloadQa.Container]::Name($profile))
+                Set-QaLoopbackExemption $exemptSid
+                $caseResult.sandboxed = $true
+            }
             $run = Start-QaProcess $exe @('--profile',$profile,'nimbo://newtab') $profile
+            Set-QaBrowserProcess $run
             $caseResult.stage='wait-stable-new-tab-window'
             $browser = Wait-QaAttachmentWindow $run $caseResult
             $caseResult.stage='navigate-local-attachment'
@@ -659,6 +739,10 @@ try {
                 $caseResult.cleanup_error=$_.Exception.Message
             } finally {
                 $run=$null
+                if ($exemptSid) {
+                    try { Set-QaLoopbackExemption $exemptSid -Remove }
+                    catch { $caseResult.status='fail'; $caseResult.cleanup_error=$_.Exception.Message }
+                }
                 $caseResult.requests=$fixture.Count("/$case")
                 $result.cases.Add([pscustomobject]$caseResult)
             }

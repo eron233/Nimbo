@@ -61,9 +61,12 @@ namespace NimboPickerQa {
             }
             return false;
         }
+        // Inside the sandbox the browser window belongs to the contained process while the
+        // broker, the given pid, shows the dialog. Zero means both are the same process.
+        public static uint BrowserPid = 0;
         public static bool OwnedDialog(IntPtr dialog,IntPtr browser,uint pid,string title) {
             if (dialog==IntPtr.Zero || browser==IntPtr.Zero || dialog==browser || Pid(dialog)!=pid ||
-                Pid(browser)!=pid || GetWindow(dialog,4)!=browser || GetForegroundWindow()!=dialog ||
+                Pid(browser)!=(BrowserPid!=0 ? BrowserPid : pid) || GetWindow(dialog,4)!=browser || GetForegroundWindow()!=dialog ||
                 ClassName(dialog)!="#32770" || !IsWindowVisible(dialog)) return false;
             var text=new StringBuilder(512);
             GetWindowText(dialog,text,text.Capacity);

@@ -317,7 +317,7 @@ fn answer(request: Request, data: Vec<u8>, context: &mut Context) -> (Response, 
                         context.download = Some(Download::Chosen(approved));
                         (Response::Saved, Vec::new())
                     },
-                    Err(_) => (Response::Failed("Destino inválido ou já existente. Nenhum arquivo foi substituído.".into()), Vec::new()),
+                    Err(_) => (Response::Failed("Destino inválido, já existente ou oferta expirada. Nenhum arquivo foi substituído.".into()), Vec::new()),
                 },
                 Ok(None) => (Response::Cancelled, Vec::new()),
                 Err(error) => (Response::Failed(error.to_string()), Vec::new()),
