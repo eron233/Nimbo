@@ -5,7 +5,10 @@ param(
     [string]$Package = "$PSScriptRoot/../target/nimbo-windows",
     [string]$Evidence = "$PSScriptRoot/../target/smoke/import-dialog",
     [ValidateRange(10,90)][int]$TimeoutSeconds = 30,
-    [switch]$ExclusiveDesktop
+    [switch]$ExclusiveDesktop,
+    # Run the browser inside its AppContainer: Settings is drawn by the contained child, the
+    # Open dialog is the broker's, which reads the file and hands its bytes over.
+    [switch]$Sandboxed
 )
 $ErrorActionPreference = 'Stop'
 if (-not $ExclusiveDesktop) { throw 'Run only on an exclusive test desktop; pass -ExclusiveDesktop.' }
@@ -13,6 +16,15 @@ if (-not $ExclusiveDesktop) { throw 'Run only on an exclusive test desktop; pass
 if (Get-Process nimbo -ErrorAction SilentlyContinue) { throw 'An existing Nimbo process is running; no QA input will be sent.' }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
 . "$PSScriptRoot/qa-native-picker.ps1"
+. "$PSScriptRoot/qa-sandbox.ps1"
+if ($Sandboxed) { Remove-Item Env:NIMBO_SEM_ISOLAMENTO -ErrorAction SilentlyContinue }
+
+function Start-QaBrowser([string[]]$Arguments, [string]$Profile) {
+    $run = Start-QaProcess $exe $Arguments $Profile
+    if ($Sandboxed) { Set-QaSandboxedBrowser $run $TimeoutSeconds }
+    else { $run.Ui = $run.Root; $run.UiStart = $run.RootStart }
+    return $run
+}
 if (-not ('NimboImportQa.Native' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
@@ -72,8 +84,8 @@ function Wait-Settings($Run) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     do {
         Assert-QaAlive $Run
-        $Run.Root.Refresh()
-        if ($Run.Root.MainWindowTitle -like 'Configurações*' -and $Run.Root.MainWindowHandle -ne [IntPtr]::Zero) {
+        $Run.Ui.Refresh()
+        if ($Run.Ui.MainWindowTitle -like 'Configurações*' -and $Run.Ui.MainWindowHandle -ne [IntPtr]::Zero) {
             return Focus-QaWindow $Run
         }
         Start-Sleep -Milliseconds 150
@@ -101,7 +113,7 @@ function Save-QaPickerDiagnostic($Run, [IntPtr]$Window, [string]$TargetName) {
     # Capture ONLY the verified synthetic browser Settings window, never the
     # file picker or the surrounding desktop. No user profile was opened.
     if ([NimboQa.Native]::GetForegroundWindow() -ne $Window -or
-        [NimboImportQa.Native]::OwnerPid($Window) -ne $Run.Root.Id -or
+        [NimboImportQa.Native]::OwnerPid($Window) -ne $Run.Ui.Id -or
         [NimboImportQa.Native]::Title($Window) -notlike 'Configurações*') { return }
     $names=@('Importar favoritos do Chrome e do Edge','Importar favoritos de um arquivo HTML',
              'Importar histórico do Chrome (JSON)','Exportar favoritos (HTML)','Exportar histórico (JSON)')
@@ -152,7 +164,7 @@ function Open-QaPicker($Run, [IntPtr]$Window, [string]$Name, [string]$Title, [sw
         throw "The import button '$Name' is $reason."
     }
     if ([NimboQa.Native]::GetForegroundWindow() -ne $Window -or
-        [NimboImportQa.Native]::OwnerPid($Window) -ne $Run.Root.Id -or
+        [NimboImportQa.Native]::OwnerPid($Window) -ne $Run.Ui.Id -or
         [NimboImportQa.Native]::Title($Window) -notlike 'Configurações*') {
         throw 'The exact Settings window is no longer foreground.'
     }
@@ -312,7 +324,7 @@ function Select-QaFixture($Run, [IntPtr]$Window, [IntPtr]$Dialog, [string]$Title
 }
 
 try {
-    $run = Start-QaProcess $exe @('--profile',$profile,'nimbo://settings') $profile
+    $run = Start-QaBrowser @('--profile',$profile,'nimbo://settings') $profile
     $window = Wait-Settings $run
     $before = Get-HistoryFingerprint $profile
     $dialog = Open-QaPicker $run $window $buttonName $dialogTitle
@@ -394,7 +406,7 @@ try {
     try { Close-QaProcess $run -RequireCleanExit } finally { $run=$null }
 
     # A separate private profile must not offer an enabled history import.
-    $run = Start-QaProcess $exe @('--profile',$private,'--private','nimbo://settings') $private
+    $run = Start-QaBrowser @('--profile',$private,'--private','nimbo://settings') $private
     $window = Wait-Settings $run
     $clock.Restart()
     do {

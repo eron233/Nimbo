@@ -128,6 +128,10 @@ jobs:
         id: sandbox_close
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         run: ./windows/sandbox-smoke.ps1 -CloseNormally
+      - name: Import history and bookmarks from inside the sandbox
+        id: sandbox_import
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: ./windows/import-dialog-smoke.ps1 -ExclusiveDesktop -Sandboxed -Evidence target/smoke/import-sandbox
       - name: Save, refuse and cancel a download from inside the sandbox
         id: sandbox_download
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
@@ -149,6 +153,7 @@ jobs:
           QA_SANDBOX_ATTACKS: ${{ steps.sandbox_attacks.outcome }}
           QA_SANDBOX_PUBLIC: ${{ steps.sandbox_public.outcome }}
           QA_SANDBOX_CLOSE: ${{ steps.sandbox_close.outcome }}
+          QA_SANDBOX_IMPORT: ${{ steps.sandbox_import.outcome }}
           QA_SANDBOX_DOWNLOAD: ${{ steps.sandbox_download.outcome }}
         run: |
           $outcomes = [ordered]@{
@@ -165,6 +170,7 @@ jobs:
             sandbox_attacks = $env:QA_SANDBOX_ATTACKS
             sandbox_public_site = $env:QA_SANDBOX_PUBLIC
             sandbox_close = $env:QA_SANDBOX_CLOSE
+            sandbox_import = $env:QA_SANDBOX_IMPORT
             sandbox_download = $env:QA_SANDBOX_DOWNLOAD
           }
           New-Item -ItemType Directory -Force target/smoke | Out-Null

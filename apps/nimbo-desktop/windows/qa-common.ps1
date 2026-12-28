@@ -92,6 +92,13 @@ function Start-QaProcess([string]$Exe, [string[]]$Arguments, [string]$Profile, [
     }
 }
 
+# The process that draws the browser window: the browser itself, or, inside the sandbox,
+# the contained child that the broker started (set by the sandboxed QA scripts as Ui).
+function Get-QaUi($Run) {
+    if ($Run.ContainsKey('Ui') -and $Run['Ui']) { return $Run['Ui'] }
+    return $Run.Root
+}
+
 function Assert-QaAlive($Run) {
     $Run.Root.Refresh()
     if ($Run.Root.HasExited) { throw "Browser exited unexpectedly: $($Run.Root.ExitCode)" }
@@ -218,11 +225,11 @@ function Focus-QaWindow($Run, [int]$Seconds = 10) {
     try {
         while ($clock.Elapsed.TotalSeconds -lt $Seconds) {
             Assert-QaAlive $Run
-            $handle = $Run.Root.MainWindowHandle
+            $handle = (Get-QaUi $Run).MainWindowHandle
             if ($handle -ne [IntPtr]::Zero) {
                 $null = [NimboQa.Native]::SetForegroundWindow($handle)
                 if ([NimboQa.Native]::GetForegroundWindow() -eq $handle) { return $handle }
-                $null = $shell.AppActivate($Run.Root.Id)
+                $null = $shell.AppActivate((Get-QaUi $Run).Id)
                 if ([NimboQa.Native]::GetForegroundWindow() -eq $handle) { return $handle }
             }
             Start-Sleep -Milliseconds 100
@@ -239,7 +246,7 @@ function Send-QaShortcut($Run, [string]$Keys) {
 
 function Get-QaWindowRect($Run) {
     Assert-QaAlive $Run
-    $handle = $Run.Root.MainWindowHandle
+    $handle = (Get-QaUi $Run).MainWindowHandle
     if ($handle -eq [IntPtr]::Zero) { return $null }
     $rect = [NimboQa.Native+Rect]::new()
     if (-not [NimboQa.Native]::GetWindowRect($handle, [ref]$rect)) { return $null }
@@ -272,7 +279,7 @@ function Set-QaWindowSize($Run, [int]$Width, [int]$Height) {
 
 function Measure-QaColor($Run, $Expected, [string]$ScreenshotPath) {
     # No full-screen capture: crop the owned foreground window only.
-    $handle = $Run.Root.MainWindowHandle
+    $handle = (Get-QaUi $Run).MainWindowHandle
     if ($handle -eq [IntPtr]::Zero -or [NimboQa.Native]::GetForegroundWindow() -ne $handle) { return 0.0 }
     $rect = Get-QaWindowRect $Run
     if (-not $rect) { return 0.0 }
@@ -342,9 +349,9 @@ function Wait-QaPage($Run, [object[]]$Pages, [int]$TimeoutSeconds, [string]$Scre
     $focused = $false
     while ($clock.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
         Assert-QaAlive $Run
-        if ($Run.Root.MainWindowHandle -ne [IntPtr]::Zero) {
+        if ((Get-QaUi $Run).MainWindowHandle -ne [IntPtr]::Zero) {
             if (-not $focused) { $null = Focus-QaWindow $Run; $focused = $true }
-            $title = $Run.Root.MainWindowTitle
+            $title = (Get-QaUi $Run).MainWindowTitle
             foreach ($page in $Pages) {
                 # Chrome/Nimbo use different app-name suffixes, but both expose document titles.
                 if ($title.StartsWith($page.title,[StringComparison]::Ordinal)) {
@@ -357,5 +364,5 @@ function Wait-QaPage($Run, [object[]]$Pages, [int]$TimeoutSeconds, [string]$Scre
         }
         Start-Sleep -Milliseconds 75
     }
-    throw "Timed out waiting for title and pixels; actual title: $($Run.Root.MainWindowTitle)"
+    throw "Timed out waiting for title and pixels; actual title: $((Get-QaUi $Run).MainWindowTitle)"
 }
