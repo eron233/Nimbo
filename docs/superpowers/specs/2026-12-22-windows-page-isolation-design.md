@@ -13,7 +13,7 @@ Como cada prova da tabela abaixo fica no M1:
 | Usar um código de handle repetido, inventado ou de outra página | Não se aplica: o M1 não troca handles; o intermediário só lê ou grava o arquivo que o usuário escolheu na janela do Windows |
 | Pedir pelo canal um arquivo local a partir de uma página da internet | O canal não aceita caminhos: só uma escolha do usuário na janela de abrir ou salvar |
 
-O que o M1 **não** faz: separar um site de outro (todas as páginas compartilham o processo e seus dados), nem validar mensagens por origem. Uma falha explorada no motor dá ao site o poder da caixa inteira (o perfil e a internet), não o do usuário. O desenho por página abaixo continua sendo o caminho para isolamento por site. O item 5 da ordem (revisão do mantenedor antes de liberar a navegação pública) ainda não foi registrado.
+O que o M1 **não** faz: separar um site de outro (todas as páginas compartilham o processo e seus dados), nem validar mensagens por origem. Uma falha explorada no motor dá ao site o poder da caixa inteira (o perfil e a internet), não o do usuário. O desenho por página abaixo continua sendo o caminho para isolamento por site. Item 5 da ordem: em 28/12/2026 o mantenedor (Eron) aprovou que o Nimbo abra sites da internet dentro da caixa do M1. A aprovação vale para esse modelo e não substitui a auditoria independente exigida para uma versão estável.
 
 ## Estado anterior
 
