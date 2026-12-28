@@ -43,6 +43,8 @@ pub struct Settings {
     pub accent: [u8; 3],
     pub search: SearchEngine,
     pub show_bookmarks_bar: bool,
+    /// Tabs in a column on the left instead of a row on top.
+    pub vertical_tabs: bool,
     pub restore_session: bool,
     pub block_ads: bool,
     /// Hosts where the user turned the blocker off.

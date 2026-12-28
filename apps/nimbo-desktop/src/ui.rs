@@ -125,13 +125,20 @@ pub fn apply_theme(ctx: &egui::Context, theme: Theme, accent: [u8; 3]) {
         Theme::Dark => egui::ThemePreference::Dark,
     });
     let accent = Color32::from_rgb(accent[0], accent[1], accent[2]);
+    // The chrome is one calm surface (`strip`) around the page, which sits on it as a card;
+    // `bar` is for the card, the active tab and fields. Dark follows the mark's #15171c.
     for (theme, mut visuals, strip, bar, text) in [
-        (egui::Theme::Light, egui::Visuals::light(), Color32::from_rgb(222, 227, 235), Color32::WHITE, Color32::from_gray(35)),
-        (egui::Theme::Dark, egui::Visuals::dark(), Color32::from_rgb(24, 26, 31), Color32::from_rgb(41, 44, 51), Color32::from_gray(225)),
+        (egui::Theme::Light, egui::Visuals::light(), Color32::from_rgb(232, 234, 238), Color32::from_rgb(251, 251, 252), Color32::from_gray(35)),
+        (egui::Theme::Dark, egui::Visuals::dark(), Color32::from_rgb(17, 18, 22), Color32::from_rgb(30, 32, 39), Color32::from_gray(228)),
     ] {
         visuals.panel_fill = bar;
         visuals.window_fill = bar;
         visuals.faint_bg_color = strip;
+        visuals.extreme_bg_color = bar;
+        visuals.window_corner_radius = CornerRadius::same(12);
+        visuals.menu_corner_radius = CornerRadius::same(10);
+        visuals.window_stroke = Stroke::new(1.0, tint(bar, text, 2));
+        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, tint(strip, text, 2));
         // User-selected accents must stay readable in both light and dark chrome.
         let accent = readable_accent(accent, text, [bar, strip]);
         visuals.selection.bg_fill = readable_selection(bar, accent, text);
@@ -139,9 +146,12 @@ pub fn apply_theme(ctx: &egui::Context, theme: Theme, accent: [u8; 3]) {
         visuals.hyperlink_color = accent;
         visuals.widgets.noninteractive.fg_stroke.color = text;
         visuals.widgets.inactive.fg_stroke.color = text;
-        for widget in [&mut visuals.widgets.inactive, &mut visuals.widgets.hovered, &mut visuals.widgets.active, &mut visuals.widgets.open] {
-            widget.corner_radius = CornerRadius::same(8);
+        for widget in [&mut visuals.widgets.noninteractive, &mut visuals.widgets.inactive, &mut visuals.widgets.hovered, &mut visuals.widgets.active, &mut visuals.widgets.open] {
+            widget.corner_radius = CornerRadius::same(10);
         }
+        visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+        visuals.widgets.hovered.weak_bg_fill = tint(strip, text, 2);
+        visuals.widgets.hovered.bg_stroke = Stroke::NONE;
         ctx.set_visuals_of(theme, visuals);
     }
 }
@@ -216,7 +226,11 @@ pub fn draw(ui: &mut Ui, state: &mut State, mut model: Model<'_>, actions: &mut 
         state.credential_user.clear();
     }
     if !model.fullscreen {
-        tab_strip(ui, model.tabs, &state.icons, actions);
+        if model.profile.settings.vertical_tabs {
+            tab_column(ui, model.tabs, &state.icons, actions);
+        } else {
+            tab_strip(ui, model.tabs, &state.icons, actions);
+        }
         toolbar(ui, state, &model, actions);
         if model.profile.settings.show_bookmarks_bar && !model.profile.bookmarks.is_empty() {
             bookmarks_bar(ui, &model.profile.bookmarks, actions);
@@ -226,24 +240,30 @@ pub fn draw(ui: &mut Ui, state: &mut State, mut model: Model<'_>, actions: &mut 
     download_notice(ui, state, model.tabs, actions);
     permission(ui, state, model.tabs, actions);
     find_bar(ui, state, actions);
-    let content = ui.available_rect_before_wrap();
+    let full = ui.available_rect_before_wrap();
+    // The page is a card with rounded corners on the chrome; full screen gives it everything.
+    let content = if model.fullscreen { full } else { page_card(full) };
+    if !model.fullscreen {
+        frame_page(ui, full, content);
+    }
     if let Some(tab) = model.tabs.active() {
+        let fill = ui.visuals().panel_fill;
+        let fullscreen = model.fullscreen;
+        let card = |ui: &mut Ui, draw: &mut dyn FnMut(&mut Ui)| {
+            let radius = if fullscreen { CornerRadius::ZERO } else { CornerRadius::same(PAGE_RADIUS as u8) };
+            ui.painter().rect_filled(content, radius, fill);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink(24.0)), |ui| draw(ui));
+        };
         match &tab.destination {
-            Destination::Page(page) => {
-                let fill = ui.visuals().panel_fill;
-                egui::CentralPanel::default().frame(Frame::new().fill(fill).inner_margin(Margin::same(24))).show(ui, |ui| match page {
-                    Page::NewTab => new_tab(ui, state, &model, actions),
-                    Page::History => history(ui, state, &model, actions),
-                    Page::Bookmarks => bookmarks(ui, &model, actions),
-                    Page::Settings => settings(ui, state, &mut model, actions),
-                });
-            },
-            Destination::Web(url) if tab.view.is_none() => {
-                let fill = ui.visuals().panel_fill;
-                egui::CentralPanel::default().frame(Frame::new().fill(fill).inner_margin(Margin::same(24))).show(ui, |ui| {
-                    unavailable(ui, tab, url.host_str().unwrap_or(url.as_str()), model.verdict, actions);
-                });
-            },
+            Destination::Page(page) => card(ui, &mut |ui| match page {
+                Page::NewTab => new_tab(ui, state, &model, actions),
+                Page::History => history(ui, state, &model, actions),
+                Page::Bookmarks => bookmarks(ui, &model, actions),
+                Page::Settings => settings(ui, state, &mut model, actions),
+            }),
+            Destination::Web(url) if tab.view.is_none() => card(ui, &mut |ui| {
+                unavailable(ui, tab, url.host_str().unwrap_or(url.as_str()), model.verdict, actions);
+            }),
             Destination::Web(_) => {},
         }
         controls(ui, state, tab, content, actions);
@@ -256,6 +276,78 @@ pub fn draw(ui: &mut Ui, state: &mut State, mut model: Model<'_>, actions: &mut 
     content
 }
 
+/// Space between the page card and the window edges, and its corner radius, in points.
+const PAGE_MARGIN: f32 = 8.0;
+const PAGE_RADIUS: f32 = 12.0;
+
+/// Where the page goes inside the area left by the chrome.
+fn page_card(full: Rect) -> Rect {
+    Rect::from_min_max(full.min + Vec2::new(PAGE_MARGIN, 0.0), full.max - Vec2::splat(PAGE_MARGIN))
+}
+
+/// Paints the chrome around the card and over its corners. The engine draws web pages
+/// underneath the interface, so rounding a page means covering its corners.
+fn frame_page(ui: &Ui, full: Rect, card: Rect) {
+    let painter = ui.painter();
+    let color = ui.visuals().faint_bg_color;
+    painter.rect_filled(Rect::from_min_max(full.min, egui::pos2(card.min.x, full.max.y)), 0.0, color);
+    painter.rect_filled(Rect::from_min_max(egui::pos2(card.max.x, full.min.y), full.max), 0.0, color);
+    painter.rect_filled(Rect::from_min_max(egui::pos2(card.min.x, card.max.y), egui::pos2(card.max.x, full.max.y)), 0.0, color);
+    for (corner, inward) in [
+        (card.left_top(), Vec2::new(1.0, 1.0)),
+        (card.right_top(), Vec2::new(-1.0, 1.0)),
+        (card.left_bottom(), Vec2::new(1.0, -1.0)),
+        (card.right_bottom(), Vec2::new(-1.0, -1.0)),
+    ] {
+        let points = corner_arc(corner, inward, PAGE_RADIUS);
+        let mut mesh = egui::Mesh::default();
+        mesh.colored_vertex(corner, color);
+        for point in &points {
+            mesh.colored_vertex(*point, color);
+        }
+        for index in 1..points.len() as u32 {
+            mesh.add_triangle(0, index, index + 1);
+        }
+        painter.add(egui::Shape::mesh(mesh));
+        // A thin smoothed line hides the steps of the untextured triangles.
+        painter.add(egui::Shape::line(points, Stroke::new(1.0, color)));
+    }
+}
+
+/// The quarter circle that rounds `corner`, from the side edge to the top or bottom edge.
+fn corner_arc(corner: egui::Pos2, inward: Vec2, radius: f32) -> Vec<egui::Pos2> {
+    const STEPS: usize = 12;
+    let center = corner + inward * radius;
+    (0..=STEPS)
+        .map(|step| {
+            let angle = step as f32 / STEPS as f32 * std::f32::consts::FRAC_PI_2;
+            center - Vec2::new(inward.x * radius * angle.cos(), inward.y * radius * angle.sin())
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod card_tests {
+    use super::*;
+
+    #[test]
+    fn corner_arcs_run_from_one_edge_to_the_other_and_stay_in_the_corner() {
+        let corner = egui::pos2(10.0, 20.0);
+        let arc = corner_arc(corner, Vec2::new(1.0, 1.0), 12.0);
+        assert!((arc[0] - egui::pos2(10.0, 32.0)).length() < 1e-3);
+        assert!((*arc.last().unwrap() - egui::pos2(22.0, 20.0)).length() < 1e-3);
+        assert!(arc.iter().all(|p| p.x >= 10.0 - 1e-3 && p.x <= 22.0 + 1e-3 && p.y >= 20.0 - 1e-3 && p.y <= 32.0 + 1e-3));
+    }
+
+    #[test]
+    fn the_card_keeps_a_margin_except_under_the_toolbar() {
+        let full = Rect::from_min_max(egui::pos2(0.0, 80.0), egui::pos2(800.0, 600.0));
+        let card = page_card(full);
+        assert_eq!(card.min, egui::pos2(PAGE_MARGIN, 80.0));
+        assert_eq!(card.max, egui::pos2(800.0 - PAGE_MARGIN, 600.0 - PAGE_MARGIN));
+    }
+}
+
 fn shorten(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
         Some((end, _)) => format!("{}…", &text[..end]),
@@ -264,7 +356,7 @@ fn shorten(text: &str, max: usize) -> String {
 }
 
 fn tab_strip(ui: &mut Ui, tabs: &Tabs<WebView>, icons: &HashMap<TabId, egui::TextureHandle>, actions: &mut Vec<Action>) {
-    let frame = Frame::new().fill(ui.visuals().faint_bg_color).inner_margin(Margin { left: 8, right: 8, top: 6, bottom: 0 });
+    let frame = Frame::new().fill(ui.visuals().faint_bg_color).inner_margin(Margin { left: 8, right: 8, top: 6, bottom: 2 });
     Panel::top("tabs").frame(frame).show_separator_line(false).show(ui, |ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
@@ -279,7 +371,7 @@ fn tab_strip(ui: &mut Ui, tabs: &Tabs<WebView>, icons: &HashMap<TabId, egui::Tex
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     for (index, tab) in tabs.iter().enumerate() {
-                        tab_button(ui, tab, icons.get(&tab.id), index == tabs.active_index(), if tab.pinned { 42.0 } else { width }, actions);
+                        tab_button(ui, tab, icons.get(&tab.id), index == tabs.active_index(), if tab.pinned { 42.0 } else { width }, false, actions);
                     }
                 });
             });
@@ -287,11 +379,40 @@ fn tab_strip(ui: &mut Ui, tabs: &Tabs<WebView>, icons: &HashMap<TabId, egui::Tex
     });
 }
 
-fn tab_button(ui: &mut Ui, tab: &Tab<WebView>, icon: Option<&egui::TextureHandle>, active: bool, width: f32, actions: &mut Vec<Action>) {
+/// Tabs in a column on the left, for many tabs or wide screens.
+fn tab_column(ui: &mut Ui, tabs: &Tabs<WebView>, icons: &HashMap<TabId, egui::TextureHandle>, actions: &mut Vec<Action>) {
+    let frame = Frame::new().fill(ui.visuals().faint_bg_color).inner_margin(Margin { left: 8, right: 4, top: 8, bottom: 8 });
+    Panel::left("tabs").frame(frame).resizable(false).exact_size(228.0).show_separator_line(false).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        if ui.add(egui::Button::new("+  Nova aba").min_size(Vec2::new(ui.available_width(), 32.0)).frame_when_inactive(false))
+            .on_hover_text("Nova aba (Ctrl+T)").clicked()
+        {
+            actions.push(Action::OpenTab(Destination::Page(Page::NewTab)));
+        }
+        ui.add_space(4.0);
+        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let width = ui.available_width();
+            // Pinned tabs first, as in the row.
+            for pinned in [true, false] {
+                for (index, tab) in tabs.iter().enumerate().filter(|(_, tab)| tab.pinned == pinned) {
+                    ui.scope(|ui| {
+                        ui.set_width(width);
+                        tab_button(ui, tab, icons.get(&tab.id), index == tabs.active_index(), width, true, actions);
+                    });
+                }
+            }
+        });
+    });
+}
+
+/// `wide` rows (the side column) show pinned tabs with their names and a pin.
+fn tab_button(ui: &mut Ui, tab: &Tab<WebView>, icon: Option<&egui::TextureHandle>, active: bool, width: f32, wide: bool, actions: &mut Vec<Action>) {
+    let compact = tab.pinned && !wide;
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, active, tab.label()));
     let visuals = ui.visuals().clone();
-    let radius = CornerRadius { nw: 9, ne: 9, sw: 0, se: 0 };
+    let radius = CornerRadius::same(10);
     if active {
         ui.painter().rect_filled(rect, radius, visuals.panel_fill);
     } else if response.hovered() {
@@ -308,23 +429,24 @@ fn tab_button(ui: &mut Ui, tab: &Tab<WebView>, icon: Option<&egui::TextureHandle
     };
     let initial: String = tab.label().chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
     let icon = icon.filter(|_| mark.is_empty() && matches!(tab.destination, Destination::Web(_)));
-    let text = match (tab.pinned, mark) {
+    let pin = if tab.pinned && wide { "📌 " } else { "" };
+    let text = match (compact, mark) {
         (true, "") if icon.is_some() => String::new(),
         (true, "") => initial,
         (true, mark) => mark.to_owned(),
-        (false, "") => tab.label().to_owned(),
-        (false, mark) => format!("{mark} {}", tab.label()),
+        (false, "") => format!("{pin}{}", tab.label()),
+        (false, mark) => format!("{pin}{mark} {}", tab.label()),
     };
     let color = if tab.is_suspended() && !active { visuals.weak_text_color() } else { visuals.text_color() };
     let close_width = if tab.pinned { 0.0 } else { 26.0 };
     let mut inner = rect.shrink2(Vec2::new(10.0, 4.0));
     inner.max.x -= close_width - 6.0_f32.min(close_width);
     if let Some(icon) = icon {
-        let center = if tab.pinned { rect.center() } else { inner.left_center() + Vec2::new(8.0, 0.0) };
+        let center = if compact { rect.center() } else { inner.left_center() + Vec2::new(8.0, 0.0) };
         egui::Image::new((icon.id(), Vec2::splat(16.0))).paint_at(ui, Rect::from_center_size(center, Vec2::splat(16.0)));
         inner.min.x += 22.0;
     }
-    let layout = if tab.pinned { Layout::centered_and_justified(egui::Direction::LeftToRight) } else { Layout::left_to_right(Align::Center) };
+    let layout = if compact { Layout::centered_and_justified(egui::Direction::LeftToRight) } else { Layout::left_to_right(Align::Center) };
     ui.scope_builder(egui::UiBuilder::new().max_rect(inner).layout(layout), |ui| {
         ui.add(egui::Label::new(RichText::new(text).color(color)).truncate().selectable(false));
     });
@@ -361,7 +483,7 @@ fn tab_button(ui: &mut Ui, tab: &Tab<WebView>, icon: Option<&egui::TextureHandle
 
 fn toolbar(ui: &mut Ui, state: &mut State, model: &Model<'_>, actions: &mut Vec<Action>) {
     let Some(tab) = model.tabs.active() else { return };
-    let frame = Frame::new().fill(ui.visuals().panel_fill).inner_margin(Margin::symmetric(8, 6));
+    let frame = Frame::new().fill(ui.visuals().faint_bg_color).inner_margin(Margin::symmetric(8, 6));
     Panel::top("toolbar").frame(frame).show_separator_line(false).show(ui, |ui| {
         ui.horizontal(|ui| {
             let view = tab.view.as_ref();
@@ -893,6 +1015,7 @@ fn settings(ui: &mut Ui, _state: &mut State, model: &mut Model<'_>, actions: &mu
             ui.color_edit_button_srgb(&mut settings.accent);
         });
         ui.checkbox(&mut settings.show_bookmarks_bar, "Mostrar barra de favoritos");
+        ui.checkbox(&mut settings.vertical_tabs, "Abas na lateral");
         ui.add_space(12.0);
         ui.strong("Importação e exportação");
         ui.add_enabled_ui(!private, |ui| {
