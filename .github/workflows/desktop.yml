@@ -193,6 +193,15 @@ jobs:
           path: apps/nimbo-desktop/target/smoke
           if-no-files-found: error
           retention-days: 14
+      - name: Keep the tested portable package
+        # Only a package that passed every Windows check above.
+        if: ${{ success() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nimbo-windows-portable
+          path: apps/nimbo-desktop/target/nimbo-windows
+          if-no-files-found: error
+          retention-days: 14
       - name: Save compiled dependencies
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
