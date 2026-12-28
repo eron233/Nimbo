@@ -53,7 +53,11 @@ if ($PublicSite) {
         $titles = @(Get-Process nimbo -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Id): '$($_.MainWindowTitle)'" })
         $titles | Set-Content -LiteralPath (Join-Path $Evidence 'sandbox-public-site.txt') -Encoding utf8
         $titles | ForEach-Object { Write-Host $_ }
-        if (-not $window) { throw 'The public page title never appeared in a Nimbo window.' }
+        if (-not $window) {
+            $errorFile = Join-Path $profileDir 'Temp/nimbo-erro.txt'
+            if (Test-Path -LiteralPath $errorFile) { Write-Host "Nimbo reported: $(Get-Content -LiteralPath $errorFile -Raw)" }
+            throw 'The public page title never appeared in a Nimbo window.'
+        }
         if ($window.Id -eq $broker.Id) { throw 'The page was drawn by the broker, not by the sandboxed browser.' }
     } finally {
         # Closing the broker closes its job, which must end the sandboxed browser too.

@@ -209,6 +209,9 @@ fn main() -> ExitCode {
     let result = catch_unwind(|| run(args)).unwrap_or_else(|panic| Err(panic_message(&*panic).into()));
     let Err(error) = result else { return ExitCode::SUCCESS };
     eprintln!("Nimbo: {error}");
+    // Release builds on Windows have no console; leave the reason where QA and support can
+    // read it. Inside the sandbox TEMP is the profile's own Temp folder.
+    let _ = std::fs::write(std::env::temp_dir().join("nimbo-erro.txt"), format!("{error}\n"));
     if !is_page {
         system::alert(&format!("O Nimbo precisou fechar.\n\n{error}"));
     }
