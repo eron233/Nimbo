@@ -685,11 +685,18 @@ pub fn other_browsers() -> Vec<PathBuf> {
     ["Google/Chrome/User Data", "Microsoft/Edge/User Data"].into_iter().map(|p| base.join(p)).collect()
 }
 
+static SANDBOXED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Called once the browser has checked that it runs inside its AppContainer.
+pub fn mark_sandboxed() {
+    SANDBOXED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// A folder above the profile that the sandbox does not let this process see, such as
 /// the user's own folder. Only inside the sandbox: there the broker created the profile,
 /// and this process can no more plant a link in such a folder than read it.
 fn hidden_from_sandbox(path: &Path) -> bool {
-    crate::gate::isolated() && matches!(fs::symlink_metadata(path), Err(error) if error.kind() == io::ErrorKind::PermissionDenied)
+    SANDBOXED.load(std::sync::atomic::Ordering::Relaxed) && matches!(fs::symlink_metadata(path), Err(error) if error.kind() == io::ErrorKind::PermissionDenied)
 }
 
 /// Restrict import to ordinary local files and directories. In particular, Windows

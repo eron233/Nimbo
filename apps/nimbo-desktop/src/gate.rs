@@ -12,6 +12,7 @@ static ISOLATED: AtomicBool = AtomicBool::new(false);
 /// Records that the operating system confines this whole process. Call only after checking
 /// the process token itself, never on the word of an argument or variable.
 pub fn mark_isolated() {
+    crate::profile::mark_sandboxed();
     ISOLATED.store(true, Ordering::Release);
 }
 
