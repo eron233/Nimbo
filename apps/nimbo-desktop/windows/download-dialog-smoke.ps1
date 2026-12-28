@@ -45,6 +45,31 @@ namespace NimboDownloadQa {
             }
             return "Nimbo.Perfil." + hash.ToString("x16");
         }
+        delegate bool WindowProc(IntPtr hwnd, IntPtr data);
+        [DllImport("user32.dll")] static extern bool EnumWindows(WindowProc proc, IntPtr data);
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+        [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint command);
+        [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int count);
+        [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder text, int count);
+        // Top-level windows of the given processes, for a failure report: never their contents.
+        public static string[] Windows(uint[] pids) {
+            var rows = new System.Collections.Generic.List<string>();
+            IntPtr front = GetForegroundWindow();
+            EnumWindows((h, d) => {
+                uint pid; GetWindowThreadProcessId(h, out pid);
+                if (Array.IndexOf(pids, pid) < 0) return true;
+                var title = new StringBuilder(256); GetWindowText(h, title, title.Capacity);
+                var kind = new StringBuilder(128); GetClassName(h, kind, kind.Capacity);
+                IntPtr owner = GetWindow(h, 4); uint ownerPid = 0;
+                if (owner != IntPtr.Zero) GetWindowThreadProcessId(owner, out ownerPid);
+                rows.Add(String.Format("pid={0} hwnd={1} class={2} title='{3}' visible={4} owner={5} ownerPid={6} foreground={7}",
+                    pid, h, kind, title, IsWindowVisible(h), owner, ownerPid, h == front));
+                return rows.Count < 40;
+            }, IntPtr.Zero);
+            return rows.ToArray();
+        }
         public static string Sid(string name) {
             IntPtr sid;
             int result = DeriveAppContainerSidFromAppContainerName(name, out sid);
@@ -480,6 +505,14 @@ function Wait-SaveDialog($Run,[IntPtr]$Browser) {
         if (Is-OwnedSaveDialog $dialog $Browser $Run.Root.Id) { return $dialog }
         Start-Sleep -Milliseconds 100
     } while ($clock.Elapsed.TotalSeconds -lt 8)
+    if ($Sandboxed) {
+        $front = [NimboQa.Native]::GetForegroundWindow()
+        $script:caseDiagnostic = [pscustomobject]@{
+            browser = [int64]$Browser; foreground = [int64]$front
+            windows = @([NimboDownloadQa.Container]::Windows([uint32[]]@($Run.Root.Id, $Run.Ui.Id)))
+        }
+        $script:caseDiagnostic.windows | ForEach-Object { Write-Host $_ }
+    }
     throw 'The expected owned native Save dialog did not open.'
 }
 

@@ -116,7 +116,19 @@ if ($CloseNormally) {
         foreach ($file in @(Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'Packages') -Filter 'nimbo-erro.txt' -Recurse -ErrorAction SilentlyContinue | ForEach-Object FullName)) {
             Write-Host "Nimbo reported ($file): $(Get-Content -LiteralPath $file -Raw)"
         }
-        if (-not $browserExited) { throw 'The sandboxed browser did not exit after its window was closed.' }
+        if (-not $browserExited) {
+            # Where the browser waits: thread stacks from the Windows debugger, without attaching.
+            $window.Refresh()
+            Write-Host "Browser window after close: '$($window.MainWindowTitle)' threads=$($window.Threads.Count)"
+            $cdb = @(Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe", "$env:ProgramFiles\Windows Kits\10\Debuggers\x64\cdb.exe" -ErrorAction SilentlyContinue | Select-Object -First 1)
+            if ($cdb) {
+                $symbols = (Resolve-Path "$PSScriptRoot/../target/release" -ErrorAction SilentlyContinue).Path
+                & $cdb[0].FullName -pv -p $window.Id -y "$symbols" -c '.symopt+0x40; ~*kc 25; qd' 2>&1 |
+                    Where-Object { $_ -match '^\s*(#|\d|\.|nimbo|servo|ntdll|KERNEL|win32u|USER32|combase|ucrt)' } |
+                    Select-Object -First 400 | ForEach-Object { Write-Host $_ }
+            } else { Write-Host 'No cdb.exe on this machine.' }
+            throw 'The sandboxed browser did not exit after its window was closed.'
+        }
         if ($window.ExitCode -ne 0) { throw "The sandboxed browser exited with code $($window.ExitCode)." }
         if (-not $brokerExited) { throw 'The broker outlived the browser it started.' }
         if ($broker.ExitCode -ne 0) { throw "The broker exited with code $($broker.ExitCode)." }
