@@ -58,6 +58,7 @@ impl Default for Settings {
             accent: [37, 99, 235],
             search: SearchEngine::default(),
             show_bookmarks_bar: true,
+            vertical_tabs: false,
             restore_session: true,
             block_ads: true,
             shield_exceptions: BTreeSet::new(),
@@ -217,6 +218,7 @@ impl ProfileLease {
                         Err(error) => return Err(error),
                     }
                 }
+                Err(_) if hidden_from_sandbox(ancestor) => continue,
                 Err(error) => return Err(error),
             }
             if !ordinary_metadata(ancestor).is_some_and(|m| m.is_dir()) {
@@ -681,6 +683,13 @@ pub fn other_browsers() -> Vec<PathBuf> {
     ["Google/Chrome/User Data", "Microsoft/Edge/User Data"].into_iter().map(|p| base.join(p)).collect()
 }
 
+/// A folder above the profile that the sandbox does not let this process see, such as
+/// the user's own folder. Only inside the sandbox: there the broker created the profile,
+/// and this process can no more plant a link in such a folder than read it.
+fn hidden_from_sandbox(path: &Path) -> bool {
+    crate::gate::isolated() && matches!(fs::symlink_metadata(path), Err(error) if error.kind() == io::ErrorKind::PermissionDenied)
+}
+
 /// Restrict import to ordinary local files and directories. In particular, Windows
 /// junctions and other reparse points are not followed into unrelated locations.
 fn ordinary_metadata(path: &Path) -> Option<fs::Metadata> {
@@ -933,7 +942,10 @@ fn validate_exchange_path(path: &Path, source: bool) -> io::Result<()> {
     for ancestor in ancestors.into_iter().rev() {
         // Windows drive prefixes (e.g. C:) are not filesystem directories.
         if ancestor.parent().is_none() { continue; }
-        let Some(metadata) = ordinary_metadata(ancestor) else { return Err(invalid()) };
+        let Some(metadata) = ordinary_metadata(ancestor) else {
+            if hidden_from_sandbox(ancestor) { continue; }
+            return Err(invalid());
+        };
         if ancestor != absolute && !metadata.is_dir() { return Err(invalid()); }
     }
     Ok(())
