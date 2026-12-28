@@ -50,6 +50,11 @@ impl CredentialKey {
         }
         Ok(Self { origin: origin(site)?, username: username.to_owned() })
     }
+    /// A key exactly as a vault listed it, received from the broker by the sandboxed browser
+    /// to show and to name for removal. The broker removes only an entry it finds listed.
+    pub fn listed(origin: String, username: String) -> Self {
+        Self { origin, username }
+    }
     pub fn origin(&self) -> &str { &self.origin }
     pub fn username(&self) -> &str { &self.username }
     /// Escapes control/bidi marks including old records that did not validate

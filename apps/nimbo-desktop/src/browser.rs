@@ -141,7 +141,7 @@ impl Browser {
         host.set_theme(engine::page_theme(profile.settings.theme, window.theme() == Some(winit::window::Theme::Dark)));
         // Only the Windows loopback lab subscribes. There is no page-side
         // IPC and no public-web download path in this experimental build.
-        let download_inbox = if cfg!(windows) && !gate::public_web() {
+        let download_inbox = if cfg!(windows) && (!gate::public_web() || gate::isolated()) {
             let proxy = proxy.clone();
             DownloadInbox::subscribe_with_waker(move || {
                 let _ = proxy.send_event(Wake::Download);
@@ -721,7 +721,7 @@ impl Browser {
             view.id() == offer.source_webview()
         })).map(|tab| tab.id);
         let Some(tab) = tab else { return };
-        if offer.expired() || gate::public_web() || !url::Url::parse(offer.source_url()).is_ok_and(|url| {
+        if offer.expired() || (gate::public_web() && !gate::isolated()) || !url::Url::parse(offer.source_url()).is_ok_and(|url| {
             self.host.verdict(&url) == Verdict::Allow
         }) {
             offer.reject();
@@ -743,7 +743,7 @@ impl Browser {
     // authorize a response from the old tab.
     #[cfg(windows)]
     fn download_consent_valid(&self, tab: TabId, offer: &PendingDownload) -> bool {
-        !gate::public_web() && !offer.expired()
+        (!gate::public_web() || gate::isolated()) && !offer.expired()
             && self.download_source_exists(tab, offer.source_webview())
             && self.tabs.active().map(|entry| entry.id) == Some(tab)
             && url::Url::parse(offer.source_url()).is_ok_and(|url| self.host.verdict(&url) == Verdict::Allow)
@@ -770,6 +770,10 @@ impl Browser {
                 self.state.download = None;
                 return;
             };
+            if crate::broker::connected() {
+                self.confirm_download_through_broker(tab, webview, owner, offer);
+                return;
+            }
             match crate::native_file_dialog::choose_download(owner, offer.suggestion()) {
                 Ok(Some(path)) if self.download_consent_valid(tab, &offer) => {
                     // Selecting Save in the native dialog is explicit consent
@@ -795,6 +799,50 @@ impl Browser {
             }
             self.state.download = None;
         }
+    }
+
+    /// Sandboxed: the broker asks where to save and writes the file; the bytes cross the
+    /// channel. The tab checks run again after the dialog, as for the native one.
+    #[cfg(windows)]
+    fn confirm_download_through_broker(&mut self, tab: TabId, webview: servo::WebViewId, owner: isize, offer: PendingDownload) {
+        use crate::broker::{self, Request, Response};
+        let chosen = broker::call(&Request::DownloadChoose { suggestion: offer.suggestion().to_owned(), owner }, &[]);
+        match chosen {
+            Ok((Response::Saved, _)) if self.download_consent_valid(tab, &offer) => {
+                let start: nimbo::download_response::StartDestination = Box::new(|expected| {
+                    Ok(Box::new(broker::RemoteDownload::begin(expected)?) as Box<dyn nimbo::download_response::Destination>)
+                });
+                match offer.approve_through(MAX_BYTES, start) {
+                    Ok(completion) => {
+                        if let Some(notice) = &mut self.state.download {
+                            notice.saving = true;
+                        }
+                        self.active_download = Some((tab, webview, completion));
+                        self.poll_downloads();
+                        return;
+                    },
+                    Err(_) => {
+                        let _ = broker::call(&Request::DownloadCancel, &[]);
+                        self.state.notice = Some("A oferta expirou. Nenhum arquivo foi criado.".into());
+                    },
+                }
+            },
+            Ok((Response::Saved, _)) => {
+                let _ = broker::call(&Request::DownloadCancel, &[]);
+                offer.reject();
+                self.state.notice = Some("A oferta expirou ou a aba de origem mudou. Inicie novamente se desejar.".into());
+            },
+            Ok((Response::Cancelled, _)) => offer.reject(),
+            Ok((Response::Failed(message), _)) => {
+                offer.reject();
+                self.state.notice = Some(message);
+            },
+            _ => {
+                offer.reject();
+                self.state.notice = Some("Não foi possível selecionar o destino do download.".into());
+            },
+        }
+        self.state.download = None;
     }
 
     fn cancel_active_tab_download(&mut self) {
@@ -832,16 +880,15 @@ impl Browser {
             self.state.notice = Some("Importação e exportação indisponíveis na janela privada.".into());
             return;
         }
-        let owner = self.window.window_handle().ok().and_then(|handle| {
-            match handle.as_raw() {
-                winit::raw_window_handle::RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
-                _ => None,
-            }
-        });
-        let Some(owner) = owner else {
+        let Some(owner) = self.native_owner() else {
             self.state.notice = Some("Seletor de arquivos disponível apenas em uma janela Windows.".into());
             return;
         };
+        #[cfg(windows)]
+        if crate::broker::connected() {
+            self.exchange_through_broker(owner, choice);
+            return;
+        }
         let selected = match native_file_dialog::choose(owner, choice) {
             Ok(Some(path)) => path,
             Ok(None) => return, // Cancellation does not read or write anything.
@@ -867,6 +914,69 @@ impl Browser {
         }
     }
 
+    /// The Win32 handle of the browser window, which owns native dialogs.
+    fn native_owner(&self) -> Option<isize> {
+        self.window.window_handle().ok().and_then(|handle| match handle.as_raw() {
+            winit::raw_window_handle::RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+            _ => None,
+        })
+    }
+
+    /// Sandboxed import and export: the broker shows the dialog and moves the bytes, and
+    /// Nimbo's own code reads or writes them through a file in this profile.
+    #[cfg(windows)]
+    fn exchange_through_broker(&mut self, owner: isize, choice: FileChoice) {
+        use crate::broker::{self, Exchange, Request, Response};
+        let Some(dir) = self.profile.dir().map(std::path::Path::to_path_buf) else { return };
+        let exchange = Exchange::from_choice(choice);
+        let extension = if matches!(choice, FileChoice::ImportBookmarks | FileChoice::ExportBookmarks) { "html" } else { "json" };
+        let result: std::io::Result<Option<String>> = (|| match choice {
+            FileChoice::ImportHistory | FileChoice::ImportBookmarks => {
+                let bytes = match broker::call(&Request::Import { exchange, owner }, &[])? {
+                    (Response::Data, bytes) => bytes,
+                    (Response::Cancelled, _) => return Ok(None),
+                    (Response::Failed(message), _) => return Err(std::io::Error::other(message)),
+                    _ => return Err(std::io::Error::other("resposta inesperada")),
+                };
+                let copy = broker::save_exchange(&dir, extension, &bytes)?;
+                let imported = if choice == FileChoice::ImportHistory {
+                    self.profile.import_chrome_history(&copy).map(|report| format!(
+                        "Histórico: {} visitas importadas; {} ignoradas; {} duplicadas ou antigas.",
+                        report.imported, report.skipped, report.duplicate_or_older))
+                } else {
+                    self.profile.import_bookmarks_html(&copy).map(|count| format!("{count} favoritos importados."))
+                };
+                let _ = std::fs::remove_file(&copy);
+                imported.map(Some)
+            },
+            FileChoice::ExportBookmarks | FileChoice::ExportHistory => {
+                let (copy, file) = broker::new_exchange_file(&dir, extension)?;
+                drop(file);
+                // Nimbo's export writes only new files.
+                std::fs::remove_file(&copy)?;
+                let exported = if choice == FileChoice::ExportBookmarks {
+                    self.profile.export_bookmarks_html(&copy).map(|count| format!("{count} favoritos exportados."))
+                } else {
+                    self.profile.export_chrome_history(&copy).map(|count| format!("{count} visitas exportadas."))
+                };
+                let bytes = exported.as_ref().ok().map(|_| std::fs::read(&copy)).transpose();
+                let _ = std::fs::remove_file(&copy);
+                let (notice, bytes) = (exported?, bytes?.unwrap_or_default());
+                match broker::call(&Request::Export { exchange, owner }, &bytes)? {
+                    (Response::Saved, _) => Ok(Some(notice)),
+                    (Response::Cancelled, _) => Ok(None),
+                    (Response::Failed(message), _) => Err(std::io::Error::other(message)),
+                    _ => Err(std::io::Error::other("resposta inesperada")),
+                }
+            },
+        })();
+        match result {
+            Ok(Some(notice)) => self.state.notice = Some(notice),
+            Ok(None) => {},
+            Err(error) => self.report(Err(error), "importar ou exportar os dados locais"),
+        }
+    }
+
     #[cfg(windows)]
     fn manage_credentials(&mut self, operation: crate::vault_dialog::Operation) {
         // Only chrome settings can reach the local manager. In particular a
@@ -878,10 +988,30 @@ impl Browser {
             self.state.credentials = None;
             return;
         }
-        match crate::vault_dialog::manage(&self.window, self.profile.dir(), operation) {
-            Ok(result) => {
-                self.state.credentials = Some(result.keys);
-                if let Some(notice) = result.notice { self.state.notice = Some(notice.into()); }
+        let owner = self.native_owner().unwrap_or(0);
+        let result = if crate::broker::connected() {
+            // Sandboxed: only the broker can open the vault and show its prompts.
+            let operation = match operation {
+                crate::vault_dialog::Operation::List => crate::broker::VaultOperation::List,
+                crate::vault_dialog::Operation::Save(site, user) => crate::broker::VaultOperation::Save { site, user },
+                crate::vault_dialog::Operation::Remove(key) => crate::broker::VaultOperation::Remove { origin: key.origin().to_owned(), user: key.username().to_owned() },
+            };
+            match crate::broker::call(&crate::broker::Request::Vault { operation, owner }, &[]) {
+                Ok((crate::broker::Response::Credentials { keys, notice }, _)) => Ok((
+                    keys.into_iter().map(|(origin, user)| nimbo_vault::management::CredentialKey::listed(origin, user)).collect(),
+                    notice,
+                )),
+                _ => Err(()),
+            }
+        } else {
+            crate::vault_dialog::manage(owner, self.profile.dir(), operation)
+                .map(|result| (result.keys, result.notice.map(str::to_owned)))
+                .map_err(|_| ())
+        };
+        match result {
+            Ok((keys, notice)) => {
+                self.state.credentials = Some(keys);
+                if let Some(notice) = notice { self.state.notice = Some(notice); }
             }
             Err(_) => {
                 self.state.credentials = None;

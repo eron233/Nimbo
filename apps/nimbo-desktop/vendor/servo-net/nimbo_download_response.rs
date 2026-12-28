@@ -209,10 +209,12 @@ pub(crate) async fn receive(
     let Some(source_webview) = request.target_webview_id else { return };
     let host = url.host_str().unwrap_or_default();
     // No expansion of the laboratory egress policy. Gate already checked the
-    // request before connecting. Scope this hook independently to loopback.
+    // request before connecting. Scope this hook independently to loopback,
+    // unless the embedder proved the sandbox and opened the public network.
     let is_loopback = host.eq_ignore_ascii_case("localhost") ||
         host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok_and(|addr| addr.is_loopback());
-    if url.as_str().len() > 2048 || !is_loopback || !matches!(url.scheme(), "http" | "https") ||
+    let allowed_host = is_loopback || !crate::nimbo_loopback::locked();
+    if url.as_str().len() > 2048 || !allowed_host || !matches!(url.scheme(), "http" | "https") ||
         request.method != Method::GET || status != StatusCode::OK ||
         request.body.is_some() ||
         headers.contains_key(header::CONTENT_RANGE) ||

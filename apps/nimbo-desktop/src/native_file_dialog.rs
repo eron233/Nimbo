@@ -3,7 +3,7 @@
 use std::io;
 use std::path::PathBuf;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum FileChoice {
     ImportHistory,
     ImportBookmarks,

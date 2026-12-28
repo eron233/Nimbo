@@ -587,7 +587,12 @@ fn download_notice(ui: &mut Ui, state: &State, tabs: &Tabs<WebView>, actions: &m
     let Some(download) = &state.download else { return };
     let frame = Frame::new().fill(ui.visuals().faint_bg_color).inner_margin(Margin::symmetric(12, 8));
     Panel::top("download-consent").frame(frame).show(ui, |ui| {
-        ui.strong(if download.saving { "Download em andamento (laboratório local)" } else { "Oferta de download (laboratório local)" });
+        ui.strong(match (download.saving, nimbo::gate::isolated()) {
+            (true, true) => "Download em andamento",
+            (false, true) => "Oferta de download",
+            (true, false) => "Download em andamento (laboratório local)",
+            (false, false) => "Oferta de download (laboratório local)",
+        });
         let tab = tabs.iter().find(|tab| tab.id == download.tab);
         let tab_name = tab.map_or("Aba fechada".into(), |tab| shorten(tab.label(), 48));
         ui.label(format!("Aba: {tab_name} · arquivo sugerido: {}", download.suggested));

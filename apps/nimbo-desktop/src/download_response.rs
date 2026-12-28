@@ -64,14 +64,17 @@ impl PendingDownload {
         }
         // Validate the browser-selected exact local destination before sending
         // the one-use approval. Only the accepted response creates a file.
-        let expected = offer.expected;
         let approved = name.confirm(destination, limit)?;
-        let (saved, result) = mpsc::channel();
-        let done = offer.approve(limit, Box::new(move || {
-            let transfer = approved.start(expected)?;
-            Ok(Box::new(Sink { transfer, saved }))
-        }))?;
-        Ok(DownloadCompletion { done, result })
+        approve_offer(offer, limit, Box::new(move |expected| {
+            Ok(Box::new(approved.start(expected)?) as Box<dyn Destination>)
+        }))
+    }
+
+    /// Approval when the destination is held elsewhere, such as by the broker of the
+    /// sandboxed browser, which already showed the user the exact destination. `start`
+    /// runs once the original response is accepted and returns where its bytes go.
+    pub fn approve_through(self, limit: u64, start: StartDestination) -> io::Result<DownloadCompletion> {
+        approve_offer(self.offer, limit, start)
     }
 
     pub fn reject(self) {
@@ -79,8 +82,40 @@ impl PendingDownload {
     }
 }
 
+/// Where an accepted response's bytes go.
+pub trait Destination: Send {
+    fn push(&mut self, chunk: &[u8]) -> io::Result<()>;
+    fn finish(self: Box<Self>) -> io::Result<SavedDownload>;
+}
+
+impl Destination for DownloadTransfer {
+    fn push(&mut self, chunk: &[u8]) -> io::Result<()> {
+        DownloadTransfer::push(self, chunk)
+    }
+
+    fn finish(self: Box<Self>) -> io::Result<SavedDownload> {
+        DownloadTransfer::finish(*self)
+    }
+}
+
+/// Opens the destination once the response is accepted, given its declared length.
+pub type StartDestination = Box<dyn FnOnce(Option<u64>) -> io::Result<Box<dyn Destination>> + Send>;
+
+fn approve_offer(offer: response::Offer, limit: u64, start: StartDestination) -> io::Result<DownloadCompletion> {
+    if limit > MAX_BYTES {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "limit exceeds laboratory maximum"));
+    }
+    let expected = offer.expected;
+    let (saved, result) = mpsc::channel();
+    let done = offer.approve(limit, Box::new(move || {
+        let transfer = start(expected)?;
+        Ok(Box::new(Sink { transfer, saved }))
+    }))?;
+    Ok(DownloadCompletion { done, result })
+}
+
 struct Sink {
-    transfer: DownloadTransfer,
+    transfer: Box<dyn Destination>,
     saved: mpsc::Sender<SavedDownload>,
 }
 

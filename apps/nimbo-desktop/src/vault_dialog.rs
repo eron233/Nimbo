@@ -1,11 +1,15 @@
 //! Win32 vault management adapter. The native dialog owns password entry;
 //! no password is passed through egui/Servo, copied, logged or auto-filled.
+//!
+//! The vault lives outside the profile, in `%LOCALAPPDATA%\Nimbo\Cofres`, which the sandboxed
+//! browser cannot read: only the broker opens it, so a page that takes over the browser
+//! cannot copy the encrypted file and ask Windows to decrypt it. A vault left in a profile
+//! by an older version is moved there on first use.
 #![allow(unsafe_code)]
 
-use std::{io, path::Path};
+use std::{io, path::{Path, PathBuf}};
 use nimbo_vault::management::{self, CredentialKey};
-use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use winit::window::Window;
+use nimbo_vault::Vault;
 
 pub enum Operation {
     List,
@@ -18,19 +22,45 @@ pub struct ResultState {
     pub notice: Option<&'static str>,
 }
 
-pub fn manage(window: &Window, profile: Option<&Path>, operation: Operation) -> io::Result<ResultState> {
-    let mut vault = management::persistent_vault(profile)?;
+/// Where the vault of `profile` lives: a folder per profile, outside every profile.
+pub fn location(profile: &Path) -> io::Result<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA").ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "LOCALAPPDATA"))?;
+    let folder = PathBuf::from(base).join("Nimbo").join("Cofres").join(format!("{:016x}", crate::sandbox::profile_hash(profile)));
+    std::fs::create_dir_all(&folder)?;
+    Ok(folder)
+}
+
+/// Opens the vault of `profile`, moving one left inside the profile by an older version.
+fn open(profile: Option<&Path>) -> io::Result<Vault> {
+    let profile = profile.ok_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, "private profile"))?;
+    let mut vault = management::persistent_vault(Some(&location(profile)?))?;
+    if profile.join("credentials.dpapi").is_file() {
+        let old = management::persistent_vault(Some(profile))?;
+        for key in old.list()? {
+            if let Some(secret) = old.get(key.origin(), key.username())? {
+                vault.put(key.origin(), key.username(), secret)?;
+            }
+        }
+        // Only after every record was copied; a failure above leaves the old vault in place.
+        std::fs::remove_file(profile.join("credentials.dpapi"))?;
+        let _ = std::fs::remove_file(profile.join("credentials.lock"));
+    }
+    Ok(vault)
+}
+
+/// `owner` is the window that owns the native prompts; 0 when there is none.
+pub fn manage(owner: isize, profile: Option<&Path>, operation: Operation) -> io::Result<ResultState> {
+    let mut vault = open(profile)?;
     let mut notice = None;
     // Validate envelope before collecting a password or asking to remove.
     // A corrupt or concurrently locked vault must not be silently reset.
     let keys = vault.list()?;
     if matches!(&operation, Operation::List) { return Ok(ResultState { keys, notice }); }
-    let handle = window.window_handle().map_err(|_| io::Error::other("native window unavailable"))?;
-    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-        return Err(io::Error::other("not a Win32 window"));
-    };
-    let hwnd = handle.hwnd.get() as *mut std::ffi::c_void;
-    // SAFETY: get HWND from the live browser window on the calling UI thread.
+    if owner == 0 {
+        return Err(io::Error::other("native window unavailable"));
+    }
+    let hwnd = owner as *mut std::ffi::c_void;
+    // SAFETY: the HWND belongs to a live browser window, as the caller checked.
     match operation {
         Operation::List => unreachable!(),
         Operation::Save(site, user) => {
@@ -50,4 +80,23 @@ pub fn manage(window: &Window, profile: Option<&Path>, operation: Operation) -> 
         },
     }
     Ok(ResultState { keys: vault.list()?, notice })
+}
+
+/// The broker's side of a vault request from the sandboxed browser. Only an entry that is
+/// already in the vault can be named for removal.
+pub fn manage_wire(owner: isize, profile: Option<&Path>, operation: crate::broker::VaultOperation) -> io::Result<(Vec<(String, String)>, Option<String>)> {
+    use crate::broker::VaultOperation;
+    let operation = match operation {
+        VaultOperation::List => Operation::List,
+        VaultOperation::Save { site, user } => Operation::Save(site, user),
+        VaultOperation::Remove { origin, user } => {
+            let keys = open(profile)?.list()?;
+            let key = keys.into_iter().find(|key| key.origin() == origin && key.username() == user)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "credential"))?;
+            Operation::Remove(key)
+        },
+    };
+    let result = manage(owner, profile, operation)?;
+    let keys = result.keys.iter().map(|key| (key.origin().to_owned(), key.username().to_owned())).collect();
+    Ok((keys, result.notice.map(str::to_owned)))
 }

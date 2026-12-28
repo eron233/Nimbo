@@ -46,7 +46,7 @@ use windows_sys::Win32::System::JobObjects::{
 use windows_sys::Win32::System::Threading::{
     CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
     GetCurrentProcess, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList, OpenProcessToken,
-    PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
+    PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
     PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, STARTUPINFOEXW, UpdateProcThreadAttribute,
     WaitForSingleObject,
 };
@@ -102,8 +102,10 @@ pub fn unsandboxed_requested() -> bool {
 pub struct Launch<'a> {
     /// `None` for a private window.
     pub profile: Option<&'a Path>,
-    /// Arguments after `--isolado`, as the user gave them (minus broker-only options).
+    /// Arguments after `--isolado`, as the user gave them.
     pub arguments: Vec<String>,
+    /// Bytes of the file named with `--import-history`, read by the broker for the browser.
+    pub startup_import: Option<Vec<u8>>,
 }
 
 /// Starts the browser in its container and waits for it. Returns its exit code.
@@ -112,7 +114,7 @@ pub fn run(launch: Launch<'_>) -> io::Result<u32> {
     let program = std::env::current_exe()?;
     let folder = program.parent().ok_or(io::ErrorKind::InvalidInput)?.to_path_buf();
     let (name, persistent) = match launch.profile {
-        Some(profile) => (format!("Nimbo.Perfil.{:016x}", fnv1a(&profile_key(profile))), true),
+        Some(profile) => (format!("Nimbo.Perfil.{:016x}", profile_hash(profile)), true),
         None => (format!("Nimbo.Privado.{:016x}", unique()), false),
     };
     let container = Container::open(&name, persistent)?;
@@ -134,9 +136,30 @@ pub fn run(launch: Launch<'_>) -> io::Result<u32> {
             TempDir { path: temp, remove: true }
         },
     };
-    let mut arguments = vec![CHILD_FLAG.to_owned()];
+    // The browser writes requests to one pipe and reads the broker's replies from the other.
+    let (requests_read, requests_write) = pipe()?;
+    let (replies_read, replies_write) = pipe()?;
+    inheritable(&replies_read)?;
+    inheritable(&requests_write)?;
+    let mut arguments = vec![
+        CHILD_FLAG.to_owned(),
+        crate::broker::CHANNEL_FLAG.to_owned(),
+        (replies_read.as_raw_handle() as usize).to_string(),
+        (requests_write.as_raw_handle() as usize).to_string(),
+    ];
     arguments.extend(launch.arguments);
-    let child = start(&program, &folder, &arguments, &container, &temp.path, &[])?;
+    let child = start(&program, &folder, &arguments, &container, &temp.path, &[replies_read.as_raw_handle(), requests_write.as_raw_handle()])?;
+    // Only the browser holds these ends now, so the broker sees the channel close with it.
+    drop(replies_read);
+    drop(requests_write);
+    let context = crate::broker::Context {
+        profile: launch.profile.map(Path::to_path_buf),
+        child_process: child.pid,
+        startup_import: launch.startup_import,
+        download: None,
+    };
+    // Not joined: a dialog the user leaves open must not keep the broker alive after the browser.
+    std::thread::spawn(move || crate::broker::serve(requests_read, replies_write, context));
     let code = child.wait()?;
     drop(child);
     drop(temp);
@@ -160,6 +183,7 @@ impl Drop for TempDir {
 /// A browser process in its container and job.
 struct Child {
     process: OwnedHandle,
+    pid: u32,
     _job: OwnedHandle,
 }
 
@@ -189,6 +213,11 @@ fn profile_key(profile: &Path) -> Vec<u16> {
         key.pop();
     }
     key
+}
+
+/// A stable number for a profile folder, for names derived from it.
+pub fn profile_hash(profile: &Path) -> u64 {
+    fnv1a(&profile_key(profile))
 }
 
 fn fnv1a(units: &[u16]) -> u64 {
@@ -338,8 +367,8 @@ unsafe fn has_inherited_grant(dacl: *mut ACL, sid: PSID, rights: u32) -> bool {
 }
 
 /// Starts `program` in the container, in a new job that allows this one process.
-/// `extra_environment` adds variables (the self-test uses it for a canary).
-fn start(program: &Path, folder: &Path, arguments: &[String], container: &Container, temp: &Path, extra_environment: &[(&str, &OsStr)]) -> io::Result<Child> {
+/// Only the `inherit` handles, which must be inheritable, reach it.
+fn start(program: &Path, folder: &Path, arguments: &[String], container: &Container, temp: &Path, inherit: &[HANDLE]) -> io::Result<Child> {
     let mut command = command_line(program, arguments)?;
     let program = wide(program.as_os_str())?;
     let folder = wide(folder.as_os_str())?;
@@ -348,7 +377,6 @@ fn start(program: &Path, folder: &Path, arguments: &[String], container: &Contai
         .collect();
     variables.push(("TEMP".into(), temp.as_os_str().to_owned()));
     variables.push(("TMP".into(), temp.as_os_str().to_owned()));
-    variables.extend(extra_environment.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())));
     let environment = environment_block(&variables)?;
     let job = closed_job()?;
     let internet = Sid::from_string(INTERNET_CLIENT)?;
@@ -363,17 +391,20 @@ fn start(program: &Path, folder: &Path, arguments: &[String], container: &Contai
     // Legacy extension points stay enabled: screen readers such as NVDA rely on hooks.
     let mitigations: u64 = IMAGE_LOAD_NO_REMOTE_ALWAYS_ON;
     let child_policy: u32 = CHILD_PROCESS_RESTRICTED;
-    let mut attributes = Attributes::new(4)?;
+    let mut attributes = Attributes::new(5)?;
     // SAFETY: each value has the type its attribute expects and outlives `attributes`' use.
     unsafe {
+        if !inherit.is_empty() {
+            attributes.set_slice(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit)?;
+        }
         attributes.set(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities)?;
         attributes.set(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
         attributes.set(PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &mitigations)?;
         attributes.set(PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, &child_policy)?;
     }
     // SAFETY: every pointer refers to a live local; strings end in NUL and `command` is
-    // writable, as CreateProcessW requires. No handle is inherited. On success the process
-    // and thread handles are new and owned here.
+    // writable, as CreateProcessW requires. Only the listed handles are inherited. On
+    // success the process and thread handles are new and owned here.
     unsafe {
         let mut startup: STARTUPINFOEXW = zeroed();
         startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
@@ -384,7 +415,7 @@ fn start(program: &Path, folder: &Path, arguments: &[String], container: &Contai
             command.as_mut_ptr(),
             null(),
             null(),
-            0,
+            i32::from(!inherit.is_empty()),
             EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
             environment.as_ptr().cast(),
             folder.as_ptr(),
@@ -392,8 +423,26 @@ fn start(program: &Path, folder: &Path, arguments: &[String], container: &Contai
             &mut started,
         ))?;
         drop(OwnedHandle::from_raw_handle(started.hThread));
-        Ok(Child { process: OwnedHandle::from_raw_handle(started.hProcess), _job: job })
+        Ok(Child { process: OwnedHandle::from_raw_handle(started.hProcess), pid: started.dwProcessId, _job: job })
     }
+}
+
+/// A pipe whose ends are not inheritable; `inheritable` marks the one the browser gets.
+fn pipe() -> io::Result<(std::fs::File, std::fs::File)> {
+    use windows_sys::Win32::System::Pipes::CreatePipe;
+    let (mut read, mut write): (HANDLE, HANDLE) = (null_mut(), null_mut());
+    // SAFETY: null security attributes make both ends non-inheritable; they are owned below.
+    unsafe {
+        check(CreatePipe(&mut read, &mut write, null(), 0))?;
+        Ok((std::fs::File::from_raw_handle(read), std::fs::File::from_raw_handle(write)))
+    }
+}
+
+/// Lets the browser inherit `file`; the handle list still limits what it receives.
+fn inheritable(file: &std::fs::File) -> io::Result<()> {
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+    // SAFETY: the handle is owned by `file` and open.
+    unsafe { check(SetHandleInformation(file.as_raw_handle(), HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)) }
 }
 
 /// Ends the browser if the broker ends, allows one process and keeps it off system settings.
@@ -441,6 +490,12 @@ impl Attributes {
     /// `value` must be what `attribute` expects and must outlive every use of the list.
     unsafe fn set<T>(&mut self, attribute: u32, value: &T) -> io::Result<()> {
         unsafe { check(UpdateProcThreadAttribute(self.list(), 0, attribute as usize, from_ref(value).cast(), size_of_val(value), null_mut(), null())) }
+    }
+
+    /// # Safety
+    /// As `set`, for an attribute whose value is an array.
+    unsafe fn set_slice<T>(&mut self, attribute: u32, values: &[T]) -> io::Result<()> {
+        unsafe { check(UpdateProcThreadAttribute(self.list(), 0, attribute as usize, values.as_ptr().cast(), size_of_val(values), null_mut(), null())) }
     }
 }
 

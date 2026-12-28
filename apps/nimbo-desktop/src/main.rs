@@ -4,6 +4,8 @@
 
 mod arguments;
 mod browser;
+#[cfg(windows)]
+mod broker;
 mod input;
 mod native_file_dialog;
 #[cfg(windows)]
@@ -101,13 +103,23 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
         Some(dir) => Profile::open(dir).map_err(|e| format!("não foi possível abrir o perfil em {}: {e}", dir.display()))?,
     };
     profile.warnings.extend(sandbox_warning);
-    if let Some(source) = &args.import_history {
+    #[cfg(windows)]
+    let startup_import = isolated_startup_import(&args, dir.as_deref())?;
+    #[cfg(windows)]
+    let import_history = startup_import.as_deref().or(args.import_history.as_deref());
+    #[cfg(not(windows))]
+    let import_history = args.import_history.as_deref();
+    if let Some(source) = import_history {
         let result = profile.import_chrome_history(source)
             .map_err(|error| format!("Não foi possível importar o histórico: {error}"))?;
         profile.warnings.push(format!(
             "Histórico: {} visitas importadas; {} registros ignorados; {} duplicados ou antigos.",
             result.imported, result.skipped, result.duplicate_or_older,
         ));
+    }
+    #[cfg(windows)]
+    if let Some(copy) = startup_import {
+        let _ = std::fs::remove_file(copy);
     }
     let open = args.open.iter().filter_map(|a| address::resolve(a, profile.settings.search)).collect();
     let event_loop = EventLoop::<Wake>::with_user_event().build()?;
@@ -138,6 +150,13 @@ fn isolate(mut args: Vec<String>) -> Result<(Vec<String>, Option<String>), Box<d
         if sandbox::is_attack(&args) {
             std::process::exit(sandbox::attack(&args[1..]) as i32);
         }
+        if args.first().is_some_and(|a| a == broker::CHANNEL_FLAG) {
+            let [_, replies, requests, ..] = args.as_slice() else {
+                return Err("canal do processo intermediário incompleto".into());
+            };
+            broker::connect(replies, requests)?;
+            args.drain(..3);
+        }
         nimbo::gate::mark_isolated();
         net::allow_public_network();
         return Ok((args, None));
@@ -152,33 +171,34 @@ fn isolate(mut args: Vec<String>) -> Result<(Vec<String>, Option<String>), Box<d
     }
     let parsed = arguments(args.clone().into_iter())?;
     let dir = profile_dir(&parsed)?;
-    // The sandboxed browser cannot read the user's files, so a history file named on the
-    // command line is copied into its profile first and removed once it closes.
-    let mut copied = None;
-    let mut child_args = Vec::with_capacity(args.len());
-    let mut rest = args.iter();
-    while let Some(arg) = rest.next() {
-        child_args.push(arg.clone());
-        if arg == "--import-history"
-            && let (Some(source), Some(dir)) = (rest.next(), &dir)
-        {
-            let target = dir.join("Temp").join("import-history.json");
-            std::fs::create_dir_all(target.parent().unwrap_or(dir))?;
-            std::fs::copy(source, &target).map_err(|e| format!("Não foi possível ler {source}: {e}"))?;
-            child_args.push(target.to_string_lossy().into_owned());
-            copied = Some(target);
-        }
-    }
-    let result = sandbox::run(sandbox::Launch { profile: dir.as_deref(), arguments: child_args });
-    if let Some(copied) = copied {
-        let _ = std::fs::remove_file(copied);
-    }
+    // The sandboxed browser cannot read the user's files, so the broker reads a history file
+    // named on the command line and hands its bytes over when the browser asks.
+    let startup_import = match &parsed.import_history {
+        Some(source) => Some(broker::read_startup_import(source)
+            .map_err(|e| format!("Não foi possível ler {}: {e}", source.display()))?),
+        None => None,
+    };
+    let result = sandbox::run(sandbox::Launch { profile: dir.as_deref(), arguments: args.clone(), startup_import });
     match result {
         Ok(code) => std::process::exit(code as i32),
         Err(error) => {
             eprintln!("Nimbo: isolamento indisponível: {error}");
             Ok((args, Some(format!("O isolamento do Windows não pôde ser preparado ({error}). Os sites da internet continuam bloqueados nesta janela."))))
         },
+    }
+}
+
+/// In the sandbox the browser cannot read the file named with `--import-history`: it asks
+/// the broker for the bytes and imports them from a copy in its own profile.
+#[cfg(windows)]
+fn isolated_startup_import(args: &arguments::Arguments, dir: Option<&std::path::Path>) -> Result<Option<std::path::PathBuf>, Box<dyn Error>> {
+    if !nimbo::gate::isolated() || args.import_history.is_none() {
+        return Ok(None);
+    }
+    let dir = dir.ok_or("Importação de histórico indisponível no modo privado.")?;
+    match broker::call(&broker::Request::StartupImport, &[])? {
+        (broker::Response::Data, bytes) => Ok(Some(broker::save_exchange(dir, "json", &bytes)?)),
+        _ => Err("O arquivo de histórico não chegou ao navegador isolado.".into()),
     }
 }
 
