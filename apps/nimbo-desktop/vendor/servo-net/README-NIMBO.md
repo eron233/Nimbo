@@ -18,9 +18,11 @@ Local changes to published code:
   `websocket_loader.rs`: force HTTP(S) and WebSocket lab connections to
   numeric loopback socket addresses; special-use localhost names are pinned
   to IPv4/IPv6 loopback rather than resolved through DNS or host overrides.
-  The compile-time lab transport lock stays enabled even in an experimental
-  public-web build, pending a reviewed network broker. Requests are still
-  validated at the embedder gate.
+  The lab transport lock stays on by default, also in an experimental
+  public-web build. Since 28/12/2026 the desktop lifts it at runtime with
+  `allow_public_network()` only in a process that checked its own token and
+  runs inside Nimbo's AppContainer, where Windows itself denies loopback and
+  the local network. Requests are still validated at the embedder gate.
 
 - `protocols/file.rs` and `filemanager_thread.rs`: deny renderer-driven
   local paths in the laboratory, including file selection/upload. Removed
@@ -42,7 +44,10 @@ Local changes to published code:
   Browser consent precedes streaming the original body into the trusted
   sink; no repeated GET or renderer bytes. Declined, unsupported and cached
   attachments are cancelled. Scope is explicit-length or chunked identity
-  responses; not a general-purpose download manager or sandbox.
+  responses; not a general-purpose download manager or sandbox. Inside the
+  AppContainer (lock lifted) public attachments are allowed too, and the
+  browser hands the bytes to the broker, which owns the Save dialog and the
+  file.
 
 The published dependency manifest, test fixtures, and lockfile are retained;
 the original self-signed certificate/key are upstream synthetic test-only

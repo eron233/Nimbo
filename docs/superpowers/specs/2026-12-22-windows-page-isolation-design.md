@@ -1,5 +1,22 @@
 # Isolamento das páginas no Windows
 
+**Estado em 28/12/2026 (M1, diferente do desenho abaixo).** Em vez de isolar cada processo de página do Servo, o produto agora roda o navegador inteiro num AppContainer por perfil: o primeiro `nimbo.exe` é o intermediário, cria a caixa (só a capability internetClient, então o Windows nega loopback e rede local), um Job Object que mata o navegador junto com ele e proíbe filhos, e só dá acesso à pasta do perfil (e leitura e execução da pasta do programa). O navegador confere o próprio token antes de liberar a rede pública e roda o Servo em processo único (`multiprocess: false`), porque a caixa não deixa criar processos. Arquivos fora do perfil (importar, exportar, salvar download) e o cofre passam pelo intermediário por dois pipes anônimos com limites de tamanho, sempre com a janela de escolha do Windows. Código: `apps/nimbo-desktop/src/sandbox.rs`, `src/broker.rs`; evidência: [CI `48b60ed`](https://github.com/eron233/Nimbo/actions/runs/52267845549).
+
+Como cada prova da tabela abaixo fica no M1:
+
+| Tentativa | M1 |
+| --- | --- |
+| Ler e gravar um arquivo sintético do usuário | Negado (prova `sandbox-smoke.ps1 -Attacks`) |
+| Abrir o navegador com `PROCESS_DUP_HANDLE` | Negado para o intermediário |
+| Conectar por TCP a outro endereço | Loopback e rede local negados; a internet é permitida de propósito |
+| Iniciar outro programa | Negado |
+| Usar um código de handle repetido, inventado ou de outra página | Não se aplica: o M1 não troca handles; o intermediário só lê ou grava o arquivo que o usuário escolheu na janela do Windows |
+| Pedir pelo canal um arquivo local a partir de uma página da internet | O canal não aceita caminhos: só uma escolha do usuário na janela de abrir ou salvar |
+
+O que o M1 **não** faz: separar um site de outro (todas as páginas compartilham o processo e seus dados), nem validar mensagens por origem. Uma falha explorada no motor dá ao site o poder da caixa inteira (o perfil e a internet), não o do usuário. O desenho por página abaixo continua sendo o caminho para isolamento por site. O item 5 da ordem (revisão do mantenedor antes de liberar a navegação pública) ainda não foi registrado.
+
+## Estado anterior
+
 Estado em 25/12/2026: implementação parcial; a navegação pública continua bloqueada.
 O lançador AppContainer + Job Object independente em `apps/nimbo-desktop/isolation`
 passou nos controles de processo no Windows ([CI do commit d348587](https://github.com/eron233/Nimbo/actions/runs/51032630731)).

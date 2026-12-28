@@ -182,9 +182,35 @@ ou conteúdos pessoais. O teste não substitui o teste de motor
 isolamento de processos, proteção integral do destino por handle/volume,
 downloads de páginas públicas ou homologação em hardware físico.
 
-**Evidência atual:** sintaxe PowerShell e servidor de fixture isolados
-verificados. A execução do fluxo de interface nativa precisa ocorrer em
-Windows x64 com desktop interativo; até lá, não declarar aprovação de GUI.
+**Evidência atual (28/12/2026):** os quatro casos passam na CI Windows
+(etapa `download_dialog`), e também dentro do AppContainer com `-Sandboxed`
+(seção abaixo).
+
+## Navegador dentro do AppContainer (28/12/2026)
+
+As outras etapas rodam com `NIMBO_SEM_ISOLAMENTO=1` (laboratório sem caixa).
+Estas rodam o pacote como o usuário o abriria, dentro da caixa:
+
+- `sandbox-smoke.ps1 -Attacks`: `nimbo.exe --testar-isolamento` inicia um
+  processo exatamente como o navegador e tenta ler e gravar arquivo do
+  usuário, abrir o intermediário, loopback, rede local, iniciar programa e
+  ler o ambiente (tudo negado) e alcançar a internet (precisa funcionar).
+- `sandbox-smoke.ps1 -PublicSite`: abre `https://example.com`, exige o título
+  numa janela do processo isolado e que ele morra junto com o intermediário.
+- `sandbox-smoke.ps1 -CloseNormally`: fecha a janela como o usuário; o
+  navegador e o intermediário precisam sair, o intermediário com código 0
+  (ele devolve o código do navegador, que não é legível de fora da caixa).
+- `download-dialog-smoke.ps1 -Sandboxed` e `import-dialog-smoke.ps1 -Sandboxed`:
+  os mesmos casos das seções de download e importação. A janela e os
+  controles são conferidos contra o processo isolado, as janelas de salvar e
+  abrir contra o intermediário (`qa-sandbox.ps1`). O servidor de download é
+  loopback, então o teste isenta de loopback só o contêiner do perfil de cada
+  caso (`CheckNetIsolation LoopbackExempt`) e remove a isenção ao final.
+  Isso roda só no runner descartável, nunca no PC de alguém.
+
+Se a caixa não puder ser preparada, o Nimbo abre no laboratório e avisa.
+Salvar e remover senha no cofre e exportar não têm teste de interface dentro
+da caixa; a migração do cofre para fora do perfil tem teste unitário.
 
 ## Fixtures HTTP para a GUI
 
