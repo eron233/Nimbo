@@ -111,7 +111,7 @@ if ($CloseNormally) {
         if (-not $window.CloseMainWindow()) { throw 'The sandboxed window did not take the close request.' }
         $browserExited = $window.WaitForExit(20000)
         $brokerExited = $broker.WaitForExit(10000)
-        Write-Host "Browser exited: $browserExited$(if ($browserExited) { " (code $($window.ExitCode))" })"
+        Write-Host "Browser exited: $browserExited"
         Write-Host "Broker exited: $brokerExited$(if ($brokerExited) { " (code $($broker.ExitCode))" })"
         foreach ($file in @(Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'Packages') -Filter 'nimbo-erro.txt' -Recurse -ErrorAction SilentlyContinue | ForEach-Object FullName)) {
             Write-Host "Nimbo reported ($file): $(Get-Content -LiteralPath $file -Raw)"
@@ -129,7 +129,8 @@ if ($CloseNormally) {
             } else { Write-Host 'No cdb.exe on this machine.' }
             throw 'The sandboxed browser did not exit after its window was closed.'
         }
-        if ($window.ExitCode -ne 0) { throw "The sandboxed browser exited with code $($window.ExitCode)." }
+        # The browser's own exit code cannot be read from outside its container; the broker
+        # returns it as its own.
         if (-not $brokerExited) { throw 'The broker outlived the browser it started.' }
         if ($broker.ExitCode -ne 0) { throw "The broker exited with code $($broker.ExitCode)." }
     } finally {

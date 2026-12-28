@@ -176,7 +176,40 @@ pub fn call(request: &Request, data: &[u8]) -> io::Result<(Response, Vec<u8>)> {
     // SAFETY: takes a process id by value and only changes who may set the foreground window.
     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(BROKER_PROCESS.load(std::sync::atomic::Ordering::Relaxed)) };
     write_frame(requests, request, data)?;
-    read_frame(replies)?.ok_or_else(|| io::ErrorKind::UnexpectedEof.into())
+    // The broker's dialog is owned by this browser's window, so Windows sends that window
+    // messages (to disable and activate it) while the dialog opens and closes. Waiting for the
+    // reply without handling them would leave both processes waiting on each other. Read the
+    // reply on a helper thread and keep handling this thread's messages, as a modal dialog does.
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(|| read_frame::<Response>(replies));
+        while !reader.is_finished() {
+            pump_messages();
+        }
+        reader.join().map_err(|_| io::Error::other("canal indisponível"))?
+    })?
+    .ok_or_else(|| io::ErrorKind::UnexpectedEof.into())
+}
+
+/// Handles this thread's pending window messages, then waits briefly for more.
+fn pump_messages() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostQuitMessage, QS_ALLINPUT,
+        TranslateMessage, WM_QUIT,
+    };
+    // SAFETY: MSG is plain data; the calls only read and dispatch this thread's own queue.
+    unsafe {
+        let mut message: MSG = std::mem::zeroed();
+        while PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+            if message.message == WM_QUIT {
+                // Leave the quit request for the browser's own loop.
+                PostQuitMessage(message.wParam as i32);
+                return;
+            }
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+        MsgWaitForMultipleObjects(0, std::ptr::null(), 0, 20, QS_ALLINPUT);
+    }
 }
 
 /// Writes `bytes` to a new file in the profile's `Temp` folder, for Nimbo's own import code,
