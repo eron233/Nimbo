@@ -54,8 +54,25 @@ if ($PublicSite) {
         $titles | Set-Content -LiteralPath (Join-Path $Evidence 'sandbox-public-site.txt') -Encoding utf8
         $titles | ForEach-Object { Write-Host $_ }
         if (-not $window) {
-            $errorFile = Join-Path $profileDir 'Temp/nimbo-erro.txt'
-            if (Test-Path -LiteralPath $errorFile) { Write-Host "Nimbo reported: $(Get-Content -LiteralPath $errorFile -Raw)" }
+            # Where the browser may have left its reason: its own Temp, the container's
+            # Temp (Windows gives AppContainer processes their own), and the broker's.
+            $candidates = @(
+                (Join-Path $profileDir 'Temp/nimbo-erro.txt'),
+                (Join-Path ([IO.Path]::GetTempPath()) 'nimbo-erro.txt')
+            ) + @(Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'Packages') -Filter 'nimbo-erro.txt' -Recurse -ErrorAction SilentlyContinue | ForEach-Object FullName)
+            foreach ($file in $candidates) {
+                if (Test-Path -LiteralPath $file) { Write-Host "Nimbo reported ($file): $(Get-Content -LiteralPath $file -Raw)" }
+            }
+            # The text of any window the browser or broker shows, such as an error dialog.
+            Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+            foreach ($process in @(Get-Process nimbo -ErrorAction SilentlyContinue)) {
+                if ($process.MainWindowHandle -eq [IntPtr]::Zero) { continue }
+                $root = [Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
+                $names = $root.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) |
+                    ForEach-Object { $_.Current.Name } | Where-Object { $_ }
+                Write-Host "Window of $($process.Id) ($($process.MainWindowTitle)): $($names -join ' | ')"
+            }
+            if ($broker.HasExited) { Write-Host "Broker exit code: $($broker.ExitCode)" }
             throw 'The public page title never appeared in a Nimbo window.'
         }
         if ($window.Id -eq $broker.Id) { throw 'The page was drawn by the broker, not by the sandboxed browser.' }
