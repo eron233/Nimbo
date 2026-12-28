@@ -18,3 +18,9 @@ is required.
 
 Sources: https://learn.microsoft.com/windows/win32/api/ioapiset/nf-ioapiset-cancelioex
 and https://learn.microsoft.com/windows/win32/fileio/i-o-completion-ports
+
+## Router started only when used (28/12/2026)
+
+`router::shutdown_global_router_if_started()` shuts the global router down only if
+something started it. The vendored servo-constellation calls it in single-process
+mode, so a sandboxed shutdown no longer creates a router just to stop it.

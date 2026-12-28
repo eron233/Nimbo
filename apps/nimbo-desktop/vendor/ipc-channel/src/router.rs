@@ -26,7 +26,24 @@ use serde_core::{Deserialize, Serialize};
 /// Global object wrapping a `RouterProxy`.
 /// Add routes ([add_typed_route](RouterProxy::add_typed_route)), or convert `IpcReceiver<T>`
 /// to crossbeam channels (e.g. [route_ipc_receiver_to_new_crossbeam_receiver](RouterProxy::route_ipc_receiver_to_new_crossbeam_receiver))
-pub static ROUTER: LazyLock<RouterProxy> = LazyLock::new(RouterProxy::new);
+pub static ROUTER: LazyLock<RouterProxy> = LazyLock::new(|| {
+    GLOBAL_ROUTER_STARTED.store(true, std::sync::atomic::Ordering::Release);
+    RouterProxy::new()
+});
+
+static GLOBAL_ROUTER_STARTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Nimbo: shuts the global router down only if something started it. Never creates a router
+/// just to close it. If initialization started (even if it failed or is still running), the
+/// normal shutdown runs.
+pub fn shutdown_global_router_if_started() -> bool {
+    if !GLOBAL_ROUTER_STARTED.load(std::sync::atomic::Ordering::Acquire) {
+        return false;
+    }
+    ROUTER.shutdown();
+    true
+}
 
 /// A `RouterProxy` provides methods for talking to the router. Calling
 /// [new](RouterProxy::new) automatically spins up a router thread which
