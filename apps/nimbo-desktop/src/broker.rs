@@ -147,15 +147,19 @@ fn read_frame<T: DeserializeOwned>(reader: &mut impl Read) -> io::Result<Option<
 static CLIENT: OnceLock<Mutex<(File, File)>> = OnceLock::new();
 
 /// Adopts the two pipe handles the broker passed. Call once, in the sandboxed browser.
-pub fn connect(replies: &str, requests: &str) -> io::Result<()> {
+pub fn connect(replies: &str, requests: &str, broker: &str) -> io::Result<()> {
     let parse = |value: &str| value.parse::<usize>().map_err(|_| io::Error::from(io::ErrorKind::InvalidInput));
     let (replies, requests) = (parse(replies)?, parse(requests)?);
+    let broker = broker.parse::<u32>().map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    BROKER_PROCESS.store(broker, std::sync::atomic::Ordering::Relaxed);
     use std::os::windows::io::FromRawHandle;
     // SAFETY: the broker made exactly these two values inheritable for this process and
     // passed them on its command line; nothing else in this process owns them.
     let files = unsafe { (File::from_raw_handle(replies as _), File::from_raw_handle(requests as _)) };
     CLIENT.set(Mutex::new(files)).map_err(|_| io::Error::from(io::ErrorKind::AlreadyExists))
 }
+
+static BROKER_PROCESS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// Whether this browser has a broker to ask.
 pub fn connected() -> bool {
@@ -167,6 +171,10 @@ pub fn call(request: &Request, data: &[u8]) -> io::Result<(Response, Vec<u8>)> {
     let client = CLIENT.get().ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "sem processo intermediário"))?;
     let mut pipes = client.lock().map_err(|_| io::Error::other("canal indisponível"))?;
     let (replies, requests) = &mut *pipes;
+    // The broker shows the file and vault dialogs. Windows lets a background process bring a
+    // window to the front only when the foreground one allows it, and that is this browser.
+    // SAFETY: takes a process id by value and only changes who may set the foreground window.
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(BROKER_PROCESS.load(std::sync::atomic::Ordering::Relaxed)) };
     write_frame(requests, request, data)?;
     read_frame(replies)?.ok_or_else(|| io::ErrorKind::UnexpectedEof.into())
 }

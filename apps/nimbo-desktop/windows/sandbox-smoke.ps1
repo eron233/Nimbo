@@ -6,16 +6,19 @@
 #                internet (must work). See src/sandbox.rs.
 #   -PublicSite: the sandboxed browser opens a public site, its window shows the page title,
 #                and it ends together with the broker.
+#   -CloseNormally: the same page, then the window is closed as a user would; the browser and
+#                the broker must both exit cleanly.
 param(
     [string]$Package = "$PSScriptRoot/../target/nimbo-windows",
     [string]$Evidence = "$PSScriptRoot/../target/smoke",
     [switch]$Attacks,
     [switch]$PublicSite,
+    [switch]$CloseNormally,
     [int]$TimeoutSeconds = 120
 )
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'The sandbox smoke requires Windows.' }
-if (-not ($Attacks -or $PublicSite)) { throw 'Choose -Attacks or -PublicSite.' }
+if (-not ($Attacks -or $PublicSite -or $CloseNormally)) { throw 'Choose -Attacks, -PublicSite or -CloseNormally.' }
 if (Get-Process nimbo -ErrorAction SilentlyContinue) { throw 'An existing Nimbo process is running.' }
 # The other QA steps run the unsandboxed laboratory; this one must not.
 Remove-Item Env:NIMBO_SEM_ISOLAMENTO -ErrorAction SilentlyContinue
@@ -88,4 +91,39 @@ if ($PublicSite) {
     }
     Remove-Item -LiteralPath $profileDir -Recurse -Force -ErrorAction SilentlyContinue
     Write-Host 'Public site opened in the sandboxed browser.'
+}
+
+if ($CloseNormally) {
+    $profileDir = Join-Path ([IO.Path]::GetTempPath()) "nimbo-sandbox-close-$PID"
+    $env:NIMBO_PROFILE = $profileDir
+    $broker = Start-Process -FilePath $exe -ArgumentList @('https://example.com/') -PassThru
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    $window = $null
+    try {
+        while ((Get-Date) -lt $deadline -and -not $window) {
+            $window = Get-Process nimbo -ErrorAction SilentlyContinue |
+                Where-Object { $_.Id -ne $broker.Id -and $_.MainWindowTitle -like '*Example Domain*' } | Select-Object -First 1
+            if ($broker.HasExited) { throw "The broker ended before the page appeared (exit $($broker.ExitCode))." }
+            if (-not $window) { Start-Sleep -Milliseconds 500 }
+        }
+        if (-not $window) { throw 'The public page title never appeared in the sandboxed window.' }
+        Start-Sleep -Seconds 2
+        if (-not $window.CloseMainWindow()) { throw 'The sandboxed window did not take the close request.' }
+        $browserExited = $window.WaitForExit(20000)
+        $brokerExited = $broker.WaitForExit(10000)
+        Write-Host "Browser exited: $browserExited$(if ($browserExited) { " (code $($window.ExitCode))" })"
+        Write-Host "Broker exited: $brokerExited$(if ($brokerExited) { " (code $($broker.ExitCode))" })"
+        foreach ($file in @(Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'Packages') -Filter 'nimbo-erro.txt' -Recurse -ErrorAction SilentlyContinue | ForEach-Object FullName)) {
+            Write-Host "Nimbo reported ($file): $(Get-Content -LiteralPath $file -Raw)"
+        }
+        if (-not $browserExited) { throw 'The sandboxed browser did not exit after its window was closed.' }
+        if ($window.ExitCode -ne 0) { throw "The sandboxed browser exited with code $($window.ExitCode)." }
+        if (-not $brokerExited) { throw 'The broker outlived the browser it started.' }
+        if ($broker.ExitCode -ne 0) { throw "The broker exited with code $($broker.ExitCode)." }
+    } finally {
+        if (-not $broker.HasExited) { Stop-Process -Id $broker.Id -Force }
+        Get-Process nimbo -ErrorAction SilentlyContinue | Stop-Process -Force
+        Remove-Item -LiteralPath $profileDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Write-Host 'The sandboxed browser and its broker closed cleanly.'
 }

@@ -124,6 +124,10 @@ jobs:
         id: sandbox_public
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         run: ./windows/sandbox-smoke.ps1 -PublicSite
+      - name: Close the sandboxed browser like a user
+        id: sandbox_close
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: ./windows/sandbox-smoke.ps1 -CloseNormally
       - name: Save, refuse and cancel a download from inside the sandbox
         id: sandbox_download
         if: ${{ !cancelled() && steps.package.outcome == 'success' }}
@@ -144,6 +148,7 @@ jobs:
           QA_RENDER_CONTRACT: ${{ steps.render_contract.outcome }}
           QA_SANDBOX_ATTACKS: ${{ steps.sandbox_attacks.outcome }}
           QA_SANDBOX_PUBLIC: ${{ steps.sandbox_public.outcome }}
+          QA_SANDBOX_CLOSE: ${{ steps.sandbox_close.outcome }}
           QA_SANDBOX_DOWNLOAD: ${{ steps.sandbox_download.outcome }}
         run: |
           $outcomes = [ordered]@{
@@ -159,6 +164,7 @@ jobs:
             render_contract = $env:QA_RENDER_CONTRACT
             sandbox_attacks = $env:QA_SANDBOX_ATTACKS
             sandbox_public_site = $env:QA_SANDBOX_PUBLIC
+            sandbox_close = $env:QA_SANDBOX_CLOSE
             sandbox_download = $env:QA_SANDBOX_DOWNLOAD
           }
           New-Item -ItemType Directory -Force target/smoke | Out-Null

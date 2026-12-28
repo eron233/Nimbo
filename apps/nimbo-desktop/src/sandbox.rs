@@ -146,6 +146,7 @@ pub fn run(launch: Launch<'_>) -> io::Result<u32> {
         crate::broker::CHANNEL_FLAG.to_owned(),
         (replies_read.as_raw_handle() as usize).to_string(),
         (requests_write.as_raw_handle() as usize).to_string(),
+        std::process::id().to_string(),
     ];
     arguments.extend(launch.arguments);
     let child = start(&program, &folder, &arguments, &container, &temp.path, &[replies_read.as_raw_handle(), requests_write.as_raw_handle()])?;

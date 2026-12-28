@@ -151,11 +151,11 @@ fn isolate(mut args: Vec<String>) -> Result<(Vec<String>, Option<String>), Box<d
             std::process::exit(sandbox::attack(&args[1..]) as i32);
         }
         if args.first().is_some_and(|a| a == broker::CHANNEL_FLAG) {
-            let [_, replies, requests, ..] = args.as_slice() else {
+            let [_, replies, requests, broker_process, ..] = args.as_slice() else {
                 return Err("canal do processo intermediário incompleto".into());
             };
-            broker::connect(replies, requests)?;
-            args.drain(..3);
+            broker::connect(replies, requests, broker_process)?;
+            args.drain(..4);
         }
         nimbo::gate::mark_isolated();
         net::allow_public_network();
