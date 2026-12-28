@@ -95,7 +95,7 @@ function Start-QaProcess([string]$Exe, [string[]]$Arguments, [string]$Profile, [
 function Assert-QaAlive($Run) {
     $Run.Root.Refresh()
     if ($Run.Root.HasExited) { throw "Browser exited unexpectedly: $($Run.Root.ExitCode)" }
-    if ($Run.Ui -and $Run.Ui -ne $Run.Root) {
+    if ($Run.ContainsKey('Ui') -and $Run['Ui'] -and $Run['Ui'] -ne $Run.Root) {
         $Run.Ui.Refresh()
         if ($Run.Ui.HasExited) { throw 'The sandboxed browser exited unexpectedly.' }
     }
@@ -177,7 +177,8 @@ function Close-QaProcess($Run, [switch]$RequireCleanExit) {
         if (-not $root.HasExited) {
             # A sandboxed browser draws its window from a contained child; closing that
             # window ends the child, and the broker then exits with the child's code.
-            $closer = if ($Run.Ui) { $Run.Ui } else { $root }
+            # Strict mode: scripts that never set Ui have no such key.
+            $closer = if ($Run.ContainsKey('Ui') -and $Run['Ui']) { $Run['Ui'] } else { $root }
             if (-not $closer.CloseMainWindow() -or -not $root.WaitForExit(15000)) {
                 $problem = 'Browser did not close normally.'
                 $root.Kill($true)
