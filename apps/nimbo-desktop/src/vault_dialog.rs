@@ -33,7 +33,12 @@ pub fn location(profile: &Path) -> io::Result<PathBuf> {
 /// Opens the vault of `profile`, moving one left inside the profile by an older version.
 fn open(profile: Option<&Path>) -> io::Result<Vault> {
     let profile = profile.ok_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, "private profile"))?;
-    let mut vault = management::persistent_vault(Some(&location(profile)?))?;
+    open_at(&location(profile)?, profile)
+}
+
+/// Opens the vault kept in `folder` for `profile`, after moving an older one out of the profile.
+fn open_at(folder: &Path, profile: &Path) -> io::Result<Vault> {
+    let mut vault = management::persistent_vault(Some(folder))?;
     if profile.join("credentials.dpapi").is_file() {
         let old = management::persistent_vault(Some(profile))?;
         for key in old.list()? {
@@ -99,4 +104,35 @@ pub fn manage_wire(owner: isize, profile: Option<&Path>, operation: crate::broke
     let result = manage(owner, profile, operation)?;
     let keys = result.keys.iter().map(|key| (key.origin().to_owned(), key.username().to_owned())).collect();
     Ok((keys, result.notice.map(str::to_owned)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nimbo_vault::Secret;
+
+    #[test]
+    fn an_old_vault_in_the_profile_moves_out_of_reach_of_the_sandbox() {
+        let base = std::env::temp_dir().join(format!("nimbo-vault-move-{}", std::process::id()));
+        let profile = base.join("perfil");
+        let folder = base.join("cofre");
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut old = management::persistent_vault(Some(&profile)).unwrap();
+        old.put("https://example.com/", "maria", Secret::new("sintetica".into()).unwrap()).unwrap();
+        drop(old);
+        assert!(profile.join("credentials.dpapi").is_file());
+
+        let vault = open_at(&folder, &profile).unwrap();
+        let keys = vault.list().unwrap();
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].username(), "maria");
+        assert!(vault.get("https://example.com/", "maria").unwrap().is_some());
+        // Nothing the sandboxed browser can read is left in its profile.
+        assert!(!profile.join("credentials.dpapi").exists());
+        drop(vault);
+        // Opening again finds the moved vault and nothing left to move.
+        assert_eq!(open_at(&folder, &profile).unwrap().list().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
