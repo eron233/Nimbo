@@ -512,6 +512,15 @@ function Wait-SaveDialog($Run,[IntPtr]$Browser) {
             windows = @([NimboDownloadQa.Container]::Windows([uint32[]]@($Run.Root.Id, $Run.Ui.Id)))
         }
         $script:caseDiagnostic.windows | ForEach-Object { Write-Host $_ }
+        # What the browser itself says, such as a notice about the broker: its own chrome only.
+        try {
+            $root = [Windows.Automation.AutomationElement]::FromHandle($Browser)
+            $texts = $root.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
+            for ($i = 0; $i -lt [Math]::Min($texts.Count, 80); $i++) {
+                $name = $texts[$i].Current.Name
+                if ($name) { Write-Host "Browser text: $name" }
+            }
+        } catch { Write-Host "Browser texts unavailable: $($_.Exception.Message)" }
     }
     throw 'The expected owned native Save dialog did not open.'
 }
