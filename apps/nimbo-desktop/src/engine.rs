@@ -372,6 +372,15 @@ fn limit_memory(preferences: &mut Preferences) {
     preferences.js_mem_gc_empty_chunk_count_min = 0;
 }
 
+/// Servo features that are off by default but that many sites need to show anything.
+/// IntersectionObserver is experimental in Servo 0.9 (`dom_intersection_observer_enabled`);
+/// without it 15 of Brazil's 50 most visited sites threw "IntersectionObserver is not
+/// defined" on 29/12 (Netflix, Spotify, Nubank, Serasa, Yahoo, LinkedIn among them), and some
+/// showed only their own error page. See docs/CONVERSAS_LUME_CLAUDE.md.
+fn enable_web_features(preferences: &mut Preferences) {
+    preferences.dom_intersection_observer_enabled = true;
+}
+
 pub fn start(options: EngineOptions, waker: Box<dyn EventLoopWaker>, host: &Rc<Host>) -> Servo {
     let opts = Opts {
         // A failing page must not take the browser down with it.
@@ -386,6 +395,7 @@ pub fn start(options: EngineOptions, waker: Box<dyn EventLoopWaker>, host: &Rc<H
     };
     let mut preferences = Preferences::default();
     limit_memory(&mut preferences);
+    enable_web_features(&mut preferences);
     if !host.public_web {
         // Everything but loopback goes to a proxy on port 0, where no connection can succeed.
         preferences.network_http_proxy_uri = "http://127.0.0.1:0".into();

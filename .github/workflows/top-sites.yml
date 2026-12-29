@@ -45,10 +45,11 @@ jobs:
           gh run download $run[0].databaseId -R $env:GITHUB_REPOSITORY -n nimbo-windows-portable -D target/nimbo-windows
           Get-ChildItem target/nimbo-windows | Select-Object Name,Length | Format-Table | Out-String | Write-Host
       # All 50 sites again in Nimbo after the AppContainer pipe-name fix in vendor/ipc-channel
-      # (the first full run, 52517884334, also has Chrome's numbers), with the diagnostic log.
+      # (run 52539795136) and with IntersectionObserver on. The first full run, 52517884334,
+      # also has Chrome's numbers.
       - name: Open each site in Nimbo with the diagnostic log
         shell: pwsh
-        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -SkipChrome -Diagnose -Label corrigido
+        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -SkipChrome -Diagnose -Label com-intersection
       - name: Keep the screenshots and results
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
