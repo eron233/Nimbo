@@ -75,7 +75,7 @@ const ERROR_ALREADY_EXISTS_HRESULT: i32 = 0x800700B7_u32 as i32;
 
 /// Variables the browser receives; the rest may hold the user's secrets or redirect it.
 /// LOCALAPPDATA and NIMBO_PROFILE locate the profile exactly as the broker did.
-const PASSED_VARIABLES: [&str; 5] = ["SystemRoot", "windir", "LOCALAPPDATA", "USERPROFILE", "NIMBO_PROFILE"];
+const PASSED_VARIABLES: [&str; 6] = ["SystemRoot", "windir", "LOCALAPPDATA", "USERPROFILE", "NIMBO_PROFILE", nimbo::diagnostics::VARIABLE];
 
 /// True when this process really runs in an AppContainer, whatever its arguments say.
 pub fn contained() -> bool {

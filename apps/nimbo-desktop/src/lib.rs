@@ -2,6 +2,7 @@
 #![deny(unsafe_code)]
 
 pub mod address;
+pub mod diagnostics;
 pub mod downloads;
 pub mod download_response;
 pub mod engine;

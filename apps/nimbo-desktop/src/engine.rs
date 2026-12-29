@@ -6,13 +6,14 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use servo::{
-    CreateNewWebViewRequest, Cursor, EmbedderControl, EmbedderControlId, EventLoopWaker, JSValue, LoadStatus,
+    ConsoleLogLevel, CreateNewWebViewRequest, Cursor, EmbedderControl, EmbedderControlId, EventLoopWaker, JSValue, LoadStatus,
     MediaSessionEvent, MediaSessionPlaybackState, NavigationRequest, Opts, PermissionRequest, Preferences,
-    RenderingContext, Servo, ServoBuilder, ServoDelegate, StorageType, WebResourceLoad, WebResourceResponse, WebView,
+    RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError, StorageType, WebResourceLoad, WebResourceResponse, WebView,
     WebViewBuilder, WebViewDelegate,
 };
 use url::Url;
 
+use crate::diagnostics;
 use crate::gate::{self, Verdict};
 use crate::shield::Shield;
 use crate::site_data::{SiteDataSelection, SiteDataSnapshot};
@@ -157,6 +158,7 @@ impl WebViewDelegate for Host {
         self.push(Event::Title(view, title.unwrap_or_default()));
     }
     fn notify_load_status_changed(&self, view: WebView, status: LoadStatus) {
+        diagnostics::note("carga", &format!("{status:?}"));
         self.push(Event::Load(view, status));
     }
     fn notify_new_frame_ready(&self, view: WebView) {
@@ -182,8 +184,15 @@ impl WebViewDelegate for Host {
     fn notify_closed(&self, view: WebView) {
         self.push(Event::Closed(view));
     }
-    fn notify_crashed(&self, view: WebView, _reason: String, _backtrace: Option<String>) {
+    fn notify_crashed(&self, view: WebView, reason: String, backtrace: Option<String>) {
+        diagnostics::note("parou", &reason);
+        if let Some(backtrace) = backtrace {
+            diagnostics::note("pilha", &backtrace);
+        }
         self.push(Event::Crashed(view));
+    }
+    fn show_console_message(&self, _view: WebView, level: ConsoleLogLevel, message: String) {
+        diagnostics::note(&format!("console-{level:?}"), &message);
     }
     fn show_embedder_control(&self, view: WebView, control: EmbedderControl) {
         self.push(Event::Control(view, control));
@@ -225,6 +234,10 @@ impl WebViewDelegate for Host {
     fn load_web_resource(&self, view: WebView, load: WebResourceLoad) {
         let request = load.request();
         let url = request.url.clone().into_url();
+        if diagnostics::enabled() {
+            let main = if request.is_for_main_frame { " (pagina)" } else { "" };
+            diagnostics::note("pedido", &format!("{:?}{main} {}", request.destination, diagnostics::address(&url)));
+        }
         if request.is_for_main_frame {
             self.push(Event::Navigating(view.clone()));
         }
@@ -260,6 +273,12 @@ const REFUSED: &str = "<!doctype html><meta charset=utf-8><title>Bloqueado</titl
 struct Background(Weak<Host>);
 
 impl ServoDelegate for Background {
+    fn notify_error(&self, error: ServoError) {
+        diagnostics::note("erro-servo", &format!("{error:?}"));
+    }
+    fn show_console_message(&self, level: ConsoleLogLevel, message: String) {
+        diagnostics::note(&format!("console-{level:?}"), &message);
+    }
     fn load_web_resource(&self, load: WebResourceLoad) {
         let Some(host) = self.0.upgrade() else {
             let url = load.request().url.clone().into_url();

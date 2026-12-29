@@ -4671,6 +4671,7 @@ dependencies = [
  "egui-winit",
  "egui_glow",
  "euclid",
+ "log",
  "nimbo-vault",
  "rustls",
  "serde",

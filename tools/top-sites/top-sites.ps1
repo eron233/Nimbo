@@ -23,6 +23,8 @@ param(
     [switch]$SkipChrome,
     # Label printed with the results, to tell runs apart in one log.
     [string]$Label = 'padrao',
+    # Turn on Nimbo's diagnostic log (NIMBO_DIAGNOSTICO=1) and print its summary per site.
+    [switch]$Diagnose,
     [switch]$ExclusiveDesktop
 )
 $ErrorActionPreference = 'Stop'
@@ -33,6 +35,7 @@ $qa = (Resolve-Path "$PSScriptRoot/../../apps/nimbo-desktop/windows").Path
 . "$qa/qa-sandbox.ps1"
 # The real browser, inside its box: never the laboratory mode.
 Remove-Item Env:NIMBO_SEM_ISOLAMENTO -ErrorAction SilentlyContinue
+if ($Diagnose) { $env:NIMBO_DIAGNOSTICO = '1' } else { Remove-Item Env:NIMBO_DIAGNOSTICO -ErrorAction SilentlyContinue }
 if (Get-Process nimbo,chrome -ErrorAction SilentlyContinue) { throw 'Close Nimbo and Chrome before this test.' }
 $nimboExe = (Resolve-Path "$Package/nimbo.exe").Path
 $hasChrome = (Test-Path -LiteralPath $ChromeExe) -and -not $SkipChrome
@@ -149,6 +152,25 @@ function Test-Site([string]$Browser, $Site) {
         }
     } finally {
         if ($run) { try { Close-QaProcess $run } catch { $result.close_error = $_.Exception.Message } }
+        if ($Browser -eq 'nimbo' -and $Diagnose) {
+            Start-Sleep -Milliseconds 500
+            $log = Join-Path $profile 'Temp/nimbo-diagnostico.log'
+            $fatal = Join-Path $profile 'Temp/nimbo-erro.txt'
+            Write-Host "@@DIAG $($Site.n) $($Site.domain)"
+            if (Test-Path -LiteralPath $fatal) { Write-Host ('erro-fatal ' + (Get-Content -LiteralPath $fatal -Raw)) }
+            if (Test-Path -LiteralPath $log) {
+                $lines = @(Get-Content -LiteralPath $log)
+                $requests = @($lines | Where-Object { $_ -match '^\s*\d+ pedido ' })
+                $other = @($lines | Where-Object { $_ -notmatch '^\s*\d+ pedido ' })
+                Write-Host "linhas=$($lines.Count) pedidos=$($requests.Count) outras=$($other.Count)"
+                $other | Select-Object -First 80 | ForEach-Object { Write-Host $_ }
+                Write-Host '-- primeiros pedidos'
+                $requests | Select-Object -First 12 | ForEach-Object { Write-Host $_ }
+                Write-Host '-- ultimos pedidos'
+                $requests | Select-Object -Last 12 | ForEach-Object { Write-Host $_ }
+            } else { Write-Host 'sem log' }
+            Write-Host '@@ENDDIAG'
+        }
         # Never leave a browser behind for the next site.
         Get-Process nimbo,chrome -ErrorAction SilentlyContinue | ForEach-Object { try { $_.Kill($true) } catch { } }
         Start-Sleep -Milliseconds 500

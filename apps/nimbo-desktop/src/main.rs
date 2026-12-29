@@ -203,6 +203,8 @@ fn isolated_startup_import(args: &arguments::Arguments, dir: Option<&std::path::
 }
 
 fn main() -> ExitCode {
+    nimbo::diagnostics::watch_panics();
+    nimbo::diagnostics::watch_engine();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let is_page = args.first().is_some_and(|a| a == CONTENT_PROCESS);
     // The engine panics on some start failures, such as missing graphics libraries.
