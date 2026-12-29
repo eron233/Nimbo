@@ -49,7 +49,7 @@ mod tests {
     #[test]
     fn blocks_third_party_ads_and_trackers() {
         let shield = Shield::new([]);
-        for url in ["https://securepubads.g.doubleclick.net/tag/js/gpt.js", "https://www.google-analytics.com/analytics.js", "https://static.criteo.net/js/ld.js"] {
+        for url in ["https://securepubads.g.doubleclick.net/tag/js/gpt.js", "https://www.google-analytics.com/analytics.js", "https://static.criteo.net/js/ld.js", "https://static.cloudflareinsights.com/beacon.min.js", "https://snap.licdn.com/li.lms-analytics/insight.min.js"] {
             assert!(blocks(&shield, url, "https://news.example/", "script"), "{url}");
         }
         assert!(blocks(&shield, "https://www.google-analytics.com/g/collect", "https://news.example/", ""));

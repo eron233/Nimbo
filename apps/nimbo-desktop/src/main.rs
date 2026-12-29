@@ -8,6 +8,7 @@ mod browser;
 mod broker;
 mod input;
 mod native_file_dialog;
+mod pacing;
 #[cfg(windows)]
 mod sandbox;
 mod system;

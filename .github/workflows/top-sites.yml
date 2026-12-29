@@ -19,7 +19,7 @@ concurrency:
 jobs:
   windows:
     runs-on: windows-2022
-    timeout-minutes: 110
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -44,12 +44,21 @@ jobs:
           "Package from run $($run[0].databaseId), commit $($run[0].headSha)"
           gh run download $run[0].databaseId -R $env:GITHUB_REPOSITORY -n nimbo-windows-portable -D target/nimbo-windows
           Get-ChildItem target/nimbo-windows | Select-Object Name,Length | Format-Table | Out-String | Write-Host
-      # All 50 sites again in Nimbo after the AppContainer pipe-name fix in vendor/ipc-channel
-      # (run 52539795136) and with IntersectionObserver on. The first full run, 52517884334,
-      # also has Chrome's numbers.
-      - name: Open each site in Nimbo with the diagnostic log
+      # Consumption round of 29/12/2026: pages animate at most 60/30/5 frames a second
+      # (src/pacing.rs) and 63 more ad and tracker hosts are blocked. Same 50 sites in both
+      # browsers, then 10 heavy sites open together as tabs, then the four sites that kept a
+      # core busy with the diagnostic log, for its frame counts.
+      - name: Open each site in Nimbo and in Chrome
         shell: pwsh
-        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -SkipChrome -Diagnose -Label com-intersection
+        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -Label consumo
+      - name: Ten tabs open at once in Nimbo and in Chrome
+        if: ${{ always() }}
+        shell: pwsh
+        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -Label abas -Tabs 1,2,8,11,12,15,20,36,42,45
+      - name: Frame counts on the four sites that kept a core busy
+        if: ${{ always() }}
+        shell: pwsh
+        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -SkipChrome -Diagnose -Label quadros -Only 15,18,36,42
       - name: Keep the screenshots and results
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

@@ -25,6 +25,7 @@ use winit::window::{Fullscreen, Window};
 
 use crate::input;
 use crate::native_file_dialog::{self, FileChoice};
+use crate::pacing::{PacedContext, Pacer};
 use crate::ui::{self, Action};
 
 /// Initial size of the page and interface, in logical pixels.
@@ -98,10 +99,41 @@ pub struct Browser {
     interface_dirty: bool,
     repaint_at: Option<Instant>,
     session_due: Option<Instant>,
+    /// Paces the page's animation frames; see `pacing.rs`.
+    pacer: Pacer,
+    frames: FrameStats,
     /// The latest `<select>` menu and when it was requested.
     select_opened: Option<(EmbedderControlId, Instant)>,
     /// Title of the window, to change it only when needed.
     title: String,
+}
+
+/// Frame counts for the diagnostic log (`NIMBO_DIAGNOSTICO=1`), every five seconds.
+struct FrameStats {
+    since: Instant,
+    reported: u32,
+    drawn: u32,
+    drawing: Duration,
+}
+
+impl FrameStats {
+    fn new() -> Self {
+        Self { since: Instant::now(), reported: 0, drawn: 0, drawing: Duration::ZERO }
+    }
+
+    fn report(&mut self, now: Instant) {
+        if now.duration_since(self.since) < Duration::from_secs(5) {
+            return;
+        }
+        if nimbo::diagnostics::enabled() && (self.reported > 0 || self.drawn > 0) {
+            let seconds = now.duration_since(self.since).as_secs_f64();
+            nimbo::diagnostics::note("quadros", &format!(
+                "{:.0}/s pedidos pela página, {:.0}/s desenhados, {:.0} ms desenhando por segundo",
+                f64::from(self.reported) / seconds, f64::from(self.drawn) / seconds, self.drawing.as_secs_f64() * 1000.0 / seconds,
+            ));
+        }
+        *self = Self::new();
+    }
 }
 
 /// Whether the initial window fits a screen with space left for its frame and the taskbar.
@@ -136,7 +168,9 @@ impl Browser {
         egui.set_max_texture_side(painter.max_texture_side());
 
         let rules = ShieldRules { enabled: profile.settings.block_ads, exceptions: profile.settings.shield_exceptions.clone() };
-        let host = Host::new(page_context.clone(), Shield::new(profile.filter_lists()), rules, gate::public_web());
+        let pacer = Pacer::new();
+        let paced_context: Rc<dyn RenderingContext> = Rc::new(PacedContext::new(page_context.clone(), &pacer));
+        let host = Host::new(paced_context, Shield::new(profile.filter_lists()), rules, gate::public_web());
         host.set_scale(window.scale_factor() as f32);
         host.set_theme(engine::page_theme(profile.settings.theme, window.theme() == Some(winit::window::Theme::Dark)));
         // Only the Windows loopback lab subscribes. There is no page-side
@@ -189,6 +223,8 @@ impl Browser {
             interface_dirty: true,
             repaint_at: None,
             session_due: None,
+            pacer,
+            frames: FrameStats::new(),
             select_opened: None,
             title: title.to_owned(),
         };
@@ -254,6 +290,7 @@ impl Browser {
         // Frames and cursor moves are frequent and do not change the interface.
         match &event {
             Event::Frame(view) => {
+                self.frames.reported += 1;
                 if is_active(view) {
                     self.window.request_redraw();
                 }
@@ -1088,6 +1125,13 @@ impl Browser {
     }
 
     fn redraw(&mut self) {
+        let started = Instant::now();
+        self.draw();
+        self.frames.drawn += 1;
+        self.frames.drawing += started.elapsed();
+    }
+
+    fn draw(&mut self) {
         if self.interface_dirty {
             self.run_interface();
         }
@@ -1152,6 +1196,13 @@ impl Browser {
         match &event {
             WindowEvent::CloseRequested => return self.exit(event_loop),
             WindowEvent::RedrawRequested => return self.redraw(),
+            WindowEvent::Focused(focused) => self.pacer.set_focused(*focused),
+            WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } | WindowEvent::CursorMoved { .. } => {
+                self.pacer.user_acted();
+            },
+            _ => {},
+        }
+        match &event {
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
             WindowEvent::KeyboardInput { event: key, .. } => {
                 if key.state == ElementState::Pressed && self.shortcut(key) {
@@ -1417,6 +1468,7 @@ impl Browser {
             self.repaint_at = None;
             self.refresh();
         }
+        self.frames.report(now);
         if self.session_due.is_some_and(|at| at <= now) {
             self.save_session();
         }

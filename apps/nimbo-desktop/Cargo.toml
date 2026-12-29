@@ -46,6 +46,9 @@ egui = { version = "0.38.1", default-features = false, features = ["monochrome_e
 egui-winit = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "x11", "wayland"] }
 egui_glow = { version = "0.38.1", default-features = false }
 euclid = "0.22"
+# For src/pacing.rs, which wraps Servo's rendering context; same versions Servo uses.
+gleam = "0.15"
+surfman = "0.14"
 # Only for the opt-in diagnostic log (src/diagnostics.rs); Servo already depends on it.
 log = "0.4"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }

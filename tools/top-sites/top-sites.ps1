@@ -25,7 +25,12 @@ param(
     [string]$Label = 'padrao',
     # Turn on Nimbo's diagnostic log (NIMBO_DIAGNOSTICO=1) and print its summary per site.
     [switch]$Diagnose,
-    [switch]$ExclusiveDesktop
+    [switch]$ExclusiveDesktop,
+    # Several tabs in one window instead of one site at a time: these site numbers open
+    # together, each tab is visited once with Ctrl+Tab so that it loads, then memory and
+    # processor use of the whole browser are measured with all of them open.
+    [int[]]$Tabs = @(),
+    [ValidateRange(3,30)][int]$TabSeconds = 8
 )
 $ErrorActionPreference = 'Stop'
 if (-not $ExclusiveDesktop) { throw 'This drives browser windows. Use an idle exclusive Windows test desktop, then pass -ExclusiveDesktop.' }
@@ -183,11 +188,67 @@ function Test-Site([string]$Browser, $Site) {
     return [pscustomobject]$result
 }
 
+function Test-Tabs([string]$Browser, $Chosen) {
+    $urls = @($Chosen | ForEach-Object { "https://$($_.domain)/" })
+    $profile = Join-Path $scratch "$Browser-abas"
+    New-Item -ItemType Directory -Path $profile | Out-Null
+    $result = [ordered]@{ label = $Label; browser = $Browser; mode = 'abas'; tabs = $urls.Count; domains = @($Chosen | ForEach-Object domain); survived = $false }
+    $run = $null
+    try {
+        if ($Browser -eq 'nimbo') {
+            $run = Start-QaProcess $nimboExe $urls $profile
+            Set-QaSandboxedBrowser $run 45
+        } else {
+            $run = Start-QaProcess $ChromeExe (@("--user-data-dir=$profile") + $chromeSwitches + $urls) $profile
+        }
+        Start-Sleep -Seconds $LoadSeconds
+        Assert-QaAlive $run
+        try { $null = Set-QaWindowSize $run $Width $Height } catch { }
+        # Nimbo loads a tab when it is first shown; Chrome loads them all at once. Showing
+        # each tab once gives both the same pages in memory.
+        for ($i = 0; $i -lt $urls.Count; $i++) {
+            Send-QaShortcut $run '^{TAB}'
+            Start-Sleep -Seconds $TabSeconds
+            Assert-QaAlive $run
+        }
+        Start-Sleep -Seconds 5
+        $before = Get-QaProcessTree $run
+        $a = [Diagnostics.Stopwatch]::StartNew()
+        Start-Sleep -Seconds ($IdleSeconds * 2)
+        Assert-QaAlive $run
+        $after = Get-QaProcessTree $run
+        $m1 = Measure-Tree $before; $m2 = Measure-Tree $after
+        $result.processes = $m2.processes
+        $result.private_mb = $m2.private_mb
+        $result.working_set_mb = $m2.working_set_mb
+        $result.load_cpu_seconds = $m1.cpu_seconds
+        $result.idle_cpu_core_percent = [Math]::Round(($m2.cpu_seconds - $m1.cpu_seconds) / $a.Elapsed.TotalSeconds * 100, 1)
+        $result.title = (Get-QaUi $run).MainWindowTitle
+        $result.survived = $true
+        $thumb = Save-QaWindow $run (Join-Path $Evidence "abas-$Browser.png")
+        if ($thumb) { Write-Host "@@THUMB $Label-$Browser abas $($urls.Count)"; Write-Host $thumb; Write-Host '@@END' }
+    } catch {
+        $result.error = $_.Exception.Message
+    } finally {
+        if ($run) { try { Close-QaProcess $run } catch { $result.close_error = $_.Exception.Message } }
+        Get-Process nimbo,chrome -ErrorAction SilentlyContinue | ForEach-Object { try { $_.Kill($true) } catch { } }
+        Start-Sleep -Milliseconds 500
+    }
+    Write-Host ('@@RESULT ' + ($result | ConvertTo-Json -Compress -Depth 4))
+    return [pscustomobject]$result
+}
+
 $results = [Collections.Generic.List[object]]::new()
 try {
+    if ($Tabs.Count -gt 0) {
+        $chosen = @($list.sites | Where-Object { $Tabs -contains $_.n })
+        $results.Add((Test-Tabs 'nimbo' $chosen))
+        if ($hasChrome) { $results.Add((Test-Tabs 'chrome' $chosen)) }
+    } else {
     foreach ($site in @($list.sites | Where-Object { $_.n -ge $First -and $_.n -le $Last -and ($Only.Count -eq 0 -or $Only -contains $_.n) })) {
         $results.Add((Test-Site 'nimbo' $site))
         if ($hasChrome) { $results.Add((Test-Site 'chrome' $site)) }
+    }
     }
 } finally {
     [ordered]@{
