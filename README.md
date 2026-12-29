@@ -119,7 +119,7 @@ O foco continua Windows x64, com navegação pública segura antes do refinament
 - Barra lateral recolhível, abas verticais e atalhos de sites opcionais; nenhuma segunda interface obrigatória residente.
 - Tema por papel de parede, calculado localmente ao mudar a imagem; cache de paleta, sem efeitos pesados ou monitoramento contínuo.
 
-Referência: [Folio](https://github.com/folio-browser/desktop). Nenhum desses itens está sendo declarado implementado por esta decisão. Em 28/12 entrou só um recorte visual: tema escuro por padrão, página em cartão arredondado, abas em pílula e abas verticais opcionais (Configurações > "Abas na lateral"); espaços, prévia, tela dividida e tema por papel de parede seguem pendentes.
+Referência: [Folio](https://github.com/folio-browser/desktop). Nenhum desses itens está sendo declarado implementado por esta decisão. Em 28/12 entrou só um recorte visual: tema escuro por padrão, página em cartão arredondado, abas em pílula e abas verticais opcionais (Configurações > "Abas na lateral"); em 29/12, campos e botões visíveis, favoritos da nova aba em blocos e abas lotadas mostrando ícone e nome (ainda sem print da janela real); espaços, prévia, tela dividida e tema por papel de parede seguem pendentes.
 
 **Lições complementares a avaliar, sem duplicar o roadmap existente:**
 

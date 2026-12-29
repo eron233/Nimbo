@@ -134,7 +134,9 @@ pub fn apply_theme(ctx: &egui::Context, theme: Theme, accent: [u8; 3]) {
         visuals.panel_fill = bar;
         visuals.window_fill = bar;
         visuals.faint_bg_color = strip;
-        visuals.extreme_bg_color = bar;
+        // Fields and buttons use the chrome colour: they stand out on the card and in dialogs,
+        // and stay flat on the chrome itself. Fields on the chrome ask for `bar` instead.
+        visuals.extreme_bg_color = strip;
         visuals.window_corner_radius = CornerRadius::same(12);
         visuals.menu_corner_radius = CornerRadius::same(10);
         visuals.window_stroke = Stroke::new(1.0, tint(bar, text, 2));
@@ -149,7 +151,7 @@ pub fn apply_theme(ctx: &egui::Context, theme: Theme, accent: [u8; 3]) {
         for widget in [&mut visuals.widgets.noninteractive, &mut visuals.widgets.inactive, &mut visuals.widgets.hovered, &mut visuals.widgets.active, &mut visuals.widgets.open] {
             widget.corner_radius = CornerRadius::same(10);
         }
-        visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+        visuals.widgets.inactive.weak_bg_fill = strip;
         visuals.widgets.hovered.weak_bg_fill = tint(strip, text, 2);
         visuals.widgets.hovered.bg_stroke = Stroke::NONE;
         ctx.set_visuals_of(theme, visuals);
@@ -226,7 +228,7 @@ pub fn draw(ui: &mut Ui, state: &mut State, mut model: Model<'_>, actions: &mut 
         state.credential_user.clear();
     }
     if !model.fullscreen {
-        if model.profile.settings.vertical_tabs {
+        if model.profile.settings.vertical_tabs && ui.available_width() >= COLUMN_MIN_WINDOW {
             tab_column(ui, model.tabs, &state.icons, actions);
         } else {
             tab_strip(ui, model.tabs, &state.icons, actions);
@@ -252,7 +254,12 @@ pub fn draw(ui: &mut Ui, state: &mut State, mut model: Model<'_>, actions: &mut 
         let card = |ui: &mut Ui, draw: &mut dyn FnMut(&mut Ui)| {
             let radius = if fullscreen { CornerRadius::ZERO } else { CornerRadius::same(PAGE_RADIUS as u8) };
             ui.painter().rect_filled(content, radius, fill);
-            ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink(24.0)), |ui| draw(ui));
+            let mut inner = content.shrink(24.0);
+            let spare = (inner.width() - READING_WIDTH).max(0.0) / 2.0;
+            inner = inner.shrink2(Vec2::new(spare, 0.0));
+            // Lists scroll under the bottom edge of the card instead of stopping short of it.
+            inner.max.y = content.max.y;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| draw(ui));
         };
         match &tab.destination {
             Destination::Page(page) => card(ui, &mut |ui| match page {
@@ -279,6 +286,12 @@ pub fn draw(ui: &mut Ui, state: &mut State, mut model: Model<'_>, actions: &mut 
 /// Space between the page card and the window edges, and its corner radius, in points.
 const PAGE_MARGIN: f32 = 8.0;
 const PAGE_RADIUS: f32 = 12.0;
+
+/// Narrower windows show tabs in a row even when the side column is on: the column would
+/// leave no room for the address bar.
+const COLUMN_MIN_WINDOW: f32 = 640.0;
+/// Widest text column of the internal pages; longer lines are hard to follow.
+const READING_WIDTH: f32 = 760.0;
 
 /// Where the page goes inside the area left by the chrome.
 fn page_card(full: Rect) -> Rect {
@@ -406,6 +419,9 @@ fn tab_column(ui: &mut Ui, tabs: &Tabs<WebView>, icons: &HashMap<TabId, egui::Te
     });
 }
 
+/// Tabs narrower than this hide the close button unless active.
+const CLOSE_MIN_TAB: f32 = 100.0;
+
 /// `wide` rows (the side column) show pinned tabs with their names and a pin.
 fn tab_button(ui: &mut Ui, tab: &Tab<WebView>, icon: Option<&egui::TextureHandle>, active: bool, width: f32, wide: bool, actions: &mut Vec<Action>) {
     let compact = tab.pinned && !wide;
@@ -434,24 +450,32 @@ fn tab_button(ui: &mut Ui, tab: &Tab<WebView>, icon: Option<&egui::TextureHandle
         (true, "") if icon.is_some() => String::new(),
         (true, "") => initial,
         (true, mark) => mark.to_owned(),
-        (false, "") => format!("{pin}{}", tab.label()),
-        (false, mark) => format!("{pin}{mark} {}", tab.label()),
+        (false, _) => format!("{pin}{}", tab.label()),
     };
     let color = if tab.is_suspended() && !active { visuals.weak_text_color() } else { visuals.text_color() };
-    let close_width = if tab.pinned { 0.0 } else { 26.0 };
+    // With many tabs, only the active one keeps its button, so the others can show what they are.
+    let closable = !tab.pinned && (active || width >= CLOSE_MIN_TAB);
+    let close_width = if closable { 26.0 } else { 0.0 };
     let mut inner = rect.shrink2(Vec2::new(10.0, 4.0));
     inner.max.x -= close_width - 6.0_f32.min(close_width);
     if let Some(icon) = icon {
         let center = if compact { rect.center() } else { inner.left_center() + Vec2::new(8.0, 0.0) };
         egui::Image::new((icon.id(), Vec2::splat(16.0))).paint_at(ui, Rect::from_center_size(center, Vec2::splat(16.0)));
         inner.min.x += 22.0;
+    } else if !compact && !mark.is_empty() {
+        // The mark takes the place of the icon, so the title does not move.
+        ui.painter().text(inner.left_center() + Vec2::new(8.0, 0.0), egui::Align2::CENTER_CENTER, mark, egui::TextStyle::Body.resolve(ui.style()), color);
+        inner.min.x += 22.0;
     }
+    // Too little room left for even a few letters: the icon alone says more than an ellipsis.
+    let crowded = !compact && inner.min.x > rect.min.x + 22.0 && inner.width() < 24.0;
+    let text = if crowded { String::new() } else { text };
     let layout = if compact { Layout::centered_and_justified(egui::Direction::LeftToRight) } else { Layout::left_to_right(Align::Center) };
     ui.scope_builder(egui::UiBuilder::new().max_rect(inner).layout(layout), |ui| {
         ui.add(egui::Label::new(RichText::new(text).color(color)).truncate().selectable(false));
     });
     let mut closed = false;
-    if !tab.pinned {
+    if closable {
         let area = Rect::from_center_size(rect.right_center() - Vec2::new(15.0, 0.0), Vec2::splat(20.0));
         let close = ui.put(area, egui::Button::new(RichText::new("×").size(15.0)).frame(active || response.hovered()).frame_when_inactive(false));
         closed = close.on_hover_text("Fechar (Ctrl+W)").clicked();
@@ -461,7 +485,17 @@ fn tab_button(ui: &mut Ui, tab: &Tab<WebView>, icon: Option<&egui::TextureHandle
     } else if response.clicked() {
         actions.push(Action::Activate(tab.id));
     }
-    let state = if tab.is_suspended() { "\n(suspensa para poupar memória)" } else { "" };
+    let state = if tab.is_suspended() {
+        "\n(suspensa para poupar memória)"
+    } else if tab.loading {
+        "\n(carregando)"
+    } else if tab.playing {
+        "\n(reproduzindo som)"
+    } else if tab.crashed {
+        "\n(parou de funcionar)"
+    } else {
+        ""
+    };
     let response = response.on_hover_text(format!("{}\n{}{state}", tab.label(), shorten(tab.destination.address(), 90)));
     response.context_menu(|ui| {
         if ui.button(if tab.pinned { "Desafixar aba" } else { "Fixar aba" }).clicked() {
@@ -532,6 +566,7 @@ fn address_bar(ui: &mut Ui, state: &mut State, tab: &Tab<WebView>, model: &Model
             .id(address_id())
             .hint_text(hint)
             .prefix(secure)
+            .background_color(ui.visuals().panel_fill)
             .margin(Margin::symmetric(12, 6))
             .desired_width(f32::INFINITY),
     );
@@ -658,8 +693,8 @@ fn menu(ui: &mut Ui, model: &Model<'_>, actions: &mut Vec<Action>) {
 }
 
 fn bookmarks_bar(ui: &mut Ui, bookmarks: &[Bookmark], actions: &mut Vec<Action>) {
-    let frame = Frame::new().fill(ui.visuals().panel_fill).inner_margin(Margin { left: 8, right: 8, top: 0, bottom: 5 });
-    Panel::top("bookmarks").frame(frame).show(ui, |ui| {
+    let frame = Frame::new().fill(ui.visuals().faint_bg_color).inner_margin(Margin { left: 8, right: 8, top: 0, bottom: 6 });
+    Panel::top("bookmarks").frame(frame).show_separator_line(false).show(ui, |ui| {
         ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
             ui.horizontal(|ui| {
                 for bookmark in bookmarks {
@@ -672,7 +707,13 @@ fn bookmarks_bar(ui: &mut Ui, bookmarks: &[Bookmark], actions: &mut Vec<Action>)
 
 fn bookmark_link(ui: &mut Ui, bookmark: &Bookmark, max: usize, actions: &mut Vec<Action>) {
     let name = if bookmark.title.is_empty() { &bookmark.address } else { &bookmark.title };
-    let response = ui.add(egui::Button::new(shorten(name, max)).frame_when_inactive(false)).on_hover_text(&bookmark.address);
+    let response = ui.add(egui::Button::new(shorten(name, max)).frame_when_inactive(false));
+    bookmark_actions(response, bookmark, actions);
+}
+
+/// What clicking a bookmark does, wherever it is shown.
+fn bookmark_actions(response: egui::Response, bookmark: &Bookmark, actions: &mut Vec<Action>) {
+    let response = response.on_hover_text(&bookmark.address);
     let Some(destination) = Destination::parse(&bookmark.address) else { return };
     if response.middle_clicked() {
         actions.push(Action::OpenTab(destination));
@@ -686,10 +727,67 @@ fn bookmark_link(ui: &mut Ui, bookmark: &Bookmark, max: usize, actions: &mut Vec
     });
 }
 
+const TILE: Vec2 = Vec2::new(104.0, 84.0);
+const TILE_GAP: f32 = 8.0;
+
+/// How many tiles fit in a row of this width, and how many rows in this height (at most two).
+fn tile_grid(space: Vec2) -> (usize, usize) {
+    let fit = |space: f32, tile: f32| ((space + TILE_GAP) / (tile + TILE_GAP)).floor().max(0.0) as usize;
+    (fit(space.x, TILE.x).max(1), fit(space.y, TILE.y).min(2))
+}
+
+/// Bookmarks of the new tab page, as centred rows of tiles. Shows only what fits.
+fn bookmark_tiles(ui: &mut Ui, bookmarks: &[Bookmark], actions: &mut Vec<Action>) {
+    let (columns, rows) = tile_grid(ui.available_size());
+    for row in bookmarks.chunks(columns).take(rows) {
+        let used = row.len() as f32 * (TILE.x + TILE_GAP) - TILE_GAP;
+        let (area, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), TILE.y), Sense::hover());
+        let mut corner = egui::pos2(area.center().x - used / 2.0, area.min.y);
+        for bookmark in row {
+            bookmark_tile(ui, Rect::from_min_size(corner, TILE), bookmark, actions);
+            corner.x += TILE.x + TILE_GAP;
+        }
+        ui.add_space(TILE_GAP);
+    }
+}
+
+fn bookmark_tile(ui: &mut Ui, rect: Rect, bookmark: &Bookmark, actions: &mut Vec<Action>) {
+    let name = if bookmark.title.is_empty() { &bookmark.address } else { &bookmark.title };
+    let response = ui.allocate_rect(rect, Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    let visuals = ui.visuals();
+    if response.hovered() || response.has_focus() {
+        ui.painter().rect_filled(rect, CornerRadius::same(10), visuals.faint_bg_color);
+    }
+    let initial: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+    let badge = Rect::from_center_size(rect.center_top() + Vec2::new(0.0, 32.0), Vec2::splat(40.0));
+    ui.painter().rect_filled(badge, CornerRadius::same(12), visuals.selection.bg_fill);
+    ui.painter().text(badge.center(), egui::Align2::CENTER_CENTER, initial, egui::FontId::proportional(18.0), visuals.selection.stroke.color);
+    let label = Rect::from_min_max(egui::pos2(rect.min.x + 6.0, badge.max.y + 4.0), rect.max - Vec2::new(6.0, 4.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(label).layout(Layout::centered_and_justified(egui::Direction::LeftToRight)), |ui| {
+        ui.add(egui::Label::new(RichText::new(name).size(12.0)).truncate().selectable(false));
+    });
+    bookmark_actions(response, bookmark, actions);
+}
+
+#[cfg(test)]
+mod tile_tests {
+    use super::*;
+
+    #[test]
+    fn tiles_fill_the_width_and_never_overflow_the_height() {
+        assert_eq!(tile_grid(Vec2::new(560.0, 400.0)), (5, 2));
+        assert_eq!(tile_grid(Vec2::new(560.0, 100.0)), (5, 1));
+        assert_eq!(tile_grid(Vec2::new(560.0, 50.0)), (5, 0));
+        // Always at least one column, even when the window is narrower than a tile.
+        assert_eq!(tile_grid(Vec2::new(40.0, 200.0)), (1, 2));
+    }
+}
+
 fn notices(ui: &mut Ui, state: &mut State) {
     let Some(text) = state.notice.clone() else { return };
     let frame = Frame::new().fill(ui.visuals().faint_bg_color).inner_margin(Margin::symmetric(12, 6));
-    Panel::top("notice").frame(frame).show(ui, |ui| {
+    Panel::top("notice").frame(frame).show_separator_line(false).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.button("Fechar").clicked() {
@@ -708,7 +806,7 @@ fn notices(ui: &mut Ui, state: &mut State) {
 fn download_notice(ui: &mut Ui, state: &State, tabs: &Tabs<WebView>, actions: &mut Vec<Action>) {
     let Some(download) = &state.download else { return };
     let frame = Frame::new().fill(ui.visuals().faint_bg_color).inner_margin(Margin::symmetric(12, 8));
-    Panel::top("download-consent").frame(frame).show(ui, |ui| {
+    Panel::top("download-consent").frame(frame).show_separator_line(false).show(ui, |ui| {
         ui.strong(match (download.saving, nimbo::gate::isolated()) {
             (true, true) => "Download em andamento",
             (false, true) => "Oferta de download",
@@ -755,9 +853,10 @@ fn download_notice(ui: &mut Ui, state: &State, tabs: &Tabs<WebView>, actions: &m
 fn find_bar(ui: &mut Ui, state: &mut State, actions: &mut Vec<Action>) {
     let Some(find) = &mut state.find else { return };
     let frame = Frame::new().fill(ui.visuals().faint_bg_color).inner_margin(Margin::symmetric(12, 6));
-    Panel::top("find").frame(frame).show(ui, |ui| {
+    Panel::top("find").frame(frame).show_separator_line(false).show(ui, |ui| {
         ui.horizontal(|ui| {
-            let field = ui.add(TextEdit::singleline(&mut find.text).hint_text("Buscar na página").margin(Margin::symmetric(10, 5)).desired_width(260.0));
+            let fill = ui.visuals().panel_fill;
+            let field = ui.add(TextEdit::singleline(&mut find.text).hint_text("Buscar na página").background_color(fill).margin(Margin::symmetric(10, 5)).desired_width(260.0));
             if std::mem::take(&mut find.focus) {
                 field.request_focus();
             }
@@ -849,7 +948,7 @@ fn permission(ui: &mut Ui, state: &mut State, tabs: &Tabs<WebView>, actions: &mu
         _ => "usar um recurso do dispositivo",
     };
     let mut answer = None;
-    Panel::top("permission").frame(Frame::new().fill(ui.visuals().faint_bg_color).inner_margin(Margin::symmetric(12, 8))).show(ui, |ui| {
+    Panel::top("permission").frame(Frame::new().fill(ui.visuals().faint_bg_color).inner_margin(Margin::symmetric(12, 8))).show_separator_line(false).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(format!("{} quer {what}.", tab.destination.address().split('/').nth(2).unwrap_or("Esta página")));
             if ui.button("Permitir").clicked() {
@@ -909,6 +1008,7 @@ fn new_tab(ui: &mut Ui, state: &mut State, model: &Model<'_>, actions: &mut Vec<
         let search = ui.add(
             TextEdit::singleline(&mut state.search)
                 .hint_text(format!("Pesquise no {} ou digite um endereço", model.profile.settings.search.name()))
+                .prefix("🔍")
                 .margin(Margin::symmetric(16, 11))
                 .desired_width(width),
         );
@@ -921,11 +1021,7 @@ fn new_tab(ui: &mut Ui, state: &mut State, model: &Model<'_>, actions: &mut Vec<
         }
         ui.add_space(22.0);
         ui.set_max_width(width);
-        ui.horizontal_wrapped(|ui| {
-            for bookmark in model.profile.bookmarks.iter().take(12) {
-                bookmark_link(ui, bookmark, 28, actions);
-            }
-        });
+        bookmark_tiles(ui, &model.profile.bookmarks, actions);
     });
 }
 
@@ -972,7 +1068,7 @@ fn history(ui: &mut Ui, state: &mut State, model: &Model<'_>, actions: &mut Vec<
                 {
                     actions.push(Action::Go(destination));
                 }
-                ui.weak(shorten(&visit.address, 90));
+                ui.add(egui::Label::new(RichText::new(&visit.address).weak()).truncate());
             });
         }
     });
@@ -987,14 +1083,24 @@ fn bookmarks(ui: &mut Ui, model: &Model<'_>, actions: &mut Vec<Action>) {
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         for bookmark in &model.profile.bookmarks {
             ui.horizontal(|ui| {
-                if ui.button("Remover").clicked() {
-                    actions.push(Action::RemoveBookmark(bookmark.address.clone()));
-                }
-                bookmark_link(ui, bookmark, 80, actions);
-                ui.weak(shorten(&bookmark.address, 90));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("Remover").clicked() {
+                        actions.push(Action::RemoveBookmark(bookmark.address.clone()));
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        bookmark_link(ui, bookmark, 60, actions);
+                        ui.add(egui::Label::new(RichText::new(&bookmark.address).weak()).truncate());
+                    });
+                });
             });
         }
     });
+}
+
+/// Title of a group of settings.
+fn section(ui: &mut Ui, title: &str) {
+    ui.label(RichText::new(title).size(15.0).strong());
+    ui.add_space(4.0);
 }
 
 fn settings(ui: &mut Ui, _state: &mut State, model: &mut Model<'_>, actions: &mut Vec<Action>) {
@@ -1005,8 +1111,8 @@ fn settings(ui: &mut Ui, _state: &mut State, model: &mut Model<'_>, actions: &mu
     let settings = &mut model.profile.settings;
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         ui.heading("Configurações");
-        ui.add_space(12.0);
-        ui.strong("Aparência");
+        ui.add_space(20.0);
+        section(ui, "Aparência");
         ui.horizontal(|ui| {
             for (theme, name) in [(Theme::System, "Sistema"), (Theme::Light, "Claro"), (Theme::Dark, "Escuro")] {
                 ui.selectable_value(&mut settings.theme, theme, name);
@@ -1016,8 +1122,8 @@ fn settings(ui: &mut Ui, _state: &mut State, model: &mut Model<'_>, actions: &mu
         });
         ui.checkbox(&mut settings.show_bookmarks_bar, "Mostrar barra de favoritos");
         ui.checkbox(&mut settings.vertical_tabs, "Abas na lateral");
-        ui.add_space(12.0);
-        ui.strong("Importação e exportação");
+        ui.add_space(20.0);
+        section(ui, "Importação e exportação");
         ui.add_enabled_ui(!private, |ui| {
             if ui.button("Importar favoritos do Chrome e do Edge").clicked() {
                 actions.push(Action::ImportBookmarks);
@@ -1040,15 +1146,15 @@ fn settings(ui: &mut Ui, _state: &mut State, model: &mut Model<'_>, actions: &mu
         } else {
             ui.weak("Escolha um arquivo exportado; o Nimbo não lê senhas, cookies ou bancos de histórico de outros navegadores.");
         }
-        ui.add_space(12.0);
-        ui.strong("Pesquisa");
+        ui.add_space(20.0);
+        section(ui, "Pesquisa");
         ui.horizontal(|ui| {
             for engine in SearchEngine::ALL {
                 ui.selectable_value(&mut settings.search, engine, engine.name());
             }
         });
-        ui.add_space(12.0);
-        ui.strong("Privacidade");
+        ui.add_space(20.0);
+        section(ui, "Privacidade");
         ui.checkbox(&mut settings.block_ads, "Bloquear anúncios e rastreadores");
         let mut removed = None;
         for host in &settings.shield_exceptions {
@@ -1071,13 +1177,13 @@ fn settings(ui: &mut Ui, _state: &mut State, model: &mut Model<'_>, actions: &mu
             }
         });
         ui.weak("O Nimbo não envia telemetria. Histórico, favoritos e ajustes ficam só neste computador.");
-        ui.add_space(12.0);
+        ui.add_space(20.0);
         #[cfg(windows)]
         if credentials_available {
             credential_settings(ui, _state, actions);
-            ui.add_space(12.0);
+            ui.add_space(20.0);
         }
-        ui.strong("Desempenho");
+        section(ui, "Desempenho");
         ui.horizontal(|ui| {
             ui.label("Suspender abas paradas após (minutos, 0 desliga):");
             ui.add(egui::DragValue::new(&mut settings.suspend_after_minutes).range(0..=240));
@@ -1126,7 +1232,7 @@ fn clear_site_data_dialog(ui: &Ui, state: &mut State, private: bool, actions: &m
 
 #[cfg(windows)]
 fn credential_settings(ui: &mut Ui, state: &mut State, actions: &mut Vec<Action>) {
-    ui.strong("Cofre de credenciais locais");
+    section(ui, "Cofre de credenciais locais");
     ui.weak("Protegido pelo usuário Windows deste perfil. Não realiza login automático, não preenche sites e não importa senhas de outros navegadores.");
     if state.credentials.is_none() {
         if ui.button("Abrir gerenciamento local").clicked() {

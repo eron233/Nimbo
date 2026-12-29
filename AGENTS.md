@@ -57,4 +57,5 @@ Regras de coordenação: usar a branch dev e worktrees locais quando necessário
 ## Localização do trabalho
 
 - [README](README.md): visão, requisitos e roadmap.
+- [Recados entre Lume e Claude](docs/CONVERSAS_LUME_CLAUDE.md): o que cada agente mudou, o que está provado e o que fica pendente.
 - [Etapa 1 — inventário Chromium](docs/architecture/01-chromium-inventory.md): mapa de subsistemas, interfaces e próximos passos.
