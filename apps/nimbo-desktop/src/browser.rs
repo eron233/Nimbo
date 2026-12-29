@@ -108,6 +108,11 @@ pub struct Browser {
     title: String,
 }
 
+/// Background tabs that keep their page in memory, most recently used first. Older ones are
+/// released (like after `suspend_after_minutes`) and load again when shown. Ten tabs cost
+/// Nimbo 2.4 GB against Chrome's 1.7 GB on 29/12/2026 before this limit.
+const LIVE_BACKGROUND_TABS: usize = 4;
+
 /// Frame counts for the diagnostic log (`NIMBO_DIAGNOSTICO=1`), every five seconds.
 struct FrameStats {
     since: Instant,
@@ -1461,6 +1466,20 @@ impl Browser {
         count
     }
 
+    /// Release the oldest background pages once more than `LIVE_BACKGROUND_TABS` are open.
+    fn suspend_beyond_budget(&mut self, protected: &[TabId]) {
+        let mut count = 0;
+        for id in self.tabs.beyond_live_budget(LIVE_BACKGROUND_TABS, protected) {
+            if let Some(view) = self.tabs.get_mut(id).and_then(|t| t.view.take()) {
+                self.forget_controls(&view);
+                count += 1;
+            }
+        }
+        if count > 0 {
+            self.refresh();
+        }
+    }
+
     /// Run due work and return when to wake next; `None` sleeps until something happens.
     pub fn on_idle(&mut self) -> Option<Instant> {
         let now = Instant::now();
@@ -1476,6 +1495,7 @@ impl Browser {
         let mut suspend_at = None;
         if !limit.is_zero() {
             let protected = self.protected_tabs();
+            self.suspend_beyond_budget(&protected);
             self.suspend_idle(now, limit, &protected);
             // Only an eligible background tab contributes a wake deadline.
             // Pending operations will wake the browser normally when they finish.

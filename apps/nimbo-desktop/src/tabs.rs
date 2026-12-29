@@ -220,6 +220,21 @@ impl<V> Tabs<V> {
             .collect()
     }
 
+    /// When more than `keep` background tabs hold a live engine view, the oldest ones that
+    /// can be released without losing user work, oldest first. Each live page costs about
+    /// 250 MB (29/12/2026, ten tabs in tools/top-sites); a released tab loads again when shown.
+    pub fn beyond_live_budget(&self, keep: usize, protected: &[TabId]) -> Vec<TabId> {
+        let live = self.list.iter().enumerate().filter(|(i, t)| *i != self.active && t.view.is_some()).count();
+        let excess = live.saturating_sub(keep);
+        if excess == 0 {
+            return Vec::new();
+        }
+        let eligible = self.idle_excluding(Instant::now(), Duration::ZERO, protected);
+        let mut oldest: Vec<_> = self.list.iter().filter(|t| eligible.contains(&t.id)).map(|t| (t.last_active, t.id)).collect();
+        oldest.sort_by_key(|(at, _)| *at);
+        oldest.into_iter().take(excess).map(|(_, id)| id).collect()
+    }
+
     pub fn save(&self) -> SavedSession {
         SavedSession { tabs: self.list.iter().map(save).collect(), active: self.active }
     }
@@ -339,6 +354,22 @@ mod tests {
         let limit = Duration::from_secs(60);
         assert!(tabs.idle(Instant::now(), limit).is_empty());
         assert_eq!(tabs.idle(Instant::now() + limit, limit), [ids[0]]);
+    }
+
+    #[test]
+    fn only_the_most_recent_background_tabs_stay_live() {
+        let mut tabs = Tabs::default();
+        let ids: Vec<_> = (0..6).map(|i| tabs.open(web(&format!("t{i}")), true)).collect();
+        for (n, id) in ids.iter().enumerate() {
+            let tab = tabs.get_mut(*id).unwrap();
+            tab.view = Some(());
+            tab.last_active = Instant::now() - Duration::from_secs(100 - n as u64);
+        }
+        tabs.get_mut(ids[0]).unwrap().edited = true;
+        // Five live background tabs, two kept: the three oldest go, except the edited one.
+        assert_eq!(tabs.beyond_live_budget(2, &[]), [ids[1], ids[2], ids[3]]);
+        assert_eq!(tabs.beyond_live_budget(2, &[ids[2]]), [ids[1], ids[3], ids[4]]);
+        assert!(tabs.beyond_live_budget(5, &[]).is_empty());
     }
 
     #[test]

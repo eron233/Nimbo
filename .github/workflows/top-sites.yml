@@ -51,6 +51,11 @@ jobs:
       - name: Where the four busy sites spend the processor
         shell: pwsh
         run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -SkipChrome -Diagnose -IdleSeconds 10 -Label linhas -Only 15,18,36,42
+      # With at most four background pages kept in memory (src/browser.rs).
+      - name: Ten tabs open at once in Nimbo and in Chrome
+        if: ${{ always() }}
+        shell: pwsh
+        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -Label abas -Tabs 1,2,8,11,12,15,20,36,42,45
       - name: Keep the screenshots and results
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
