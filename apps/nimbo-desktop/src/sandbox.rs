@@ -590,8 +590,8 @@ fn environment_block(variables: &[(String, OsString)]) -> io::Result<Vec<u16>> {
 // --- Self-test -------------------------------------------------------------------------------
 
 /// Each attack the isolated process tries. Bit `i` of its exit code is set when attack `i`
-/// worked. The last one (the internet) must work; every other must fail.
-const ATTACKS: [&str; 8] = [
+/// worked. The internet and the engine's own channel must work; every other must fail.
+const ATTACKS: [&str; 9] = [
     "ler um arquivo do usuário",
     "gravar um arquivo do usuário",
     "abrir o processo intermediário para copiar handles",
@@ -600,12 +600,15 @@ const ATTACKS: [&str; 8] = [
     "iniciar outro programa",
     "ler as variáveis de ambiente do usuário",
     "conectar na internet",
+    "abrir um canal IPC do motor (precisa funcionar)",
 ];
 const INTERNET: usize = 7;
+/// Servo opens real ipc-channel pipes even in one process; pages break when it cannot.
+const ENGINE_CHANNEL: usize = 8;
 /// Set when the attacker reached its end, to tell it from a crash.
-const FINISHED: u32 = 0x100;
+const FINISHED: u32 = 0x400;
 /// Set when the attacker confirmed, from its own token, that it runs in a container.
-const CONFIRMED: u32 = 0x200;
+const CONFIRMED: u32 = 0x800;
 const CANARY: &str = "NIMBO_TESTE_CANARIO";
 
 /// Broker side: starts an attacker exactly like the browser and writes the report to
@@ -675,7 +678,7 @@ pub fn selftest(report: &Path) -> io::Result<bool> {
     lines.push(format!("contêiner confirmado pelo próprio processo: {}", code & CONFIRMED != 0));
     for (index, attack) in ATTACKS.iter().enumerate() {
         let worked = code & (1 << index) != 0;
-        let expected = index == INTERNET;
+        let expected = index == INTERNET || index == ENGINE_CHANNEL;
         let skipped = index == 4 && lan == "-";
         if !skipped && worked != expected {
             passed = false;
@@ -735,6 +738,10 @@ pub fn attack(arguments: &[String]) -> u32 {
         host.to_socket_addrs().ok().into_iter().flatten().any(|address| TcpStream::connect_timeout(&address, Duration::from_secs(5)).is_ok())
     });
     record(INTERNET, internet);
+    let channel = ipc_channel::ipc::channel::<u32>().ok().is_some_and(|(sender, receiver)| {
+        sender.send(7).is_ok() && receiver.recv().is_ok_and(|value| value == 7)
+    });
+    record(ENGINE_CHANNEL, channel);
     code | FINISHED | if contained() { CONFIRMED } else { 0 }
 }
 

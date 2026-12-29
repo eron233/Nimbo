@@ -44,12 +44,11 @@ jobs:
           "Package from run $($run[0].databaseId), commit $($run[0].headSha)"
           gh run download $run[0].databaseId -R $env:GITHUB_REPOSITORY -n nimbo-windows-portable -D target/nimbo-windows
           Get-ChildItem target/nimbo-windows | Select-Object Name,Length | Format-Table | Out-String | Write-Host
-      # Diagnosis of the pages that stayed blank or crashed in the first full run
-      # (52517884334), with Nimbo's diagnostic log on: page console, Servo's warnings,
-      # crashes and the addresses each page asked for.
-      - name: Open the blank and crashed pages with the diagnostic log
+      # All 50 sites again in Nimbo after the AppContainer pipe-name fix in vendor/ipc-channel
+      # (the first full run, 52517884334, also has Chrome's numbers), with the diagnostic log.
+      - name: Open each site in Nimbo with the diagnostic log
         shell: pwsh
-        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -SkipChrome -Diagnose -Label diagnostico -Only 1,2,3,5,6,8,9,14,16,20,22,23,25,27,33,36,41,46
+        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -SkipChrome -Diagnose -Label corrigido
       - name: Keep the screenshots and results
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

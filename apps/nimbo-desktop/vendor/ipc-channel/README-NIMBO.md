@@ -24,3 +24,17 @@ and https://learn.microsoft.com/windows/win32/fileio/i-o-completion-ports
 `router::shutdown_global_router_if_started()` shuts the global router down only if
 something started it. The vendored servo-constellation calls it in single-process
 mode, so a sandboxed shutdown no longer creates a router just to stop it.
+
+# Nimbo AppContainer pipe names (29/12/2026)
+
+Inside the AppContainer the browser runs Servo in one process, but Servo still opens real
+ipc-channel channels for some work, such as sending a request body from script to the
+network (`servo-script` 0.9.0, `fetch/body.rs`, `ExtractedBody::into_net_request_body`,
+`ipc::channel().unwrap()`). Windows only lets an AppContainer process create named pipes
+named `\\.\pipe\LOCAL\...`, so `CreateNamedPipeA` failed with "Access is denied", the
+unwrap panicked the script thread and the page stayed blank or showed "Esta página parou de
+funcionar". Found on 29/12 with `NIMBO_DIAGNOSTICO=1` on 18 of Brazil's most visited sites
+(Google, YouTube, Globo, Instagram, Facebook, Mercado Livre and others), all with this one
+panic. `make_pipe_name` now puts the pipes under `LOCAL\`; outside a container that is an
+ordinary pipe name. Source:
+https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-createnamedpipea

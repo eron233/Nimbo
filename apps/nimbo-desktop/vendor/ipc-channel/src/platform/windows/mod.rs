@@ -364,8 +364,11 @@ fn make_pipe_id() -> Uuid {
     Uuid::new_v4()
 }
 
+/// Nimbo: under `LOCAL\`, the only pipe names an AppContainer process may create; Windows
+/// keeps them in the container's own namespace. Outside a container it is an ordinary name,
+/// so both ends still meet wherever they run.
 fn make_pipe_name(pipe_id: &Uuid) -> CString {
-    CString::new(format!("\\\\.\\pipe\\rust-ipc-{}", pipe_id)).unwrap()
+    CString::new(format!("\\\\.\\pipe\\LOCAL\\rust-ipc-{}", pipe_id)).unwrap()
 }
 
 /// Duplicate a given handle from this process to the target one, passing the
