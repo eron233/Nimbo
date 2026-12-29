@@ -1,0 +1,306 @@
+{
+ "ranking": "Similarweb, sites mais visitados no Brasil, novembro de 2026 (atualizado em 01/12/2026)",
+ "left_out": "Seis sites adultos e dois domínios sem categoria (77mgbgswo.com, 77mgbvgcdt.com, provavelmente apostas) do top 50 ficaram de fora; entraram os primeiros novos dos rankings de finanças, notícias e empregos do Brasil.",
+ "sites": [
+  {
+   "n": 1,
+   "domain": "google.com",
+   "group": "Busca",
+   "source": "Similarweb Brasil, geral, posição 1"
+  },
+  {
+   "n": 2,
+   "domain": "youtube.com",
+   "group": "Vídeo",
+   "source": "Similarweb Brasil, geral, posição 2"
+  },
+  {
+   "n": 3,
+   "domain": "tiktok.com",
+   "group": "Rede social",
+   "source": "Similarweb Brasil, geral, posição 3"
+  },
+  {
+   "n": 4,
+   "domain": "whatsapp.com",
+   "group": "Rede social",
+   "source": "Similarweb Brasil, geral, posição 4"
+  },
+  {
+   "n": 5,
+   "domain": "globo.com",
+   "group": "Notícias",
+   "source": "Similarweb Brasil, geral, posição 5"
+  },
+  {
+   "n": 6,
+   "domain": "instagram.com",
+   "group": "Rede social",
+   "source": "Similarweb Brasil, geral, posição 6"
+  },
+  {
+   "n": 7,
+   "domain": "chatgpt.com",
+   "group": "IA",
+   "source": "Similarweb Brasil, geral, posição 7"
+  },
+  {
+   "n": 8,
+   "domain": "mercadolivre.com.br",
+   "group": "Compras",
+   "source": "Similarweb Brasil, geral, posição 8"
+  },
+  {
+   "n": 9,
+   "domain": "facebook.com",
+   "group": "Rede social",
+   "source": "Similarweb Brasil, geral, posição 9"
+  },
+  {
+   "n": 10,
+   "domain": "x.com",
+   "group": "Rede social",
+   "source": "Similarweb Brasil, geral, posição 10"
+  },
+  {
+   "n": 11,
+   "domain": "amazon.com.br",
+   "group": "Compras",
+   "source": "Similarweb Brasil, geral, posição 11"
+  },
+  {
+   "n": 12,
+   "domain": "uol.com.br",
+   "group": "Notícias",
+   "source": "Similarweb Brasil, geral, posição 12"
+  },
+  {
+   "n": 13,
+   "domain": "shopee.com.br",
+   "group": "Compras",
+   "source": "Similarweb Brasil, geral, posição 13"
+  },
+  {
+   "n": 14,
+   "domain": "acesso.gov.br",
+   "group": "Governo",
+   "source": "Similarweb Brasil, geral, posição 14"
+  },
+  {
+   "n": 15,
+   "domain": "bing.com",
+   "group": "Busca",
+   "source": "Similarweb Brasil, geral, posição 15"
+  },
+  {
+   "n": 16,
+   "domain": "gemini.google.com",
+   "group": "IA",
+   "source": "Similarweb Brasil, geral, posição 16"
+  },
+  {
+   "n": 17,
+   "domain": "gov.br",
+   "group": "Governo",
+   "source": "Similarweb Brasil, geral, posição 18"
+  },
+  {
+   "n": 18,
+   "domain": "live.com",
+   "group": "E-mail",
+   "source": "Similarweb Brasil, geral, posição 19"
+  },
+  {
+   "n": 19,
+   "domain": "temu.com",
+   "group": "Compras",
+   "source": "Similarweb Brasil, geral, posição 20"
+  },
+  {
+   "n": 20,
+   "domain": "wikipedia.org",
+   "group": "Referência",
+   "source": "Similarweb Brasil, geral, posição 21"
+  },
+  {
+   "n": 21,
+   "domain": "sp.gov.br",
+   "group": "Governo",
+   "source": "Similarweb Brasil, geral, posição 22"
+  },
+  {
+   "n": 22,
+   "domain": "pinterest.com",
+   "group": "Rede social",
+   "source": "Similarweb Brasil, geral, posição 23"
+  },
+  {
+   "n": 23,
+   "domain": "spotify.com",
+   "group": "Música",
+   "source": "Similarweb Brasil, geral, posição 24"
+  },
+  {
+   "n": 24,
+   "domain": "linkedin.com",
+   "group": "Rede social",
+   "source": "Similarweb Brasil, geral, posição 25"
+  },
+  {
+   "n": 25,
+   "domain": "kwai.com",
+   "group": "Rede social",
+   "source": "Similarweb Brasil, geral, posição 26"
+  },
+  {
+   "n": 26,
+   "domain": "cloud.microsoft",
+   "group": "Produtividade",
+   "source": "Similarweb Brasil, geral, posição 27"
+  },
+  {
+   "n": 27,
+   "domain": "samsung.com",
+   "group": "Eletrônicos",
+   "source": "Similarweb Brasil, geral, posição 28"
+  },
+  {
+   "n": 28,
+   "domain": "google.com.br",
+   "group": "Busca",
+   "source": "Similarweb Brasil, geral, posição 29"
+  },
+  {
+   "n": 29,
+   "domain": "olx.com.br",
+   "group": "Compras",
+   "source": "Similarweb Brasil, geral, posição 30"
+  },
+  {
+   "n": 30,
+   "domain": "netflix.com",
+   "group": "Vídeo",
+   "source": "Similarweb Brasil, geral, posição 31"
+  },
+  {
+   "n": 31,
+   "domain": "t.me",
+   "group": "Mensagens",
+   "source": "Similarweb Brasil, geral, posição 34"
+  },
+  {
+   "n": 32,
+   "domain": "canva.com",
+   "group": "Design",
+   "source": "Similarweb Brasil, geral, posição 36"
+  },
+  {
+   "n": 33,
+   "domain": "threads.com",
+   "group": "Rede social",
+   "source": "Similarweb Brasil, geral, posição 37"
+  },
+  {
+   "n": 34,
+   "domain": "cnnbrasil.com.br",
+   "group": "Notícias",
+   "source": "Similarweb Brasil, geral, posição 42"
+  },
+  {
+   "n": 35,
+   "domain": "vivo.com.br",
+   "group": "Telecom",
+   "source": "Similarweb Brasil, geral, posição 43"
+  },
+  {
+   "n": 36,
+   "domain": "microsoft.com",
+   "group": "Tecnologia",
+   "source": "Similarweb Brasil, geral, posição 44"
+  },
+  {
+   "n": 37,
+   "domain": "reddit.com",
+   "group": "Rede social",
+   "source": "Similarweb Brasil, geral, posição 45"
+  },
+  {
+   "n": 38,
+   "domain": "99app.com",
+   "group": "Transporte",
+   "source": "Similarweb Brasil, geral, posição 46"
+  },
+  {
+   "n": 39,
+   "domain": "caixa.gov.br",
+   "group": "Banco",
+   "source": "Similarweb Brasil, geral, posição 47"
+  },
+  {
+   "n": 40,
+   "domain": "letras.mus.br",
+   "group": "Música",
+   "source": "Similarweb Brasil, geral, posição 48"
+  },
+  {
+   "n": 41,
+   "domain": "shein.com",
+   "group": "Compras",
+   "source": "Similarweb Brasil, geral, posição 49"
+  },
+  {
+   "n": 42,
+   "domain": "aliexpress.com",
+   "group": "Compras",
+   "source": "Similarweb Brasil, geral, posição 50"
+  },
+  {
+   "n": 43,
+   "domain": "infinitepay.io",
+   "group": "Finanças",
+   "source": "Similarweb Brasil, top 5 da categoria"
+  },
+  {
+   "n": 44,
+   "domain": "serasa.com.br",
+   "group": "Finanças",
+   "source": "Similarweb Brasil, top 5 da categoria"
+  },
+  {
+   "n": 45,
+   "domain": "nubank.com.br",
+   "group": "Banco",
+   "source": "Similarweb Brasil, top 5 da categoria"
+  },
+  {
+   "n": 46,
+   "domain": "bb.com.br",
+   "group": "Banco",
+   "source": "Similarweb Brasil, top 5 da categoria"
+  },
+  {
+   "n": 47,
+   "domain": "yahoo.com",
+   "group": "Notícias",
+   "source": "Similarweb Brasil, top 5 da categoria"
+  },
+  {
+   "n": 48,
+   "domain": "abril.com.br",
+   "group": "Notícias",
+   "source": "Similarweb Brasil, top 5 da categoria"
+  },
+  {
+   "n": 49,
+   "domain": "indeed.com",
+   "group": "Empregos",
+   "source": "Similarweb Brasil, top 5 da categoria"
+  },
+  {
+   "n": 50,
+   "domain": "infojobs.com.br",
+   "group": "Empregos",
+   "source": "Similarweb Brasil, top 5 da categoria"
+  }
+ ]
+}

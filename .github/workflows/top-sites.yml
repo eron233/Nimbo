@@ -1,0 +1,46 @@
+name: Nimbo on Brazil's most visited sites (Windows)
+# Opens the public home page of 50 of the sites Brazilians visit most, in the packaged Nimbo
+# inside its AppContainer and in Chrome, and records title, survival, memory, CPU and a
+# screenshot of each. Uses the portable package that the last green "Nimbo desktop (Servo)"
+# run on this branch kept, so it does not rebuild Servo.
+on:
+  push:
+    branches: [dev]
+    paths:
+      - 'tools/top-sites/**'
+      - '.github/workflows/top-sites.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: top-sites-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 110
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch the last tested portable package
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $run = gh run list -R $env:GITHUB_REPOSITORY --workflow desktop.yml --branch dev --status success --limit 1 --json databaseId,headSha | ConvertFrom-Json
+          if (-not $run) { throw 'No green desktop run on dev.' }
+          "Package from run $($run[0].databaseId), commit $($run[0].headSha)"
+          gh run download $run[0].databaseId -R $env:GITHUB_REPOSITORY -n nimbo-windows-portable -D target/nimbo-windows
+          Get-ChildItem target/nimbo-windows | Select-Object Name,Length | Format-Table | Out-String | Write-Host
+      - name: Open each site in Nimbo and in Chrome
+        shell: pwsh
+        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop
+      - name: Keep the screenshots and results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: top-sites
+          path: target/top-sites
+          retention-days: 14
