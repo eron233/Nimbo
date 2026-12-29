@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use servo::{
     ConsoleLogLevel, CreateNewWebViewRequest, Cursor, EmbedderControl, EmbedderControlId, EventLoopWaker, JSValue, LoadStatus,
-    MediaSessionEvent, MediaSessionPlaybackState, NavigationRequest, Opts, PermissionRequest, Preferences,
+    MediaSessionEvent, MediaSessionPlaybackState, NavigationRequest, Opts, OutputOptions, PermissionRequest, Preferences,
     RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError, StorageType, WebResourceLoad, WebResourceResponse, WebView,
     WebViewBuilder, WebViewDelegate,
 };
@@ -391,6 +391,10 @@ pub fn start(options: EngineOptions, waker: Box<dyn EventLoopWaker>, host: &Rc<H
         sandbox: false,
         temporary_storage: options.data.is_none(),
         config_dir: options.data,
+        // Only with the opt-in diagnostic log: where the engine spends its time, by category,
+        // written next to the log when the browser closes.
+        time_profiling: diagnostics::enabled()
+            .then(|| OutputOptions::FileName(std::env::temp_dir().join("nimbo-perfil.tsv").to_string_lossy().into_owned())),
         ..Opts::default()
     };
     let mut preferences = Preferences::default();

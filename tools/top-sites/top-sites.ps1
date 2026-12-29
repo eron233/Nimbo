@@ -80,6 +80,53 @@ function Save-QaWindow($Run, [string]$Path) {
     } finally { $graphics.Dispose(); $image.Dispose() }
 }
 
+# Names that the browser gives its threads, to tell where an idle page spends the processor.
+Add-Type -Namespace NimboTopSites -Name Threads -MemberDefinition @'
+[DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenThread(int access, bool inherit, int id);
+[DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+[DllImport("kernel32.dll")] static extern int GetThreadDescription(IntPtr handle, out IntPtr description);
+[DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr memory);
+public static string Name(int id) {
+    IntPtr handle = OpenThread(0x0800, false, id);
+    if (handle == IntPtr.Zero) return "";
+    try {
+        IntPtr text;
+        if (GetThreadDescription(handle, out text) < 0) return "";
+        try { return Marshal.PtrToStringUni(text); } finally { LocalFree(text); }
+    } finally { CloseHandle(handle); }
+}
+'@
+
+function Get-ThreadTimes($Tree) {
+    $times = @{}
+    foreach ($record in @($Tree.processes)) {
+        try {
+            $p = [Diagnostics.Process]::GetProcessById([int]$record.pid)
+            try {
+                foreach ($t in $p.Threads) {
+                    try { $times["$($record.pid)/$($t.Id)"] = $t.TotalProcessorTime.TotalMilliseconds } catch { }
+                }
+            } finally { $p.Dispose() }
+        } catch { }
+    }
+    return $times
+}
+
+function Write-BusyThreads($Before, $After, [double]$Seconds) {
+    $rows = foreach ($key in $After.Keys) {
+        $spent = $After[$key] - $(if ($Before.ContainsKey($key)) { $Before[$key] } else { 0 })
+        if ($spent -le 0) { continue }
+        $name = [NimboTopSites.Threads]::Name([int]($key -split '/')[1])
+        [pscustomobject]@{ name = $(if ($name) { $name } else { '(sem nome)' }); percent = $spent / 10 / $Seconds }
+    }
+    # Servo starts many threads under one name; add them up.
+    $rows | Group-Object name | ForEach-Object {
+        [pscustomobject]@{ name = $_.Name; count = $_.Count; percent = [Math]::Round(($_.Group | Measure-Object percent -Sum).Sum, 1) }
+    } | Sort-Object percent -Descending | Select-Object -First 12 | ForEach-Object {
+        "linha {0,6}% {1} ({2})" -f $_.percent, $_.name, $_.count
+    }
+}
+
 function Measure-Tree($Tree) {
     $p = @($Tree.processes)
     [pscustomobject]@{
@@ -126,11 +173,13 @@ function Test-Site([string]$Browser, $Site) {
             Start-Sleep -Milliseconds 400
         }
         $before = Get-QaProcessTree $run
+        $threadsBefore = if ($Diagnose) { Get-ThreadTimes $before }
         $a = [Diagnostics.Stopwatch]::StartNew()
         Start-Sleep -Seconds $IdleSeconds
         Assert-QaAlive $run
         $after = Get-QaProcessTree $run
         $elapsed = $a.Elapsed.TotalSeconds
+        if ($Diagnose) { $busy = @(Write-BusyThreads $threadsBefore (Get-ThreadTimes $after) $elapsed) }
         $m1 = Measure-Tree $before; $m2 = Measure-Tree $after
         $result.titles = @($titles.ToArray())
         $result.title = (Get-QaUi $run).MainWindowTitle
@@ -167,6 +216,16 @@ function Test-Site([string]$Browser, $Site) {
             if (-not $fatal) { $fatal = 'nenhum' }
             Write-Host "@@DIAG $($Site.n) $($Site.domain)"
             if (Test-Path -LiteralPath $fatal) { Write-Host ('erro-fatal ' + (Get-Content -LiteralPath $fatal -Raw)) }
+            Write-Host "-- processador por linha de execucao, pagina parada"
+            $busy | ForEach-Object { Write-Host $_ }
+            $timing = Join-Path $box 'nimbo-perfil.tsv'
+            if (Test-Path -LiteralPath $timing) {
+                Write-Host '-- perfil de tempo do motor (categoria, media ms, eventos)'
+                Get-Content -LiteralPath $timing | Select-Object -Skip 1 | ForEach-Object {
+                    $c = $_ -split "`t"
+                    if ($c.Count -ge 9) { [pscustomobject]@{ line = "$($c[0].Trim()) $($c[4].Trim()) $($c[8].Trim())"; total = [double]$c[4] * [double]$c[8] } }
+                } | Sort-Object total -Descending | Select-Object -First 20 | ForEach-Object { Write-Host ("perfil {0,9:n0} ms total  {1}" -f $_.total, $_.line) }
+            } else { Write-Host 'sem perfil de tempo' }
             if (Test-Path -LiteralPath $log) {
                 $lines = @(Get-Content -LiteralPath $log)
                 $requests = @($lines | Where-Object { $_ -match '^\s*\d+ pedido ' })
