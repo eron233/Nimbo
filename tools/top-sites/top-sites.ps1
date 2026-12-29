@@ -154,8 +154,12 @@ function Test-Site([string]$Browser, $Site) {
         if ($run) { try { Close-QaProcess $run } catch { $result.close_error = $_.Exception.Message } }
         if ($Browser -eq 'nimbo' -and $Diagnose) {
             Start-Sleep -Milliseconds 500
-            $log = Join-Path $profile 'Temp/nimbo-diagnostico.log'
-            $fatal = Join-Path $profile 'Temp/nimbo-erro.txt'
+            # Windows gives an AppContainer process its own Temp, whatever TEMP says.
+            $box = Join-Path $env:LOCALAPPDATA ('Packages/' + [NimboSandboxQa.Container]::Name($profile) + '/AC/Temp')
+            $log = @((Join-Path $box 'nimbo-diagnostico.log'), (Join-Path $profile 'Temp/nimbo-diagnostico.log')) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+            $fatal = @((Join-Path $box 'nimbo-erro.txt'), (Join-Path $profile 'Temp/nimbo-erro.txt')) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+            if (-not $log) { $log = 'nenhum' }
+            if (-not $fatal) { $fatal = 'nenhum' }
             Write-Host "@@DIAG $($Site.n) $($Site.domain)"
             if (Test-Path -LiteralPath $fatal) { Write-Host ('erro-fatal ' + (Get-Content -LiteralPath $fatal -Raw)) }
             if (Test-Path -LiteralPath $log) {
