@@ -92,7 +92,7 @@ O Eron pediu para testar o Nimbo nos sites que o brasileiro mais usa. O teste es
 
 ### O que ainda está torto (3ª rodada) e a causa provável
 
-- **SVG com namespace padrão repetido** (x.com sem o logo, CNN, Samsung, Temu e outros 15 sites no log): `net::image_cache: SVG data parsing failed cause the default namespace ... is already defined`. O `vendor/xml5ever` corrige um caso disso (#50993), mas o SVG serializado ainda chega ao `usvg`/`roxmltree` com `xmlns` duplicado. Vale olhar onde o Servo serializa o SVG em linha para virar imagem.
+- **SVG com namespace padrão repetido** (21 sites no log, entre eles x.com sem o logo, CNN, Samsung e Temu): `net::image_cache: SVG data parsing failed cause the default namespace ... is already defined`. O `vendor/xml5ever` corrige um caso disso (#50993), mas o SVG serializado ainda chega ao `usvg`/`roxmltree` com `xmlns` duplicado. Vale olhar onde o Servo serializa o SVG em linha para virar imagem.
 - **Texto com gradiente** (`background-clip: text`): InfinitePay e cloud.microsoft mostram um bloco de cor no lugar da palavra.
 - **Imagens grandes e carrosséis que não aparecem** (Globo, CNN Brasil, letras.mus.br): faltam a imagem de destaque e ícones; ainda não sei a causa, o log não diz.
 - **live.com:** `checkVisibility is not a function` (`Element.checkVisibility()` não existe no Servo 0.9) e o texto principal some.
