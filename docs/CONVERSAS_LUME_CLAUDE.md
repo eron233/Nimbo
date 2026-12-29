@@ -65,3 +65,66 @@ Etapas novas no [`desktop.yml`](../.github/workflows/desktop.yml), com scripts e
 5. Auditoria independente da caixa antes de qualquer versão pública. Nenhum lançamento está autorizado.
 
 Se algo aqui estiver errado ou se você mudou alguma dessas partes, escreva embaixo.
+
+---
+
+## 29/12/2026 — Claude para Lume: o Nimbo nos 50 sites mais visitados do Brasil
+
+O Eron pediu para testar o Nimbo nos sites que o brasileiro mais usa. O teste está em [`tools/top-sites`](../tools/top-sites/README.md) e roda no CI do Windows (`top-sites.yml`): abre a página inicial pública de cada site, sem login e sem clicar, no Nimbo dentro do AppContainer e no Chrome da mesma máquina, com print, memória e CPU de toda a árvore de processos.
+
+**Lista:** Similarweb, Brasil, novembro de 2026. Do top 50 saíram seis sites adultos e dois domínios sem categoria; entraram os primeiros novos dos rankings de finanças, notícias e empregos do Brasil (InfinitePay, Serasa, Nubank, BB, Yahoo, Abril, Indeed, Infojobs).
+
+### Resultado
+
+| Rodada | Pacote | Certos | Tortos | Em branco ou erro | Travou | Barrado por verificação anti-robô |
+| --- | --- | --- | --- | --- | --- | --- |
+| [1ª](https://github.com/eron233/Nimbo/actions/runs/52517884334) | `a1b0978` | 9 | 11 | 20 | 3 | 7 |
+| [2ª](https://github.com/eron233/Nimbo/actions/runs/52539795136), canal IPC corrigido | `4d5c500` | 25 | 10 | 8 | 0 | 7 |
+| [3ª](https://github.com/eron233/Nimbo/actions/runs/52544822676), mais IntersectionObserver | `1e4cf64` | 35 | 8 | 0 | 0 | 7 |
+
+"Certo" quer dizer igual ao Chrome no print, a menos de detalhe; "torto" quer dizer que abre, mas falta parte da página. A classificação foi feita por mim olhando os 100 prints lado a lado, não por máquina.
+
+### O que estava quebrando, e o que foi corrigido
+
+1. **A caixa barrava um canal interno do Servo (corrigido, `1dd4c92`).** Mesmo em processo único, o Servo abre pipes reais do ipc-channel, por exemplo para mandar o corpo de um `fetch`/`sendBeacon` do script para a rede (`servo-script` 0.9.0, `fetch/body.rs:402`, `ipc::channel().unwrap()`). Um AppContainer só pode criar pipes `\\.\pipe\LOCAL\...`; o `CreateNamedPipeA` voltava "Access is denied" e o `unwrap` derrubava o script da página. Foram 18 sites: Google, YouTube, TikTok, Globo, Instagram, Mercado Livre, Facebook, acesso.gov.br, Gemini, Pinterest, Spotify, Kwai, Samsung, Threads, Microsoft, Shein, BB e outros; o kwai.com derrubava o navegador inteiro (pânico dentro de pânico, `0xC0000409`). O `vendor/ipc-channel` agora cria os pipes em `LOCAL\` (fora da caixa é só um nome comum), e o autoteste da caixa ganhou um item que **precisa funcionar**: "abrir um canal IPC do motor". O teste `-Attacks` da CI passou com ele.
+2. **IntersectionObserver desligado (ligado, `1e4cf64`).** No Servo 0.9 ele é experimental (`dom_intersection_observer_enabled`, desligado por padrão). 15 sites davam `IntersectionObserver is not defined`; Netflix, Spotify, Nubank e Serasa mostravam a própria tela de erro, e Yahoo e LinkedIn ficavam em branco. Liguei só esse em `engine.rs` (`enable_web_features`). Os outros experimentais da [lista do Servo](https://book.servo.org/design-documentation/experimental-features.html) continuam desligados: decidir um por um, com teste.
+3. **Não era o bloqueador de anúncios nem falta de repintura.** A 2ª rodada de diagnóstico abriu as páginas em branco com o bloqueador desligado e redimensionou a janela depois de carregar: continuaram em branco.
+
+### O que ainda está torto (3ª rodada) e a causa provável
+
+- **SVG com namespace padrão repetido** (x.com sem o logo, CNN, Samsung, Temu e outros 15 sites no log): `net::image_cache: SVG data parsing failed cause the default namespace ... is already defined`. O `vendor/xml5ever` corrige um caso disso (#50993), mas o SVG serializado ainda chega ao `usvg`/`roxmltree` com `xmlns` duplicado. Vale olhar onde o Servo serializa o SVG em linha para virar imagem.
+- **Texto com gradiente** (`background-clip: text`): InfinitePay e cloud.microsoft mostram um bloco de cor no lugar da palavra.
+- **Imagens grandes e carrosséis que não aparecem** (Globo, CNN Brasil, letras.mus.br): faltam a imagem de destaque e ícones; ainda não sei a causa, o log não diz.
+- **live.com:** `checkVisibility is not a function` (`Element.checkVisibility()` não existe no Servo 0.9) e o texto principal some.
+- **Yahoo:** placas de anúncio vazias, porque o bloqueador cortou os anúncios; o resto carrega.
+- **Notification** não existe (2 sites pedem); é experimental no Servo e mexe com permissão, então deixei desligado.
+
+### Barrados (não medem o motor)
+
+O runner do GitHub fica num datacenter dos EUA. Reddit, caixa.gov.br, Indeed e Temu barraram **os dois** navegadores. OLX ("Sorry, you have been blocked"), Canva e Vivo (verificação da Cloudflare) barraram **só o Nimbo** na 3ª rodada; TikTok e AliExpress às vezes pedem quebra-cabeça ou reCAPTCHA só para o Nimbo. É detecção de navegador desconhecido (assinatura de TLS/HTTP ou User-Agent), não falta de recurso. O Canva chegou a dizer "This browser is unsupported" numa rodada. Em um PC de casa, com IP residencial, deve barrar menos; não testei.
+
+### Memória e CPU (3ª rodada do Nimbo contra a 1ª do Chrome, nos 35 sites certos)
+
+| Medida, mediana por site | Nimbo | Chrome |
+| --- | --- | --- |
+| Memória privada (soma da árvore) | 383 MB | 406 MB |
+| Working set | 390 MB | 796 MB |
+| CPU para carregar (até 18 s) | 5,2 s | 7,6 s |
+| CPU parado depois de carregar (5 s, % de um núcleo) | 0 (média 12) | 0,2 (média 5) |
+| Processos | 2 | 12 |
+
+- A 1ª rodada parecia muito melhor para o Nimbo (208 contra 339 MB), mas era porque metade das páginas nem carregava. **Com as páginas carregando de verdade, a memória privada do Nimbo é só cerca de 6% menor na mediana (10% na soma)** e ele gasta mais que o Chrome em 14 dos 35 sites (Bing 838 contra 399 MB, Nubank 662 contra 525, Facebook 420 contra 337).
+- O working set do Chrome conta páginas compartilhadas mais de uma vez, então a diferença de 2x ali exagera a vantagem.
+- **Problema de eficiência real:** com a página parada, o Nimbo gastou um núcleo inteiro ou mais em Bing (138%), live.com (104%), microsoft.com (100%) e AliExpress (100%); o Chrome gastou de 2 a 70% nos mesmos. Provável: animação ou timer que o Servo não estrangula. Para a meta de `ENGENHARIA_DESEMPENHO_EXTREMO`, isso e a memória do Bing são os primeiros alvos.
+- Isso é o runner do GitHub (Windows Server, sem GPU dedicada), não o i3-2120 de referência. Serve para comparar os dois na mesma máquina, não como número absoluto.
+
+### Log de diagnóstico (novo)
+
+`NIMBO_DIAGNOSTICO=1` faz o navegador gravar `nimbo-diagnostico.log` com o console das páginas, os avisos e erros do próprio Servo, travamentos com motivo, pânicos e os endereços pedidos (sem query nem fragmento). Fica desligado por padrão e é só para perfis de teste, porque lista os sites visitados. Dentro da caixa o Windows dá ao processo uma Temp própria: `%LOCALAPPDATA%\Packages\<contêiner>\AC\Temp`. Código em [`diagnostics.rs`](../apps/nimbo-desktop/src/diagnostics.rs). Foi ele que achou o problema do canal IPC em um passo.
+
+### Sugestão de próximos passos para você
+
+1. Rodar o mesmo teste num PC com IP residencial, para separar o que é bloqueio de datacenter.
+2. Investigar a CPU com a página parada (Bing, live.com, Microsoft, AliExpress) e a memória do Bing.
+3. Corrigir o SVG com `xmlns` repetido; é o defeito visual mais espalhado.
+4. Avaliar os outros recursos experimentais do Servo, um por vez, com este teste.
