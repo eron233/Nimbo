@@ -16,6 +16,13 @@ param(
     [ValidateRange(480,1080)][int]$Height = 800,
     [int]$First = 1,
     [int]$Last = 1000,
+    # Only these numbers from sites.json.
+    [int[]]$Only = @(),
+    # Start Nimbo with its ad and tracker blocker off (settings.json block_ads=false).
+    [switch]$NoShield,
+    [switch]$SkipChrome,
+    # Label printed with the results, to tell runs apart in one log.
+    [string]$Label = 'padrao',
     [switch]$ExclusiveDesktop
 )
 $ErrorActionPreference = 'Stop'
@@ -28,7 +35,7 @@ $qa = (Resolve-Path "$PSScriptRoot/../../apps/nimbo-desktop/windows").Path
 Remove-Item Env:NIMBO_SEM_ISOLAMENTO -ErrorAction SilentlyContinue
 if (Get-Process nimbo,chrome -ErrorAction SilentlyContinue) { throw 'Close Nimbo and Chrome before this test.' }
 $nimboExe = (Resolve-Path "$Package/nimbo.exe").Path
-$hasChrome = Test-Path -LiteralPath $ChromeExe
+$hasChrome = (Test-Path -LiteralPath $ChromeExe) -and -not $SkipChrome
 $list = Get-Content -LiteralPath $Sites -Raw | ConvertFrom-Json
 New-Item -ItemType Directory -Force $Evidence | Out-Null
 $Evidence = (Resolve-Path $Evidence).Path
@@ -79,7 +86,10 @@ function Test-Site([string]$Browser, $Site) {
     $url = "https://$($Site.domain)/"
     $profile = Join-Path $scratch "$Browser-$($Site.n)"
     New-Item -ItemType Directory -Path $profile | Out-Null
-    $result = [ordered]@{ browser = $Browser; n = $Site.n; domain = $Site.domain; url = $url; survived = $false }
+    if ($Browser -eq 'nimbo' -and $NoShield) {
+        [IO.File]::WriteAllText((Join-Path $profile 'settings.json'), '{"block_ads":false}')
+    }
+    $result = [ordered]@{ label = $Label; browser = $Browser; n = $Site.n; domain = $Site.domain; url = $url; survived = $false }
     $run = $null
     try {
         if ($Browser -eq 'nimbo') {
@@ -123,7 +133,14 @@ function Test-Site([string]$Browser, $Site) {
         $result.idle_cpu_core_percent = [Math]::Round(($m2.cpu_seconds - $m1.cpu_seconds) / $elapsed * 100, 1)
         $result.survived = $true
         $thumb = Save-QaWindow $run (Join-Path $Evidence ("{0:d2}-{1}-{2}.png" -f $Site.n, $Site.domain, $Browser))
-        if ($thumb) { Write-Host "@@THUMB $Browser $($Site.n) $($Site.domain)"; Write-Host $thumb; Write-Host '@@END' }
+        if ($thumb) { Write-Host "@@THUMB $Label-$Browser $($Site.n) $($Site.domain)"; Write-Host $thumb; Write-Host '@@END' }
+        if ($Browser -eq 'nimbo') {
+            # A page that stays blank may only lack a repaint: resize once and look again.
+            try { $null = Set-QaWindowSize $run ($Width - 60) $Height } catch { }
+            Start-Sleep -Seconds 2
+            $again = Save-QaWindow $run (Join-Path $Evidence ("{0:d2}-{1}-{2}-depois.png" -f $Site.n, $Site.domain, $Browser))
+            if ($again) { Write-Host "@@THUMB $Label-$Browser-depois $($Site.n) $($Site.domain)"; Write-Host $again; Write-Host '@@END' }
+        }
     } catch {
         $result.error = $_.Exception.Message
         if ($run) {
@@ -142,7 +159,7 @@ function Test-Site([string]$Browser, $Site) {
 
 $results = [Collections.Generic.List[object]]::new()
 try {
-    foreach ($site in @($list.sites | Where-Object { $_.n -ge $First -and $_.n -le $Last })) {
+    foreach ($site in @($list.sites | Where-Object { $_.n -ge $First -and $_.n -le $Last -and ($Only.Count -eq 0 -or $Only -contains $_.n) })) {
         $results.Add((Test-Site 'nimbo' $site))
         if ($hasChrome) { $results.Add((Test-Site 'chrome' $site)) }
     }
@@ -153,6 +170,6 @@ try {
         nimbo_sha256 = (Get-FileHash -LiteralPath $nimboExe -Algorithm SHA256).Hash
         load_seconds = $LoadSeconds; idle_seconds = $IdleSeconds; window = "${Width}x$Height"
         results = $results.ToArray()
-    } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $Evidence 'results.json') -Encoding utf8
+    } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $Evidence "results-$Label.json") -Encoding utf8
     Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
 }
