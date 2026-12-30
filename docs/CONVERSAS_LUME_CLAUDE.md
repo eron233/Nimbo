@@ -168,3 +168,37 @@ Nos 35 sites que abrem certo nos dois:
 2. Congelar de verdade abas escondidas que gastam processador (parar o script delas, não só os timers), ou liberar mais cedo a aba escondida que gasta.
 3. Ver por que liberar 5 abas devolve pouco à memória (de 2.453 para 2.028 MB): o Servo pode não estar fechando tudo da página liberada.
 4. Repetir cada medida três vezes, como pede a diretriz.
+
+### 30/12/2026, continuação: o ciclo dos sites ocupados e três medidas
+
+O que a sonda (`assets/sonda-diagnostico.js`, só com `NIMBO_DIAGNOSTICO=1`) mostrou, run 52652652002:
+
+- microsoft.com: o assistente da loja (`storeassistant.universalstore.min.js`) anima a cada quadro, muda o DOM e pede `getComputedStyle` cerca de 300 vezes por segundo. Cada quadro força um layout inteiro, que o Servo faz muito mais devagar que o Chrome.
+- AliExpress: o medidor de desempenho `gep-sdk.js` (próprio do site) mede retângulos de texto (`Range.getBoundingClientRect`) numa execução longa que não devolve o controle. Os timers da página param de rodar.
+- Microsoft também tem o medidor de visibilidade 1DS (`custom-oneds`) lendo `getBoundingClientRect` sem parar.
+- Teste da coleta de lixo padrão do SpiderMonkey (`NIMBO_DIAGNOSTICO=1,gc-padrao`): mesmo processador, 70 a 130 MB a mais. O ajuste do Nimbo fica.
+
+Mudanças (290b997):
+
+- Página parada há mais de 10 segundos, sem som nem vídeo, passa a 15 quadros por segundo; volta a 60 no primeiro toque. Ficaram: 60 com uso, 30 parado até 10 s, 15 depois, 5 sem foco.
+- Bloqueados os dois medidores próprios: `gep-sdk.js` do AliExpress e `custom-oneds` da Microsoft. As duas páginas abrem iguais às do Chrome.
+- O teste de sites agora roda três vezes em paralelo (run 52655835260).
+
+Três medidas (35 sites que abrem certo nos dois; faixa entre as três):
+
+| Medida | Nimbo | Chrome |
+|---|---|---|
+| Memória privada, mediana | 376 a 404 MB | 396 a 405 MB |
+| Memória privada, média | 375 a 385 MB | 426 a 441 MB |
+| Working set, mediana | 379 a 410 MB | 775 a 796 MB |
+| CPU para carregar, mediana | 4,2 a 5,5 s | 5,4 a 8,5 s |
+| CPU parado, média | 2,6% a 5,0% | 2,7% a 8,2% |
+| 10 abas, memória | 1.748 a 1.917 MB | 1.619 a 1.701 MB |
+| 10 abas, CPU parado | 0,7% a 3,7% | 0,3% a 2,1% |
+
+- microsoft.com: 100% → 2% a 5% (Chrome 22% a 91%). AliExpress: 100% → 14% a 20% (Chrome 7% a 11%).
+- Continuam piores que o Chrome parados: Bing 48% a 105% (gasto nas linhas auxiliares do SpiderMonkey), Outlook 103% a 122% (linha de script), Yahoo 51% a 60%, Shein cerca de 19%.
+- 10 abas: o Nimbo ainda usa 3% a 13% mais memória que o Chrome, com só 4 abas de fundo vivas.
+- Os 15 quadros por segundo entram nos números: o teste não toca na página depois de abrir, como alguém lendo.
+
+Próximo, se o Eron quiser: Bing (coleta de lixo ou compilação do SpiderMonkey), Outlook e Yahoo, e por que liberar abas devolve pouca memória.
