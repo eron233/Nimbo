@@ -47,14 +47,14 @@ jobs:
       # Consumption round, 30/12/2026. Runs 52599835413 and 52615763003 showed the four busy
       # sites spend their core in the page's own script (Script thread at 100%, millions of
       # layout reads), not in drawing. This run injects the diagnostic probe
-      # (assets/sonda-diagnostico.js) to name the page calls that loop.
+      # (assets/sonda-diagnostico.js) to name the page calls that loop. Run 52647346979 showed
+      # the page's own timers stop firing in the idle window: the script is stuck in one long
+      # run, so the probe now also reports from inside the calls it counts.
+      # SpiderMonkey's default collection pacing (-Experiment gc-padrao) changed no processor
+      # use there and cost 70 to 130 MB more, so Nimbo keeps its tuning.
       - name: Which page calls loop on the four busy sites
         shell: pwsh
         run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -SkipChrome -Diagnose -IdleSeconds 10 -Label sonda -Only 15,18,36,42
-      - name: The same four sites with SpiderMonkey's own garbage collection pacing
-        if: ${{ always() }}
-        shell: pwsh
-        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -SkipChrome -Diagnose -IdleSeconds 10 -Label gc-padrao -Experiment gc-padrao -Only 15,18,36,42
       - name: Keep the screenshots and results
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
