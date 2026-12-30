@@ -9,7 +9,12 @@
 //!
 //! - 60 frames a second while the user is acting on the window (scrolling, typing, pointing);
 //! - 30 once the user has been still for a moment;
+//! - 15 after ten seconds without input, unless the page is playing sound or video;
 //! - 5 while another window has the focus.
+//!
+//! The 15 step is for pages whose own animation loop forces a full layout at every frame,
+//! which Servo does far slower than Chrome: microsoft.com's store assistant redraws at every
+//! frame and kept a core busy at 30 frames a second (tools/top-sites probe, 30/12/2026).
 //!
 //! Hidden tabs already run none: Servo does not animate a hidden `WebView`.
 use std::rc::Rc;
@@ -25,13 +30,15 @@ use winit::dpi::PhysicalSize;
 
 /// The time between two frames, from whether the window has the focus and how long ago the
 /// user last acted on it.
-pub(crate) fn frame_interval(window_focused: bool, since_input: Duration) -> Duration {
+pub(crate) fn frame_interval(window_focused: bool, since_input: Duration, playing: bool) -> Duration {
     if !window_focused {
         Duration::from_millis(200)
     } else if since_input < Duration::from_millis(1500) {
         Duration::from_micros(16_667)
-    } else {
+    } else if playing || since_input < Duration::from_secs(10) {
         Duration::from_micros(33_333)
+    } else {
+        Duration::from_micros(66_667)
     }
 }
 
@@ -40,6 +47,8 @@ type Callback = Box<dyn Fn() + Send + 'static>;
 struct Shared {
     start: Instant,
     focused: AtomicBool,
+    /// Whether the shown page plays sound or video.
+    playing: AtomicBool,
     /// Milliseconds after `start` of the last input.
     last_input: AtomicU64,
     waiting: Mutex<Vec<Callback>>,
@@ -49,7 +58,7 @@ struct Shared {
 impl Shared {
     fn interval(&self) -> Duration {
         let since = self.start.elapsed().saturating_sub(Duration::from_millis(self.last_input.load(Ordering::Relaxed)));
-        frame_interval(self.focused.load(Ordering::Relaxed), since)
+        frame_interval(self.focused.load(Ordering::Relaxed), since, self.playing.load(Ordering::Relaxed))
     }
 }
 
@@ -62,6 +71,7 @@ impl Pacer {
         let shared = Arc::new(Shared {
             start: Instant::now(),
             focused: AtomicBool::new(true),
+            playing: AtomicBool::new(false),
             last_input: AtomicU64::new(0),
             waiting: Mutex::new(Vec::new()),
             wake: Condvar::new(),
@@ -101,6 +111,10 @@ impl Pacer {
     pub(crate) fn set_focused(&self, focused: bool) {
         self.0.focused.store(focused, Ordering::Relaxed);
         self.0.wake.notify_one();
+    }
+
+    pub(crate) fn set_playing(&self, playing: bool) {
+        self.0.playing.store(playing, Ordering::Relaxed);
     }
 
     pub(crate) fn user_acted(&self) {
@@ -192,9 +206,11 @@ mod tests {
 
     #[test]
     fn pages_slow_down_when_nobody_is_acting_on_them() {
-        assert_eq!(frame_interval(true, Duration::from_millis(100)), Duration::from_micros(16_667));
-        assert_eq!(frame_interval(true, Duration::from_secs(5)), Duration::from_micros(33_333));
-        assert_eq!(frame_interval(false, Duration::from_millis(100)), Duration::from_millis(200));
+        assert_eq!(frame_interval(true, Duration::from_millis(100), false), Duration::from_micros(16_667));
+        assert_eq!(frame_interval(true, Duration::from_secs(5), false), Duration::from_micros(33_333));
+        assert_eq!(frame_interval(true, Duration::from_secs(30), false), Duration::from_micros(66_667));
+        assert_eq!(frame_interval(true, Duration::from_secs(30), true), Duration::from_micros(33_333));
+        assert_eq!(frame_interval(false, Duration::from_millis(100), true), Duration::from_millis(200));
     }
 
     #[test]

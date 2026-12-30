@@ -150,3 +150,7 @@
 ||yieldmo.com^$third-party
 ||zedo.com^$third-party
 ||zeotap.com^$third-party
+! First-party measurement scripts whose visibility checks keep Servo's script thread busy
+! with the page idle (tools/top-sites probe, 30/12/2026). Both only report to their owners.
+||assets.aliexpress-media.com/g/ae-fe/cosmos/*/gep-sdk.js
+||www.microsoft.com^*/custom-oneds.

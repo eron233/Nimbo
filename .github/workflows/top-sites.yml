@@ -20,6 +20,11 @@ jobs:
   windows:
     runs-on: windows-2022
     timeout-minutes: 150
+    # Three independent runs, as docs/ENGENHARIA-E-OTIMIZACAO.md asks for each measure.
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -44,21 +49,20 @@ jobs:
           "Package from run $($run[0].databaseId), commit $($run[0].headSha)"
           gh run download $run[0].databaseId -R $env:GITHUB_REPOSITORY -n nimbo-windows-portable -D target/nimbo-windows
           Get-ChildItem target/nimbo-windows | Select-Object Name,Length | Format-Table | Out-String | Write-Host
-      # Consumption round, 30/12/2026. Runs 52599835413 and 52615763003 showed the four busy
-      # sites spend their core in the page's own script (Script thread at 100%, millions of
-      # layout reads), not in drawing. This run injects the diagnostic probe
-      # (assets/sonda-diagnostico.js) to name the page calls that loop. Run 52647346979 showed
-      # the page's own timers stop firing in the idle window: the script is stuck in one long
-      # run, so the probe now also reports from inside the calls it counts.
-      # SpiderMonkey's default collection pacing (-Experiment gc-padrao) changed no processor
-      # use there and cost 70 to 130 MB more, so Nimbo keeps its tuning.
-      - name: Which page calls loop on the four busy sites
+      # Consumption round, 30/12/2026: frame pacing down to 15 a second after ten idle seconds
+      # without media, four live background tabs, two first-party measurement scripts that
+      # looped (found with assets/sonda-diagnostico.js, run 52652652002) blocked.
+      - name: Open each site in Nimbo and in Chrome
         shell: pwsh
-        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -SkipChrome -Diagnose -IdleSeconds 10 -Label sonda -Only 15,18,36,42
+        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -Label consumo-r${{ matrix.run }}
+      - name: Ten tabs open at once in Nimbo and in Chrome
+        if: ${{ always() }}
+        shell: pwsh
+        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -Label abas-r${{ matrix.run }} -Tabs 1,2,8,11,12,15,20,36,42,45
       - name: Keep the screenshots and results
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: top-sites
+          name: top-sites-${{ matrix.run }}
           path: target/top-sites
           retention-days: 14

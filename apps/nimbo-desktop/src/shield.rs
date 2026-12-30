@@ -56,6 +56,14 @@ mod tests {
     }
 
     #[test]
+    fn blocks_first_party_measurement_scripts_that_loop() {
+        let shield = Shield::new([]);
+        assert!(blocks(&shield, "https://assets.aliexpress-media.com/g/ae-fe/cosmos/0.0.457/pc/gep-sdk.js", "https://www.aliexpress.us/", "script"));
+        assert!(blocks(&shield, "https://www.microsoft.com/golf/etc.clientlibs/microsoft/components/structure/page/clientlibs/custom-oneds.ACSHASH4d.min.js", "https://www.microsoft.com/", "script"));
+        assert!(!blocks(&shield, "https://assets.aliexpress-media.com/g/ae-fe/cosmos/0.0.457/pc/index.js", "https://www.aliexpress.us/", "script"));
+    }
+
+    #[test]
     fn keeps_ordinary_and_first_party_resources() {
         let shield = Shield::new([]);
         assert!(!blocks(&shield, "https://cdn.example/app.js", "https://news.example/", "script"));

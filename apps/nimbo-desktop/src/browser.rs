@@ -1488,6 +1488,7 @@ impl Browser {
             self.refresh();
         }
         self.frames.report(now);
+        self.pacer.set_playing(self.tabs.active().is_some_and(|t| t.playing));
         if self.session_due.is_some_and(|at| at <= now) {
             self.save_session();
         }
