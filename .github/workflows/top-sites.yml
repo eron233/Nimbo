@@ -51,6 +51,10 @@ jobs:
       - name: Which page calls loop on the four busy sites
         shell: pwsh
         run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -SkipChrome -Diagnose -IdleSeconds 10 -Label sonda -Only 15,18,36,42
+      - name: The same four sites with SpiderMonkey's own garbage collection pacing
+        if: ${{ always() }}
+        shell: pwsh
+        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -SkipChrome -Diagnose -IdleSeconds 10 -Label gc-padrao -Experiment gc-padrao -Only 15,18,36,42
       - name: Keep the screenshots and results
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

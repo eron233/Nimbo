@@ -377,6 +377,11 @@ pub struct EngineOptions {
 fn limit_memory(preferences: &mut Preferences) {
     // Only the pages one step away stay alive; going further back loads the page again.
     preferences.session_history_max_length = 1;
+    if diagnostics::experiment("gc-padrao") {
+        // Test: SpiderMonkey's own collection pacing, to tell whether the tuning below costs
+        // processor on script-heavy pages (Bing spent half a core in helper threads, 29/12).
+        return;
+    }
     // Collect script memory sooner and give empty blocks back to the system.
     preferences.js_mem_gc_low_frequency_heap_growth = 120;
     preferences.js_mem_gc_high_frequency_heap_growth_min = 120;

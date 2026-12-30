@@ -30,7 +30,9 @@ param(
     # together, each tab is visited once with Ctrl+Tab so that it loads, then memory and
     # processor use of the whole browser are measured with all of them open.
     [int[]]$Tabs = @(),
-    [ValidateRange(3,30)][int]$TabSeconds = 8
+    [ValidateRange(3,30)][int]$TabSeconds = 8,
+    # Experiments for the diagnostic build, after NIMBO_DIAGNOSTICO=1 (see src/diagnostics.rs).
+    [string[]]$Experiment = @()
 )
 $ErrorActionPreference = 'Stop'
 if (-not $ExclusiveDesktop) { throw 'This drives browser windows. Use an idle exclusive Windows test desktop, then pass -ExclusiveDesktop.' }
@@ -40,7 +42,7 @@ $qa = (Resolve-Path "$PSScriptRoot/../../apps/nimbo-desktop/windows").Path
 . "$qa/qa-sandbox.ps1"
 # The real browser, inside its box: never the laboratory mode.
 Remove-Item Env:NIMBO_SEM_ISOLAMENTO -ErrorAction SilentlyContinue
-if ($Diagnose) { $env:NIMBO_DIAGNOSTICO = '1' } else { Remove-Item Env:NIMBO_DIAGNOSTICO -ErrorAction SilentlyContinue }
+if ($Diagnose) { $env:NIMBO_DIAGNOSTICO = (@('1') + $Experiment) -join ',' } else { Remove-Item Env:NIMBO_DIAGNOSTICO -ErrorAction SilentlyContinue }
 if (Get-Process nimbo,chrome -ErrorAction SilentlyContinue) { throw 'Close Nimbo and Chrome before this test.' }
 $nimboExe = (Resolve-Path "$Package/nimbo.exe").Path
 $hasChrome = (Test-Path -LiteralPath $ChromeExe) -and -not $SkipChrome

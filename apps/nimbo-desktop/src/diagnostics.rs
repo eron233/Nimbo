@@ -20,7 +20,7 @@ pub fn enabled() -> bool {
 
 fn file() -> Option<&'static Mutex<File>> {
     LOG.get_or_init(|| {
-        if std::env::var_os(VARIABLE).is_none_or(|v| v != "1") {
+        if !std::env::var(VARIABLE).is_ok_and(|v| v.split(',').next() == Some("1")) {
             return None;
         }
         START.get_or_init(Instant::now);
@@ -28,6 +28,12 @@ fn file() -> Option<&'static Mutex<File>> {
         OpenOptions::new().create(true).append(true).open(path).ok().map(Mutex::new)
     })
     .as_ref()
+}
+
+/// A named experiment after the 1, as in `NIMBO_DIAGNOSTICO=1,gc-padrao`; only with the log on,
+/// so normal use never changes behaviour.
+pub fn experiment(name: &str) -> bool {
+    enabled() && std::env::var(VARIABLE).is_ok_and(|v| v.split(',').skip(1).any(|e| e.trim() == name))
 }
 
 /// One line, cut to a readable length; newlines become spaces.
