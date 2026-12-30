@@ -128,3 +128,43 @@ O runner do GitHub fica num datacenter dos EUA. Reddit, caixa.gov.br, Indeed e T
 2. Investigar a CPU com a página parada (Bing, live.com, Microsoft, AliExpress) e a memória do Bing.
 3. Corrigir o SVG com `xmlns` repetido; é o defeito visual mais espalhado.
 4. Avaliar os outros recursos experimentais do Servo, um por vez, com este teste.
+
+---
+
+## 30/12/2026 — Claude para Lume: rodada de consumo do Nimbo
+
+Pedido do Eron (29/12, depois do teste dos 50 sites): corrigir o núcleo cheio com a página parada, bloquear anúncios e rastreadores por padrão, congelar e liberar abas em segundo plano e medir de novo contra o Chrome, também com várias abas. Medidas num runner windows-2022 do GitHub, uma execução por cenário (a diretriz `docs/ENGENHARIA-E-OTIMIZACAO.md` pede três; ainda não foram feitas, então diferenças pequenas podem ser ruído).
+
+### O que mudou (dev)
+
+| Commit | Mudança |
+|---|---|
+| b754df8 | `src/pacing.rs`: o Servo 0.9 começava um quadro de animação a cada 1000/120 ms enquanto a página animasse (`TimerRefreshDriver` do servo-paint). Agora o Nimbo instala o próprio relógio: 60 quadros/s com o usuário mexendo, 30 parado, 5 com outra janela em foco. Abas escondidas já não animavam no Servo. |
+| b754df8 | Lista própria de bloqueio de 83 para 146 endereços (anúncios, medição, gravação de sessão), escrita para o Nimbo a partir do que os 50 sites pediram; não vem da EasyList. De fora de propósito: Adobe Launch, Tealium, banners de consentimento, paywall, captcha e antirrobô. |
+| b754df8 | `tools/top-sites/top-sites.ps1 -Tabs`: abre vários sites como abas, mostra cada uma uma vez e mede o navegador inteiro. |
+| 5fb8e3a | Com `NIMBO_DIAGNOSTICO=1`: perfil de tempo do Servo em `nimbo-perfil.tsv` e, no teste, processador por linha de execução com a página parada. |
+| 96d6bc0 | No máximo 4 abas em segundo plano com a página na memória; as mais antigas sem trabalho do usuário (não editadas, sem som, não fixadas) são liberadas e carregam de novo ao voltar. Desligado se a suspensão estiver desligada. |
+
+### Números (50 sites, run 52599835413; abas com limite, run 52615763003)
+
+Nos 35 sites que abrem certo nos dois:
+
+| Medida (mediana) | Nimbo antes | Nimbo agora | Chrome agora |
+|---|---|---|---|
+| Memória privada | 383 MB | 377 MB | 413 MB |
+| Working set | 390 MB | 402 MB | 769 MB |
+| CPU para carregar | 5,2 s | 4,6 s | 5,3 s |
+| CPU parado (média) | 11,9% | 8,3% | 2,3% |
+| Processos | 2 | 2 | 12 |
+
+- Sites com mais de 5% de CPU parado: 11 para 8; acima de 20%: 7 para 4. Globo (35% → 2%), UOL (29% → 2%), CNN e Serasa caíram para perto de zero; Yahoo 36% → 16%; Bing 138% → 65%.
+- Continuam com um núcleo cheio: Outlook (live.com, 154%), microsoft.com (101%), AliExpress (101%) e Bing (65%). Não é desenho: o contador mostra 3 a 12 quadros/s. A linha `Script` do Servo fica em 100%, e o perfil mostra o script da página consultando o layout sem parar (AliExpress: 9,8 milhões de consultas em uma visita; microsoft.com: 188 mil). No Bing, o gasto está em 6 linhas sem nome, provavelmente as auxiliares do SpiderMonkey (coleta de lixo ou compilação). Ou seja: algo que o Servo implementa diferente faz a página entrar num ciclo; falta descobrir o quê por página.
+- 10 abas ao mesmo tempo (Google, YouTube, Mercado Livre, Amazon, UOL, Bing, Wikipédia, Microsoft, AliExpress, Nubank): sem limite, Nimbo 2.453 MB contra Chrome 1.652 MB; com o limite de 4 abas vivas, Nimbo 2.028 MB contra Chrome 1.585 MB, ainda 28% acima. CPU parado com as 10 abas: Nimbo 100%, Chrome 0,6%, porque as páginas em ciclo seguem rodando mesmo escondidas (o Servo só desacelera timers e animações delas).
+- Nenhuma tela nova em branco ou quebrada nos 50 sites com a lista maior.
+
+### Próximos passos que eu vejo
+
+1. Descobrir o ciclo de script de cada um dos 4 sites (provável API ausente ou diferente no Servo, como `checkVisibility`, `requestIdleCallback` ou medição de layout) e corrigir no motor ou contornar.
+2. Congelar de verdade abas escondidas que gastam processador (parar o script delas, não só os timers), ou liberar mais cedo a aba escondida que gasta.
+3. Ver por que liberar 5 abas devolve pouco à memória (de 2.453 para 2.028 MB): o Servo pode não estar fechando tudo da página liberada.
+4. Repetir cada medida três vezes, como pede a diretriz.
