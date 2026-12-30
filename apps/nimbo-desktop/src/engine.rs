@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 use servo::{
     ConsoleLogLevel, CreateNewWebViewRequest, Cursor, EmbedderControl, EmbedderControlId, EventLoopWaker, JSValue, LoadStatus,
     MediaSessionEvent, MediaSessionPlaybackState, NavigationRequest, Opts, OutputOptions, PermissionRequest, Preferences,
-    RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError, StorageType, WebResourceLoad, WebResourceResponse, WebView,
+    RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError, StorageType, UserContentManager, UserScript, WebResourceLoad,
+    WebResourceResponse, WebView,
     WebViewBuilder, WebViewDelegate,
 };
 use url::Url;
@@ -69,6 +70,8 @@ pub struct Host {
     theme: Cell<servo::Theme>,
     /// Lets the delegate hand itself to views created by pages.
     this: Weak<Host>,
+    /// Only with the diagnostic log: the probe script in `assets/sonda-diagnostico.js`.
+    probe: RefCell<Option<Rc<UserContentManager>>>,
 }
 
 impl Host {
@@ -83,14 +86,24 @@ impl Host {
             scale: Cell::new(1.0),
             theme: Cell::new(servo::Theme::Light),
             this: this.clone(),
+            probe: RefCell::new(None),
         })
     }
 
     pub fn open(self: &Rc<Self>, servo: &Servo, url: Url) -> WebView {
+        if diagnostics::enabled() && self.probe.borrow().is_none() {
+            let manager = UserContentManager::new(servo);
+            manager.add_script(Rc::new(UserScript::new(include_str!("../assets/sonda-diagnostico.js").into(), None)));
+            *self.probe.borrow_mut() = Some(Rc::new(manager));
+        }
         self.finish(WebViewBuilder::new(servo, self.context.clone()).url(url))
     }
 
     fn finish(self: &Rc<Self>, builder: WebViewBuilder) -> WebView {
+        let builder = match self.probe.borrow().as_ref() {
+            Some(manager) => builder.user_content_manager(manager.clone()),
+            None => builder,
+        };
         let view = builder.hidpi_scale_factor(euclid::Scale::new(self.scale.get())).delegate(self.clone()).build();
         view.notify_theme_change(self.theme.get());
         view

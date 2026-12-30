@@ -229,9 +229,12 @@ function Test-Site([string]$Browser, $Site) {
             if (Test-Path -LiteralPath $log) {
                 $lines = @(Get-Content -LiteralPath $log)
                 $requests = @($lines | Where-Object { $_ -match '^\s*\d+ pedido ' })
-                $other = @($lines | Where-Object { $_ -notmatch '^\s*\d+ pedido ' })
+                $probe = @($lines | Where-Object { $_ -match 'nimbo-sonda' })
+                $other = @($lines | Where-Object { $_ -notmatch '^\s*\d+ pedido ' -and $_ -notmatch 'nimbo-sonda' })
                 Write-Host "linhas=$($lines.Count) pedidos=$($requests.Count) outras=$($other.Count)"
                 $other | Select-Object -First 80 | ForEach-Object { Write-Host $_ }
+                Write-Host '-- sonda: chamadas mais repetidas da pagina'
+                $probe | Select-Object -Last 72 | ForEach-Object { Write-Host $_ }
                 Write-Host '-- primeiros pedidos'
                 $requests | Select-Object -First 12 | ForEach-Object { Write-Host $_ }
                 Write-Host '-- ultimos pedidos'

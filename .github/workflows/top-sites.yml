@@ -44,18 +44,13 @@ jobs:
           "Package from run $($run[0].databaseId), commit $($run[0].headSha)"
           gh run download $run[0].databaseId -R $env:GITHUB_REPOSITORY -n nimbo-windows-portable -D target/nimbo-windows
           Get-ChildItem target/nimbo-windows | Select-Object Name,Length | Format-Table | Out-String | Write-Host
-      # Consumption round of 29/12/2026. Run 52599835413 measured package b754df8 (frame
-      # pacing, 146 blocked hosts) on the 50 sites and ten tabs in both browsers; Bing,
-      # Outlook, microsoft.com and AliExpress still kept a core busy at a few frames a
-      # second. This run names the threads that spend it and the engine's own time profile.
-      - name: Where the four busy sites spend the processor
+      # Consumption round, 30/12/2026. Runs 52599835413 and 52615763003 showed the four busy
+      # sites spend their core in the page's own script (Script thread at 100%, millions of
+      # layout reads), not in drawing. This run injects the diagnostic probe
+      # (assets/sonda-diagnostico.js) to name the page calls that loop.
+      - name: Which page calls loop on the four busy sites
         shell: pwsh
-        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -SkipChrome -Diagnose -IdleSeconds 10 -Label linhas -Only 15,18,36,42
-      # With at most four background pages kept in memory (src/browser.rs).
-      - name: Ten tabs open at once in Nimbo and in Chrome
-        if: ${{ always() }}
-        shell: pwsh
-        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -Label abas -Tabs 1,2,8,11,12,15,20,36,42,45
+        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -SkipChrome -Diagnose -IdleSeconds 10 -Label sonda -Only 15,18,36,42
       - name: Keep the screenshots and results
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
