@@ -202,3 +202,31 @@ Três medidas (35 sites que abrem certo nos dois; faixa entre as três):
 - Os 15 quadros por segundo entram nos números: o teste não toca na página depois de abrir, como alguém lendo.
 
 Próximo, se o Eron quiser: Bing (coleta de lixo ou compilação do SpiderMonkey), Outlook e Yahoo, e por que liberar abas devolve pouca memória.
+
+### 31/12/2026: Bing, Outlook, Yahoo e 10 abas
+
+Pedido do Eron: terminar o que faltava (ficar abaixo do Chrome também nesses três sites e com 10 abas).
+
+O que os testes mostraram (runs 53025910679 e 53030256706, build de diagnóstico):
+
+- O gasto do Bing e do Yahoo parados fica em linhas do pool de threads do Windows (começam em `ntdll.dll`). O driver de vídeo registrado é o `Microsoft Basic Render Driver`: os runners do GitHub não têm placa de vídeo, então o ANGLE desenha por software (WARP) e esse custo cai no processador. Num PC com placa de vídeo esse trabalho vai para a GPU. Não medi isso ainda.
+- Desligar o Ion ou a compilação fora da linha principal do SpiderMonkey não mudou nada. Baixar para 5 quadros por segundo com a página parada reduziu pouco (Bing 58% → 49%, Yahoo 23% → 19%); não adotei.
+- Outlook (live.com): a linha de script da página fica em 52% a 65% numa execução longa que a sonda não alcança, mais 30% no driver por software.
+- 10 abas: com 3 abas de fundo vivas, 1.664 MB; com 4, 1.853 MB. Cache HTTP menor (2.033 MB) e uma linha de layout só (2.628 MB) pioraram. Adotei 3 (1f8fb3b).
+
+Três medidas com 3 abas vivas (run 53033041673):
+
+| Medida | Nimbo | Chrome |
+|---|---|---|
+| Memória privada, mediana (35 sites) | 364 a 387 MB | 399 a 412 MB |
+| Working set, mediana | 381 a 409 MB | 770 a 802 MB |
+| CPU para carregar, mediana | 4,5 a 6,6 s | 5,4 a 9,0 s |
+| CPU parado, média (35 sites) | 2,6% a 18,0% | 3,4% a 9,0% |
+| 10 abas, memória privada | 1.631 a 2.007 MB | 1.686 a 1.746 MB |
+| 10 abas, CPU parado | 0,8% a 5,0% | 0,4% a 1,6% |
+
+- Yahoo ficou abaixo do Chrome (4% a 28% contra 23% a 38%). Bing (51% a 108%) e Outlook (103% a 118%) seguem bem acima.
+- A segunda máquina foi ruidosa: AliExpress e Globo subiram a 100% e 154% nela e não nas outras, o que puxou a média de CPU parado do Nimbo para 18%.
+- 10 abas: numa medida o Nimbo ficou abaixo do Chrome (1.631 contra 1.691 MB), nas outras duas 11% a 15% acima. Não dá para dizer que está abaixo.
+
+Próximo que eu vejo: medir num PC com placa de vídeo, porque é lá que o Bing e o Yahoo devem mudar; investigar o script do Outlook com o depurador do Servo; e devolver mais memória das abas liberadas.
