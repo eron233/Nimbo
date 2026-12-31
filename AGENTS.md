@@ -59,3 +59,7 @@ Regras de coordenação: usar a branch dev e worktrees locais quando necessário
 - [README](README.md): visão, requisitos e roadmap.
 - [Recados entre Lume e Claude](docs/CONVERSAS_LUME_CLAUDE.md): o que cada agente mudou, o que está provado e o que fica pendente.
 - [Etapa 1 — inventário Chromium](docs/architecture/01-chromium-inventory.md): mapa de subsistemas, interfaces e próximos passos.
+
+
+## Fluxo de trabalho incremental aprovado — 31/12/2026
+Antes de iniciar a tarefa, consultar [docs/ENGENHARIA-E-OTIMIZACAO.md](docs/ENGENHARIA-E-OTIMIZACAO.md), seção **Fluxo operacional incremental para agentes**, incluindo a aplicação específica deste repositório. Trabalhar em cópia isolada por agente, preservar lockfile e separar caches/targets graváveis; aproveitar feedback rápido e testes afetados durante edição. O coordenador atribui a próxima tarefa quando cada agente entrega, sem aguardar um lote, evitando sobreposição. Teste direcionado ou zero testes nunca equivale a aprovação. Antes de integrar, executar a suíte completa aplicável, revisar segurança defensiva e validar o produto real conforme plataforma (Chrome para web, janela/boot para desktop/jogo/kernel), com evidências e rollback. Não reduzir critérios, trocar linguagem, disparar CI/deploy ou retomar projeto pausado por esta diretriz; prevalecem as regras de autorização e branches já existentes.
