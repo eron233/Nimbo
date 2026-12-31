@@ -20,6 +20,11 @@ jobs:
   windows:
     runs-on: windows-2022
     timeout-minutes: 150
+    # Three independent runs, as docs/ENGENHARIA-E-OTIMIZACAO.md asks for each measure.
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -44,20 +49,21 @@ jobs:
           "Package from run $($run[0].databaseId), commit $($run[0].headSha)"
           gh run download $run[0].databaseId -R $env:GITHUB_REPOSITORY -n nimbo-windows-portable -D target/nimbo-windows
           Get-ChildItem target/nimbo-windows | Select-Object Name,Length | Format-Table | Out-String | Write-Host
-      # 31/12/2026, run 53025910679: Bing, Outlook and Yahoo spend most in unnamed threads, not
-      # changed by turning off Ion or off-thread compilation. This run names them by the module
-      # they started in, logs the OpenGL driver, and tries 5 frames a second for idle pages.
-      - name: Threads of Bing, Outlook and Yahoo by module
+      # 31/12/2026: three live background tabs. Runs 53025910679 and 53030256706 showed that
+      # Bing and Yahoo spend their idle processor in Windows thread pool workers of the
+      # software graphics driver (Microsoft Basic Render Driver: these runners have no
+      # graphics card), and Outlook in its own script.
+      - name: Open each site in Nimbo and in Chrome
         shell: pwsh
-        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -SkipChrome -Diagnose -IdleSeconds 10 -Label modulos -Experiment sem-sonda -Only 15,18,47
-      - name: Same three at 5 frames a second when idle
+        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -Label consumo-r${{ matrix.run }}
+      - name: Ten tabs open at once in Nimbo and in Chrome
         if: ${{ always() }}
         shell: pwsh
-        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -SkipChrome -Diagnose -IdleSeconds 10 -Label ocioso-5 -Experiment sem-sonda,ocioso-5 -Only 15,18,47
+        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -Label abas-r${{ matrix.run }} -Tabs 1,2,8,11,12,15,20,36,42,45
       - name: Keep the screenshots and results
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: top-sites
+          name: top-sites-${{ matrix.run }}
           path: target/top-sites
           retention-days: 14

@@ -110,8 +110,9 @@ pub struct Browser {
 
 /// Background tabs that keep their page in memory, most recently used first. Older ones are
 /// released (like after `suspend_after_minutes`) and load again when shown. Ten tabs cost
-/// Nimbo 2.4 GB against Chrome's 1.7 GB on 29/12/2026 before this limit.
-const LIVE_BACKGROUND_TABS: usize = 4;
+/// Nimbo 2.4 GB against Chrome's 1.7 GB on 29/12/2026 with no limit, 1.85 GB with four live
+/// and 1.66 GB with three (tools/top-sites, 31/12/2026).
+const LIVE_BACKGROUND_TABS: usize = 3;
 
 /// Which OpenGL driver draws, for the diagnostic log: on a machine without a graphics card
 /// ANGLE falls back to Microsoft's software rasterizer, which spends the processor.
@@ -1482,8 +1483,7 @@ impl Browser {
     /// Release the oldest background pages once more than `LIVE_BACKGROUND_TABS` are open.
     fn suspend_beyond_budget(&mut self, protected: &[TabId]) {
         let mut count = 0;
-        let keep = if nimbo::diagnostics::experiment("abas-3") { 3 } else { LIVE_BACKGROUND_TABS };
-        for id in self.tabs.beyond_live_budget(keep, protected) {
+        for id in self.tabs.beyond_live_budget(LIVE_BACKGROUND_TABS, protected) {
             if let Some(view) = self.tabs.get_mut(id).and_then(|t| t.view.take()) {
                 self.forget_controls(&view);
                 count += 1;
