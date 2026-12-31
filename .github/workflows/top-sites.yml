@@ -20,11 +20,6 @@ jobs:
   windows:
     runs-on: windows-2022
     timeout-minutes: 150
-    # Three independent runs, as docs/ENGENHARIA-E-OTIMIZACAO.md asks for each measure.
-    strategy:
-      fail-fast: false
-      matrix:
-        run: [1, 2, 3]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -49,20 +44,39 @@ jobs:
           "Package from run $($run[0].databaseId), commit $($run[0].headSha)"
           gh run download $run[0].databaseId -R $env:GITHUB_REPOSITORY -n nimbo-windows-portable -D target/nimbo-windows
           Get-ChildItem target/nimbo-windows | Select-Object Name,Length | Format-Table | Out-String | Write-Host
-      # Consumption round, 30/12/2026: frame pacing down to 15 a second after ten idle seconds
-      # without media, four live background tabs, two first-party measurement scripts that
-      # looped (found with assets/sonda-diagnostico.js, run 52652652002) blocked.
-      - name: Open each site in Nimbo and in Chrome
+      # 31/12/2026: after run 52655835260, Bing, Outlook and Yahoo still cost more than Chrome
+      # idle, and ten tabs 3 to 13% more memory. One change at a time, diagnostic build only.
+      - name: Probe Bing, Outlook and Yahoo
         shell: pwsh
-        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -Label consumo-r${{ matrix.run }}
-      - name: Ten tabs open at once in Nimbo and in Chrome
+        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -SkipChrome -Diagnose -IdleSeconds 10 -Label sonda -Only 15,18,47
+      - name: Same three without Ion
         if: ${{ always() }}
         shell: pwsh
-        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -Label abas-r${{ matrix.run }} -Tabs 1,2,8,11,12,15,20,36,42,45
+        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -SkipChrome -Diagnose -IdleSeconds 10 -Label sem-ion -Experiment sem-sonda,sem-ion -Only 15,18,47
+      - name: Same three without off-thread compilation
+        if: ${{ always() }}
+        shell: pwsh
+        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -SkipChrome -Diagnose -IdleSeconds 10 -Label sem-offthread -Experiment sem-sonda,sem-offthread -Only 15,18,47
+      - name: Ten tabs, Nimbo as it is
+        if: ${{ always() }}
+        shell: pwsh
+        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -SkipChrome -Diagnose -Label abas-base -Experiment sem-sonda -Tabs 1,2,8,11,12,15,20,36,42,45
+      - name: Ten tabs, three live background pages
+        if: ${{ always() }}
+        shell: pwsh
+        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -SkipChrome -Diagnose -Label abas-3 -Experiment sem-sonda,abas-3 -Tabs 1,2,8,11,12,15,20,36,42,45
+      - name: Ten tabs, smaller HTTP memory cache
+        if: ${{ always() }}
+        shell: pwsh
+        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -SkipChrome -Diagnose -Label abas-cache -Experiment sem-sonda,cache-pequeno -Tabs 1,2,8,11,12,15,20,36,42,45
+      - name: Ten tabs, one layout thread
+        if: ${{ always() }}
+        shell: pwsh
+        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -SkipChrome -Diagnose -Label abas-layout1 -Experiment sem-sonda,layout-1 -Tabs 1,2,8,11,12,15,20,36,42,45
       - name: Keep the screenshots and results
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: top-sites-${{ matrix.run }}
+          name: top-sites
           path: target/top-sites
           retention-days: 14

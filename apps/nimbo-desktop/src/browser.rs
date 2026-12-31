@@ -1469,7 +1469,8 @@ impl Browser {
     /// Release the oldest background pages once more than `LIVE_BACKGROUND_TABS` are open.
     fn suspend_beyond_budget(&mut self, protected: &[TabId]) {
         let mut count = 0;
-        for id in self.tabs.beyond_live_budget(LIVE_BACKGROUND_TABS, protected) {
+        let keep = if nimbo::diagnostics::experiment("abas-3") { 3 } else { LIVE_BACKGROUND_TABS };
+        for id in self.tabs.beyond_live_budget(keep, protected) {
             if let Some(view) = self.tabs.get_mut(id).and_then(|t| t.view.take()) {
                 self.forget_controls(&view);
                 count += 1;

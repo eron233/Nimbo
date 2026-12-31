@@ -91,7 +91,7 @@ impl Host {
     }
 
     pub fn open(self: &Rc<Self>, servo: &Servo, url: Url) -> WebView {
-        if diagnostics::enabled() && self.probe.borrow().is_none() {
+        if diagnostics::enabled() && !diagnostics::experiment("sem-sonda") && self.probe.borrow().is_none() {
             let manager = UserContentManager::new(servo);
             manager.add_script(Rc::new(UserScript::new(include_str!("../assets/sonda-diagnostico.js").into(), None)));
             *self.probe.borrow_mut() = Some(Rc::new(manager));
@@ -399,6 +399,23 @@ fn enable_web_features(preferences: &mut Preferences) {
     preferences.dom_intersection_observer_enabled = true;
 }
 
+/// Engine settings tried only in diagnostic runs (`NIMBO_DIAGNOSTICO=1,<name>`), to measure
+/// one change at a time before it becomes the default.
+fn try_experiments(preferences: &mut Preferences) {
+    if diagnostics::experiment("sem-ion") {
+        preferences.js_ion_enabled = false;
+    }
+    if diagnostics::experiment("sem-offthread") {
+        preferences.js_offthread_compilation_enabled = false;
+    }
+    if diagnostics::experiment("cache-pequeno") {
+        preferences.network_http_cache_size = 1000;
+    }
+    if diagnostics::experiment("layout-1") {
+        preferences.layout_threads = 1;
+    }
+}
+
 pub fn start(options: EngineOptions, waker: Box<dyn EventLoopWaker>, host: &Rc<Host>) -> Servo {
     let opts = Opts {
         // A failing page must not take the browser down with it.
@@ -411,13 +428,14 @@ pub fn start(options: EngineOptions, waker: Box<dyn EventLoopWaker>, host: &Rc<H
         config_dir: options.data,
         // Only with the opt-in diagnostic log: where the engine spends its time, by category,
         // written next to the log when the browser closes.
-        time_profiling: diagnostics::enabled()
+        time_profiling: (diagnostics::enabled() && !diagnostics::experiment("sem-sonda"))
             .then(|| OutputOptions::FileName(std::env::temp_dir().join("nimbo-perfil.tsv").to_string_lossy().into_owned())),
         ..Opts::default()
     };
     let mut preferences = Preferences::default();
     limit_memory(&mut preferences);
     enable_web_features(&mut preferences);
+    try_experiments(&mut preferences);
     if !host.public_web {
         // Everything but loopback goes to a proxy on port 0, where no connection can succeed.
         preferences.network_http_proxy_uri = "http://127.0.0.1:0".into();
