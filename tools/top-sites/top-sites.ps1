@@ -88,6 +88,13 @@ Add-Type -Namespace NimboTopSites -Name Threads -MemberDefinition @'
 [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
 [DllImport("kernel32.dll")] static extern int GetThreadDescription(IntPtr handle, out IntPtr description);
 [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr memory);
+[DllImport("ntdll.dll")] static extern int NtQueryInformationThread(IntPtr thread, int cls, out IntPtr info, int length, IntPtr returned);
+public static long Start(int id) {
+    IntPtr handle = OpenThread(0x0040, false, id);
+    if (handle == IntPtr.Zero) return 0;
+    try { IntPtr address; return NtQueryInformationThread(handle, 9, out address, IntPtr.Size, IntPtr.Zero) == 0 ? address.ToInt64() : 0; }
+    finally { CloseHandle(handle); }
+}
 public static string Name(int id) {
     IntPtr handle = OpenThread(0x0800, false, id);
     if (handle == IntPtr.Zero) return "";
@@ -114,11 +121,29 @@ function Get-ThreadTimes($Tree) {
     return $times
 }
 
+function Get-ThreadModule([int]$ProcessId, [int]$ThreadId) {
+    $start = [NimboTopSites.Threads]::Start($ThreadId)
+    if ($start -eq 0) { return '' }
+    try {
+        $p = [Diagnostics.Process]::GetProcessById($ProcessId)
+        try {
+            foreach ($m in $p.Modules) {
+                $base = $m.BaseAddress.ToInt64()
+                if ($start -ge $base -and $start -lt $base + $m.ModuleMemorySize) { return $m.ModuleName }
+            }
+        } finally { $p.Dispose() }
+    } catch { }
+    return ''
+}
+
 function Write-BusyThreads($Before, $After, [double]$Seconds) {
     $rows = foreach ($key in $After.Keys) {
         $spent = $After[$key] - $(if ($Before.ContainsKey($key)) { $Before[$key] } else { 0 })
         if ($spent -le 0) { continue }
-        $name = [NimboTopSites.Threads]::Name([int]($key -split '/')[1])
+        $ids = $key -split '/'
+        $name = [NimboTopSites.Threads]::Name([int]$ids[1])
+        # Unnamed threads: name them by the module where they started (driver, engine, system).
+        if (-not $name) { $module = Get-ThreadModule ([int]$ids[0]) ([int]$ids[1]); if ($module) { $name = "(sem nome, $module)" } }
         [pscustomobject]@{ name = $(if ($name) { $name } else { '(sem nome)' }); percent = $spent / 10 / $Seconds }
     }
     # Servo starts many threads under one name; add them up.

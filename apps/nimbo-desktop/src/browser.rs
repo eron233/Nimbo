@@ -113,6 +113,18 @@ pub struct Browser {
 /// Nimbo 2.4 GB against Chrome's 1.7 GB on 29/12/2026 before this limit.
 const LIVE_BACKGROUND_TABS: usize = 4;
 
+/// Which OpenGL driver draws, for the diagnostic log: on a machine without a graphics card
+/// ANGLE falls back to Microsoft's software rasterizer, which spends the processor.
+#[allow(unsafe_code)]
+fn note_renderer(gl: &egui_glow::glow::Context) {
+    use egui_glow::glow::HasContext;
+    if nimbo::diagnostics::enabled() {
+        // SAFETY: the context was made current just above; these calls only read strings.
+        let (vendor, renderer) = unsafe { (gl.get_parameter_string(egui_glow::glow::VENDOR), gl.get_parameter_string(egui_glow::glow::RENDERER)) };
+        nimbo::diagnostics::note("video", &format!("{vendor} / {renderer}"));
+    }
+}
+
 /// Frame counts for the diagnostic log (`NIMBO_DIAGNOSTICO=1`), every five seconds.
 struct FrameStats {
     since: Instant,
@@ -170,6 +182,7 @@ impl Browser {
         let mut egui = egui_winit::State::new(context, egui::ViewportId::ROOT, &window, Some(window.scale_factor() as f32), window.theme(), None);
         egui.init_accesskit(event_loop, &window, proxy.clone());
         let painter = egui_glow::Painter::new(window_context.glow_gl_api(), "", None, false)?;
+        note_renderer(&window_context.glow_gl_api());
         egui.set_max_texture_side(painter.max_texture_side());
 
         let rules = ShieldRules { enabled: profile.settings.block_ads, exceptions: profile.settings.shield_exceptions.clone() };

@@ -37,6 +37,8 @@ pub(crate) fn frame_interval(window_focused: bool, since_input: Duration, playin
         Duration::from_micros(16_667)
     } else if playing || since_input < Duration::from_secs(10) {
         Duration::from_micros(33_333)
+    } else if nimbo::diagnostics::experiment("ocioso-5") {
+        Duration::from_millis(200)
     } else {
         Duration::from_micros(66_667)
     }

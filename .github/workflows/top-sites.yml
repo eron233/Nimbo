@@ -44,35 +44,16 @@ jobs:
           "Package from run $($run[0].databaseId), commit $($run[0].headSha)"
           gh run download $run[0].databaseId -R $env:GITHUB_REPOSITORY -n nimbo-windows-portable -D target/nimbo-windows
           Get-ChildItem target/nimbo-windows | Select-Object Name,Length | Format-Table | Out-String | Write-Host
-      # 31/12/2026: after run 52655835260, Bing, Outlook and Yahoo still cost more than Chrome
-      # idle, and ten tabs 3 to 13% more memory. One change at a time, diagnostic build only.
-      - name: Probe Bing, Outlook and Yahoo
+      # 31/12/2026, run 53025910679: Bing, Outlook and Yahoo spend most in unnamed threads, not
+      # changed by turning off Ion or off-thread compilation. This run names them by the module
+      # they started in, logs the OpenGL driver, and tries 5 frames a second for idle pages.
+      - name: Threads of Bing, Outlook and Yahoo by module
         shell: pwsh
-        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -SkipChrome -Diagnose -IdleSeconds 10 -Label sonda -Only 15,18,47
-      - name: Same three without Ion
+        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -SkipChrome -Diagnose -IdleSeconds 10 -Label modulos -Experiment sem-sonda -Only 15,18,47
+      - name: Same three at 5 frames a second when idle
         if: ${{ always() }}
         shell: pwsh
-        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -SkipChrome -Diagnose -IdleSeconds 10 -Label sem-ion -Experiment sem-sonda,sem-ion -Only 15,18,47
-      - name: Same three without off-thread compilation
-        if: ${{ always() }}
-        shell: pwsh
-        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -SkipChrome -Diagnose -IdleSeconds 10 -Label sem-offthread -Experiment sem-sonda,sem-offthread -Only 15,18,47
-      - name: Ten tabs, Nimbo as it is
-        if: ${{ always() }}
-        shell: pwsh
-        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -SkipChrome -Diagnose -Label abas-base -Experiment sem-sonda -Tabs 1,2,8,11,12,15,20,36,42,45
-      - name: Ten tabs, three live background pages
-        if: ${{ always() }}
-        shell: pwsh
-        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -SkipChrome -Diagnose -Label abas-3 -Experiment sem-sonda,abas-3 -Tabs 1,2,8,11,12,15,20,36,42,45
-      - name: Ten tabs, smaller HTTP memory cache
-        if: ${{ always() }}
-        shell: pwsh
-        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -SkipChrome -Diagnose -Label abas-cache -Experiment sem-sonda,cache-pequeno -Tabs 1,2,8,11,12,15,20,36,42,45
-      - name: Ten tabs, one layout thread
-        if: ${{ always() }}
-        shell: pwsh
-        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -SkipChrome -Diagnose -Label abas-layout1 -Experiment sem-sonda,layout-1 -Tabs 1,2,8,11,12,15,20,36,42,45
+        run: ./tools/top-sites/top-sites.ps1 -Package target/nimbo-windows -Evidence target/top-sites -ExclusiveDesktop -SkipChrome -Diagnose -IdleSeconds 10 -Label ocioso-5 -Experiment sem-sonda,ocioso-5 -Only 15,18,47
       - name: Keep the screenshots and results
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
